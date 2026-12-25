@@ -2,6 +2,7 @@
 // frame under the game's UI. The game's own calls always go through, so an unsupported draw or GPU leaves the game as it was.
 #include "gles_layer.h"
 #include "remix_mobile.h"
+#include "shader_reader.h"
 #include "../menu/menu.h"
 #include "imgui.h"
 #include <algorithm>
@@ -109,10 +110,13 @@ struct Program {
   std::vector<Uniform> uniforms; std::unordered_map<GLint, std::pair<int, int>> locations; std::vector<GLuint> blockBinding;
   int role[kRoles]; std::vector<int> mat4s; int sampler = -1, tint = -1, st = -1; bool arraySampler = false; std::vector<int> samplers; std::unordered_map<int, GLint> units;
   int position = -1, texcoord = -1, normal = -1, color = -1, layer = -1; std::vector<GLuint> shaders;
+  // The game's own source, and what it says. Without it, for example after glProgramBinary, the names have to do.
+  std::string vertexSource, fragmentSource, readProblem; std::shared_ptr<rpm::ShaderReader> reader; bool opened = false;
+  rpm::ShaderFacts facts; uint64_t factsKey = 0; std::map<uint64_t, rpm::ShaderFacts> readBefore; std::map<std::string, int> attributes; std::unordered_map<std::string, int> uniformByName; int uvAt[2] = { 0, 1 };
   Program() { std::fill(std::begin(role), std::end(role), -1); }
 };
 // Buffers, textures and programs belong to a context and those that share with it. Another context uses the same numbers for its own.
-struct Objects { std::unordered_map<GLuint, BufferObj> buffers; std::unordered_map<GLuint, TextureObj> textures; std::unordered_map<GLuint, Program> programs; std::unordered_map<GLuint, bool> discards; std::unordered_map<GLuint, Sampling> samplers; };
+struct Objects { std::unordered_map<GLuint, BufferObj> buffers; std::unordered_map<GLuint, TextureObj> textures; std::unordered_map<GLuint, Program> programs; std::unordered_map<GLuint, std::string> sources; std::unordered_map<GLuint, Sampling> samplers; };
 struct Context {
   std::shared_ptr<Objects> objects = std::make_shared<Objects>();
   int version = 0; std::unordered_map<GLenum, GLuint> bound; std::map<GLuint, std::array<GLintptr, 3>> uniformBuffers;
@@ -131,7 +135,7 @@ struct SceneMesh { remixapi_MeshHandle handle = nullptr; uint64_t used = 0; uint
 struct Capture { GLuint buffer; uint32_t count; std::vector<remixapi_HardcodedVertex> vertices; std::vector<uint32_t> indices; };
 struct Record {
   uint64_t mesh = 0; float clip[16], world[16], viewProj[16], view[16], proj[16], modelView[16]; bool hasWorld = false, hasViewProj = false, hasViewAndProj = false, hasModelView = false;
-  uint32_t triangles = 0, layer = 0; GLuint texture = 0, program = 0; Sampling sampling; float tint[4], st[4]; bool additive = false, blend = false, cutout = false, doubleSided = false, sky = false, front = false; GLenum src = GL_ONE, dst = GL_ZERO; int capture = -1;
+  uint32_t triangles = 0, layer = 0; GLuint texture = 0, program = 0; Sampling sampling; float tint[4], uv[6], alphaRef = 0.5f; bool additive = false, blend = false, cutout = false, doubleSided = false, sky = false, front = false; GLenum src = GL_ONE, dst = GL_ZERO; int capture = -1;
 };
 
 struct Config {
@@ -167,7 +171,7 @@ Context& ctx() {
 std::unordered_map<GLuint, BufferObj>& buffers() { return ctx().objects->buffers; }
 std::unordered_map<GLuint, TextureObj>& allTextures() { return ctx().objects->textures; }
 std::unordered_map<GLuint, Program>& programs() { return ctx().objects->programs; }
-std::unordered_map<GLuint, bool>& discards() { return ctx().objects->discards; }
+std::unordered_map<GLuint, std::string>& sources() { return ctx().objects->sources; }
 
 // ---------------------------------------------------------------- configuration
 
@@ -320,12 +324,15 @@ void reflect(GLuint id, Program& p) {
   p = Program(); p.shaders = keepShaders; p.appFeedback = feedback; p.capture = capture;
   GLint ok = 0; GLR(glGetProgramiv)(id, GL_LINK_STATUS, &ok); if (!ok) return;
   p.linked = true; bool es3 = ctx().version >= 3; char name[512]; GLint n = 0;
-  for (GLuint s : p.shaders) p.cutout |= discards().count(s) && discards()[s];
+  for (GLuint s : p.shaders) if (auto it = sources().find(s); it != sources().end()) {
+    GLint kind = 0; GLR(glGetShaderiv)(s, GL_SHADER_TYPE, &kind); if (kind == GL_VERTEX_SHADER) p.vertexSource = it->second; else if (kind == GL_FRAGMENT_SHADER) { p.fragmentSource = it->second; p.cutout = it->second.find("discard") != std::string::npos; }
+  }
 
   int bestPos = 0, bestUv = 0; GLR(glGetProgramiv)(id, GL_ACTIVE_ATTRIBUTES, &n);
   for (GLint i = 0; i < n; ++i) {
     GLint size; GLenum type; GLR(glGetActiveAttrib)(id, GLuint(i), sizeof(name), nullptr, &size, &type, name);
     int loc = GLR(glGetAttribLocation)(id, name); if (loc < 0 || loc >= int(kAttribs)) continue;
+    p.attributes[name] = loc;
     if (p.about.size() < 400) { p.about += p.about.empty() ? "in " : ", "; p.about += name; }
     std::string s = simplify(name);
     if (has(s, { "weight", "joint", "bone", "blendindic", "skin" })) { p.skinned = true; continue; }
@@ -370,7 +377,7 @@ void reflect(GLuint id, Program& p) {
       for (size_t o = 0; o < g_config.albedoSamplers.size(); ++o) if (g_config.albedoSamplers[o] == base) score = 1000 - int(o);
       if (score > bestSampler) { bestSampler = score; p.sampler = index; }
     }
-    p.uniforms.push_back(std::move(u));
+    p.uniformByName[u.name] = index; p.uniforms.push_back(std::move(u));
   }
   if (bestSampler < -1) p.sampler = -1;
   p.arraySampler = p.sampler >= 0 && p.uniforms[p.sampler].type == GL_SAMPLER_2D_ARRAY;
@@ -393,6 +400,64 @@ const float* readFloats(const Program& p, int index, int floats, float* out) {
   for (int row = 0; row * 4 < floats; ++row) { size_t bytes = size_t(std::min(4, floats - row * 4)) * 4; if (at + row * stride + bytes > data.size()) return nullptr; std::memcpy(out + row * 4, data.data() + at + row * stride, bytes); }
   if (floats == 16 && u.rowMajor) for (int i = 0; i < 4; ++i) for (int j = 0; j < i; ++j) std::swap(out[i * 4 + j], out[j * 4 + i]);
   return out;
+}
+
+// A uniform by the name that the shader's source gives it. For the shader reader.
+bool uniformValue(GLuint id, const Program& p, const std::string& path, float* out, int count) {
+  auto it = p.uniformByName.find(path); int element = 0;
+  if (it == p.uniformByName.end() && !path.empty() && path.back() == ']') { const size_t b = path.rfind('['); element = std::atoi(path.c_str() + b + 1); it = p.uniformByName.find(path.substr(0, b) + "[0]"); if (it == p.uniformByName.end()) it = p.uniformByName.find(path.substr(0, b)); }
+  if (it == p.uniformByName.end()) return false;                      // the driver removed it, so nothing that is visible needs it
+  const Uniform& u = p.uniforms[size_t(it->second)];
+  if (u.block < 0) {
+    const size_t slot = u.type == GL_FLOAT_MAT4 ? 16 : 4, at = size_t(element) * slot;
+    if (!u.value.empty() && at + size_t(count) <= u.value.size()) { std::memcpy(out, u.value.data() + at, size_t(count) * 4); return true; }
+    const GLint loc = GLR(glGetUniformLocation)(id, path.c_str()); if (loc < 0) return false;
+    float all[16] = {}; GLR(glGetUniformfv)(id, loc, all); std::memcpy(out, all, size_t(std::min(count, 16)) * 4); return true;
+  }
+  const Context& c = *t_ctx; auto b = c.uniformBuffers.find(size_t(u.block) < p.blockBinding.size() ? p.blockBinding[size_t(u.block)] : 0); if (b == c.uniformBuffers.end()) return false;
+  auto obj = buffers().find(GLuint(b->second[0])); if (obj == buffers().end()) return false;
+  int rows = count, columns = 1; switch (u.type) { case GL_FLOAT_MAT2: rows = columns = 2; break; case GL_FLOAT_MAT3: rows = columns = 3; break; case GL_FLOAT_MAT4: rows = columns = 4; break; default: break; }
+  const bool whole = u.type == GL_INT || u.type == GL_UNSIGNED_INT || u.type == GL_BOOL || (u.type >= GL_INT_VEC2 && u.type <= GL_BOOL_VEC4);
+  const size_t size = obj->second.data.size(), start = size_t(b->second[1]) + size_t(u.offset) + size_t(element) * size_t(std::max(u.stride, 0)) * size_t(columns);
+  for (int k = 0; k < columns; ++k) for (int y = 0; y < rows; ++y) {
+    const size_t at = start + (columns == 1 ? size_t(y) * 4 : u.rowMajor ? size_t(y * u.stride + k * 4) : size_t(k * u.stride + y * 4)); if (at + 4 > size || k * rows + y >= count) return false;
+    if (whole) { int32_t i; std::memcpy(&i, obj->second.data.data() + at, 4); out[k * rows + y] = float(i); } else std::memcpy(out + k * rows + y, obj->second.data.data() + at, 4);
+  }
+  return true;
+}
+
+// Reads the game's shader again when a value that its answer depends on has changed.
+void understand(GLuint id, Program& p) {
+  if (!p.opened) {
+    p.opened = true; p.reader = rpm::ShaderReader::open(p.vertexSource, p.fragmentSource, &p.readProblem);
+    if (!p.reader && g_config.logDraws) logf("program %u: its shader was not read: %s", id, p.readProblem.c_str());
+  }
+  if (!p.reader) return;
+  uint64_t key = 0x72656164ull; for (const std::string& u : p.facts.uniforms) { float v[16] = {}; uniformValue(id, p, u, v, 16); key = hashBytes(v, sizeof(v), key); }
+  if (key == p.factsKey) return;
+  if (auto it = p.readBefore.find(key); it != p.readBefore.end()) { p.facts = it->second; p.factsKey = key; return; }
+  auto baseName = [](const std::string& n) { return n.substr(0, n.find('[')); };
+  try {
+    const bool first = !p.factsKey; const std::string preferred = p.sampler >= 0 ? baseName(p.uniforms[size_t(p.sampler)].name) : "";
+    rpm::ShaderFacts f = p.reader->read([&](const std::string& n, float* out, int count) { return uniformValue(id, p, n, out, count); }, preferred, [&](const std::string& n) {
+      if (std::find(g_config.albedoSamplers.begin(), g_config.albedoSamplers.end(), n) != g_config.albedoSamplers.end()) return 100000;
+      return has(simplify(n), { "light", "shadow", "lm" }) ? -200 : has(simplify(n), { "mask", "detail", "crack", "noise", "lut" }) ? -100 : 0; });
+    if (first) for (int s : p.samplers) if (f.sampled && baseName(p.uniforms[size_t(s)].name) == f.sampler) { p.sampler = s; p.arraySampler = p.uniforms[size_t(s)].type == GL_SAMPLER_2D_ARRAY; }
+    if (auto a = p.attributes.find(f.attribute); f.mapped && a != p.attributes.end()) { p.texcoord = a->second; p.uvAt[0] = f.component[0]; p.uvAt[1] = f.component[1]; } else f.mapped = false;
+    if (first) {
+      char b[200]; std::snprintf(b, sizeof(b), "; read: color %s%s", f.sampled ? f.sampler.c_str() : "not found", !f.sampled ? "" : f.mapped ? "" : ", coordinates by name"); p.about += b;
+      if (f.mapped) { std::snprintf(b, sizeof(b), " at %s (%.3g %.3g %.3g / %.3g %.3g %.3g)", f.attribute.c_str(), double(f.uv[0]), double(f.uv[1]), double(f.uv[2]), double(f.uv[3]), double(f.uv[4]), double(f.uv[5])); p.about += b; }
+      if (f.cutoutKnown && f.cutout) { std::snprintf(b, sizeof(b), ", alpha below %.2f is cut", double(f.alphaRef)); p.about += b; }
+      if (g_config.logDraws) logf("program %u%s", id, p.about.c_str());
+    }
+    p.facts = f;
+  } catch (const std::exception& e) {
+    p.reader.reset(); p.readProblem = e.what(); p.facts = {}; p.about += "; not read: " + p.readProblem; if (g_config.logDraws) logf("program %u: its shader was not run: %s", id, e.what());
+    return;
+  }
+  key = 0x72656164ull; for (const std::string& u : p.facts.uniforms) { float v[16] = {}; uniformValue(id, p, u, v, 16); key = hashBytes(v, sizeof(v), key); }
+  if (p.readBefore.size() > 512) p.readBefore.clear();
+  p.readBefore[key] = p.facts; p.factsKey = key;
 }
 
 // Fills the record's matrices. Returns false when the draw is not a perspective 3D draw.
@@ -486,7 +551,7 @@ bool readGeometry(const Context& c, const Program& p, const DrawCall& d, bool fl
     auto& v = vertices[i]; float f[4]; const size_t at = lowest + i;
     decode(*src[0].a, src[0].data + at * src[0].stride, f); std::memcpy(v.position, f, 12); if (src[0].a->size == 4 && f[3] != 0 && f[3] != 1) for (float& x : v.position) x /= f[3];
     if (src[1].data) { decode(*src[1].a, src[1].data + at * src[1].stride, f); std::memcpy(v.normal, f, 12); }
-    if (src[2].data) { decode(*src[2].a, src[2].data + at * src[2].stride, f); std::memcpy(v.texcoord, f, 8); if (layers && src[2].a->size >= 3) (*layers)[i] = uint32_t(std::max(0.0f, f[2] + 0.5f)); }
+    if (src[2].data) { decode(*src[2].a, src[2].data + at * src[2].stride, f); v.texcoord[0] = f[p.uvAt[0]]; v.texcoord[1] = f[p.uvAt[1]]; if (layers && src[2].a->size >= 3) (*layers)[i] = uint32_t(std::max(0.0f, f[2] + 0.5f)); }
     if (src[4].data) { decode(*src[4].a, src[4].data + at * src[4].stride, f); (*layers)[i] = uint32_t(std::max(0.0f, f[0])); }
     v.color = 0xffffffff;
     if (src[3].data) { decode(*src[3].a, src[3].data + at * src[3].stride, f); auto b = [](float x) { return uint32_t(std::lround(std::clamp(x, 0.0f, 1.0f) * 255)); }; v.color = b(f[3]) << 24 | b(f[0]) << 16 | b(f[1]) << 8 | b(f[2]); }
@@ -659,12 +724,15 @@ uint64_t textureFor(GLuint id, uint32_t layer) {
 // ---------------------------------------------------------------- the frame
 
 remixapi_MaterialHandle materialFor(const Record& r, uint64_t texture) {
-  float key[8]; for (int i = 0; i < 4; ++i) { key[i] = std::round(r.tint[i] * 255) / 255; key[4 + i] = std::round(r.st[i] * 4096) / 4096; }
+  float key[10]; for (int i = 0; i < 4; ++i) key[i] = std::round(r.tint[i] * 255) / 255;
+  for (int i = 0; i < 6; ++i) key[4 + i] = std::round(r.uv[i] * 65536) / 65536;
+  // Remix knows a scale, a turn and an offset. A flipped texture has a negative scale.
+  const float turn = std::atan2(key[7], key[4]), scaleU = std::hypot(key[4], key[7]), scaleV = key[8] * std::cos(turn) - key[5] * std::sin(turn);
   const uint8_t sampling[3] = { r.sampling.nearest, r.sampling.clampU, r.sampling.clampV };
   uint64_t hash = hashBytes(key, sizeof(key), hashBytes(sampling, sizeof(sampling), hashValue(texture, 0x6d61746cull))); auto& slot = g_materials[hash]; slot.second = g_frame;
   if (slot.first) return slot.first;
   wchar_t path[24]; std::swprintf(path, 24, L"0x%016llX", static_cast<unsigned long long>(texture));
-  remixapi_MaterialInfoTextureTransformEXT uv{}; uv.sType = REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_TEXTURE_TRANSFORM_EXT; uv.textureScale_hasvalue = 1; uv.textureScale_value = { key[4], key[5] }; uv.textureOffset = { key[6], key[7] };
+  remixapi_MaterialInfoTextureTransformEXT uv{}; uv.sType = REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_TEXTURE_TRANSFORM_EXT; uv.textureScale_hasvalue = 1; uv.textureScale_value = { scaleU, scaleV }; uv.textureOffset = { key[6], key[9] }; uv.textureRotation = turn * 57.2957795f;
   remixapi_MaterialInfoOpaqueAlbedoTintEXT tint{}; tint.sType = REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_OPAQUE_ALBEDO_TINT_EXT; tint.pNext = &uv; tint.albedoTint = { key[0], key[1], key[2] };
   remixapi_MaterialInfoOpaqueEXT o{}; o.sType = REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_OPAQUE_EXT; o.pNext = &tint; o.opacityConstant = key[3]; o.roughnessConstant = 0.7f; o.alphaTestType = 7; o.useDrawCallAlphaState = 1;
   auto linear = [](float c) { return c <= 0.04045f ? c / 12.92f : std::pow((c + 0.055f) / 1.055f, 2.4f); }; o.albedoConstant = { linear(key[0]), linear(key[1]), linear(key[2]) };
@@ -785,7 +853,7 @@ void submitScene(Context& c) {
     (texture ? g_texturedTriangles : g_untexturedTriangles) += r.triangles;
     if (r.sky && !texture) continue;                                  // cube-mapped sky: the runtime's own sky stands in
     remixapi_InstanceInfoMaterialOverrideEXT material{}; material.sType = REMIXAPI_STRUCT_TYPE_INSTANCE_INFO_MATERIAL_OVERRIDE_EXT; material.material = materialFor(r, texture);
-    remixapi_InstanceInfoBlendEXT blend{}; blend.sType = REMIXAPI_STRUCT_TYPE_INSTANCE_INFO_BLEND_EXT; blend.pNext = &material; blend.alphaTestEnabled = r.cutout && !r.blend; blend.alphaTestReferenceValue = 128; blend.alphaTestCompareOp = 6;
+    remixapi_InstanceInfoBlendEXT blend{}; blend.sType = REMIXAPI_STRUCT_TYPE_INSTANCE_INFO_BLEND_EXT; blend.pNext = &material; blend.alphaTestEnabled = r.cutout && !r.blend; blend.alphaTestReferenceValue = uint32_t(std::clamp(std::lround(r.alphaRef * 255), 1l, 255l)); blend.alphaTestCompareOp = 6;
     blend.alphaBlendEnabled = r.blend; blend.srcColorBlendFactor = vkBlendFactor(r.src); blend.dstColorBlendFactor = vkBlendFactor(r.dst);
     remixapi_InstanceInfo inst{}; inst.sType = REMIXAPI_STRUCT_TYPE_INSTANCE_INFO; inst.pNext = &blend; inst.mesh = mesh; inst.doubleSided = r.doubleSided; inst.categoryFlags = r.sky ? REMIXAPI_INSTANCE_CATEGORY_BIT_SKY : 0;
     for (int row = 0; row < 3; ++row) for (int col = 0; col < 4; ++col) inst.transform.matrix[row][col] = world[col * 4 + row];
@@ -979,7 +1047,7 @@ std::string reportText() {
   std::sort(busy.begin(), busy.end()); busy.erase(std::unique(busy.begin(), busy.end()), busy.end()); std::reverse(busy.begin(), busy.end());
   for (size_t i = 0; i < busy.size() && i < 12; ++i) {
     const Program& p = *busy[i].second; std::string sums; for (int o = 0; o < kOutcomes; ++o) if (p.outcomes[o]) sums += (sums.empty() ? "" : ", ") + std::to_string(p.outcomes[o]) + " " + kOutcomeNames[o];
-    out += "shader: " + sums + "\n  " + p.about + (p.skinned ? "; skinned" : "") + (p.cutout ? "; cutout" : "") + "\n";
+    out += "shader: " + sums + "\n  " + p.about + (p.skinned ? "; skinned" : "") + (p.cutout && !p.facts.cutoutKnown ? "; cutout" : "") + "\n";
   }
   for (char& c : out) if (static_cast<unsigned char>(c) > 126) c = '?'; // Java's string function wants its own flavor of UTF-8
   if (out.size() > 12000) out.resize(12000);
@@ -1013,7 +1081,7 @@ bool onDraw(const DrawCall& d) {
   auto textureAt = [&](int sampler) -> GLuint { auto u = p.units.find(sampler); return u != p.units.end() && u->second >= 0 && u->second < GLint(kUnits) ? (p.uniforms[size_t(sampler)].type == GL_SAMPLER_2D_ARRAY ? c.texArray : c.tex2D)[u->second] : 0; };
   auto left = [&](Outcome o) { p.outcomes[o] += uint64_t(d.count) / 3 * uint64_t(std::max(d.instances, 1)); };
   Record r; r.program = c.program; r.texture = p.sampler >= 0 ? textureAt(p.sampler) : 0;
-  const auto tex = allTextures().find(r.texture); const bool uiTagged = tex != allTextures().end() && tex->second.layers[0].hash && g_config.uiTextures.count(tex->second.layers[0].hash);
+  auto tex = allTextures().find(r.texture); const bool uiTagged = tex != allTextures().end() && tex->second.layers[0].hash && g_config.uiTextures.count(tex->second.layers[0].hash);
   const bool perspective = !uiTagged && readMatrices(p, r) && !(!c.depthTest && c.blend);
   if (!perspective) {
     left(kFlat);
@@ -1029,12 +1097,14 @@ bool onDraw(const DrawCall& d) {
   if (d.instances > 1) { ++g_stats.instanced; left(kInstanced); return true; }
   if (p.position < 0) { ++g_stats.noPosition; left(kNoPosition); return true; }
 
-  r.blend = c.blend && !(c.src == GL_ONE && c.dst == GL_ZERO); r.src = c.src; r.dst = c.dst; r.cutout = p.cutout; r.doubleSided = !c.cull; r.sky = g_config.autoSky && !c.depthMask && !r.blend;
+  understand(c.program, p); r.texture = p.sampler >= 0 ? textureAt(p.sampler) : 0;
+  r.blend = c.blend && !(c.src == GL_ONE && c.dst == GL_ZERO); r.src = c.src; r.dst = c.dst; r.cutout = p.facts.cutoutKnown ? p.facts.cutout : p.cutout; r.alphaRef = p.facts.cutout ? p.facts.alphaRef : 0.5f; r.doubleSided = !c.cull; r.sky = g_config.autoSky && !c.depthMask && !r.blend;
   if (r.blend && c.dst == GL_ZERO) r.blend = false;
   r.front = c.front && c.clearedFbo == c.drawFbo;
-  const float one[4] = { 1, 1, 1, 1 }, unit[4] = { 1, 1, 0, 0 };
+  const float one[4] = { 1, 1, 1, 1 };
   std::memcpy(r.tint, one, 16); if (p.tint >= 0) { int n = p.uniforms[p.tint].type == GL_FLOAT_VEC3 ? 3 : 4; readFloats(p, p.tint, n, r.tint); }
-  std::memcpy(r.st, unit, 16); if (p.st >= 0) readFloats(p, p.st, 4, r.st);
+  float st[4] = { 1, 1, 0, 0 }; if (p.st >= 0) readFloats(p, p.st, 4, st);
+  const float named[6] = { st[0], 0, st[2], 0, st[1], st[3] }; std::memcpy(r.uv, p.facts.mapped ? p.facts.uv : named, sizeof(r.uv));
   if (p.color >= 0 && g_config.vertexColors && !vaoColorOn(c, p)) { const float* k = c.current[p.color]; if (k[0] + k[1] + k[2] > 0) for (int i = 0; i < 4; ++i) r.tint[i] *= k[i]; } // a constant color attribute is a tint
   if (r.texture) { // a sampler object overrules the texture's own settings
     r.sampling = allTextures()[r.texture].sampling; const GLint unit = p.units[p.sampler];
@@ -1055,7 +1125,7 @@ bool onDraw(const DrawCall& d) {
   uint64_t key = hashValue(d.mode, flip); bool client = d.indexType && !vao.elements;
   const int64_t range[4] = { d.count, d.first, int64_t(d.indexType), d.baseVertex }; key = hashBytes(range, sizeof(range), key);
   if (d.indexType && vao.elements) { const uint64_t e[3] = { vao.elements, buffers()[vao.elements].version, reinterpret_cast<uint64_t>(d.indices) }; key = hashBytes(e, sizeof(e), key); }
-  const bool layered = p.arraySampler && r.texture;
+  const bool layered = p.arraySampler && r.texture; key = hashBytes(p.uvAt, sizeof(p.uvAt), key);
   for (int loc : { p.position, p.normal, p.texcoord, p.color, layered ? p.layer : -1 }) {
     if (loc < 0) { key = hashValue(loc, key); continue; }
     const Attrib& a = vao.a[loc]; client |= a.on && !a.buffer;
@@ -1148,10 +1218,9 @@ void hook_glVertexAttrib4f(GLuint i, GLfloat x, GLfloat y, GLfloat z, GLfloat w)
 void hook_glVertexAttrib4fv(GLuint i, const GLfloat* v) { next_glVertexAttrib4fv(i, v); Lock l(g_lock); if (i < kAttribs) std::memcpy(ctx().current[i], v, 16); }
 
 void hook_glShaderSource(GLuint s, GLsizei n, const GLchar* const* src, const GLint* len) {
-  next_glShaderSource(s, n, src, len); bool discard = false; std::string text;
+  next_glShaderSource(s, n, src, len); std::string text;
   for (GLsizei i = 0; i < n; ++i) text.append(src[i], len && len[i] >= 0 ? size_t(len[i]) : std::strlen(src[i]));
-  for (size_t at = 0; (at = text.find("discard", at)) != std::string::npos; at += 7) { size_t line = text.rfind('\n', at); size_t comment = text.find("//", line == std::string::npos ? 0 : line); if (comment == std::string::npos || comment > at) { discard = true; break; } }
-  Lock l(g_lock); discards()[s] = discard;
+  Lock l(g_lock); sources()[s] = std::move(text);
 }
 void hook_glAttachShader(GLuint p, GLuint s) { next_glAttachShader(p, s); Lock l(g_lock); programs()[p].shaders.push_back(s); }
 void hook_glTransformFeedbackVaryings(GLuint p, GLsizei n, const GLchar* const* v, GLenum m) { next_glTransformFeedbackVaryings(p, n, v, m); Lock l(g_lock); programs()[p].appFeedback = n > 0; }

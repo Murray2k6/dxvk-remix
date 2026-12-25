@@ -100,7 +100,7 @@ Set `mobile.logDraws = True` in `remix_mobile.conf` and follow the log.
 | No change, `ray tracing is off` | The next words name what the GPU lacks. |
 | No change, no log at all | The game uses Vulkan, or is not debuggable. |
 | `matrices none by name` | Put the uniform names from the log into `mobile.matrix.*`. Unity, Three.js, Cocos, libGDX and the common `uMVPMatrix` styles are recognised. |
-| Wrong picture on surfaces | Name the right sampler in `mobile.albedoSamplers`. |
+| Wrong picture on surfaces | The wrapper reads the game's shaders to find the color texture and its coordinates. The report from the menu says what it found, after `read:`. Name the right sampler in `mobile.albedoSamplers` when it chose another one. |
 | UI missing or inside the scene | The UI uses a perspective camera. Mark its textures as UI on the menu's Textures page. |
 | Sky blocks the sun | Mark its texture as Sky in the menu. |
 | The tab is there but does not react | The log says why. It needs Android 12. |

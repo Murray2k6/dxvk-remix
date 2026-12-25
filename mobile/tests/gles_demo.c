@@ -168,9 +168,17 @@ static int unityScene(int frames, const char* out, EGLDisplay d, EGLSurface surf
   return err != 0;
 }
 
+/* Every corner of a texture has its own brightness, so a picture that is flipped or turned is not the same any more. */
+static int corner(int i) { static const int shade[4] = { 255, 170, 110, 60 }; return shade[(i % 16 >= 8) + 2 * (i / 16 >= 8)]; }
+static void clearCorners(float r, float g, float b) {
+  glEnable(GL_SCISSOR_TEST);
+  for (int i = 0; i < 4; ++i) { float k = corner((i & 1) * 8 + (i >> 1) * 128) / 255.f; glScissor((i & 1) * 8, (i >> 1) * 8, 8, 8); glClearColor(r * k, g * k, b * k, 1); glClear(GL_COLOR_BUFFER_BIT); }
+  glDisable(GL_SCISSOR_TEST);
+}
 /* Seven boxes, each with a texture that arrives in another way. The traced picture has to show the same colors. */
+static unsigned char g_alpha = 255;
 static GLuint colorTexture(unsigned r, unsigned g, unsigned b, int storage) {
-  unsigned char px[16 * 16 * 4]; for (int i = 0; i < 256; ++i) { int k = ((i / 8 + i / 128) & 1) ? 255 : 200; px[i * 4] = (unsigned char)(r * k / 255); px[i * 4 + 1] = (unsigned char)(g * k / 255); px[i * 4 + 2] = (unsigned char)(b * k / 255); px[i * 4 + 3] = 255; }
+  unsigned char px[16 * 16 * 4]; for (int i = 0; i < 256; ++i) { int k = corner(i); px[i * 4] = (unsigned char)(r * k / 255); px[i * 4 + 1] = (unsigned char)(g * k / 255); px[i * 4 + 2] = (unsigned char)(b * k / 255); px[i * 4 + 3] = g_alpha; }
   GLuint t; glGenTextures(1, &t); glBindTexture(GL_TEXTURE_2D, t);
   if (storage) { glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, 16, 16); glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 16, 16, GL_RGBA, GL_UNSIGNED_BYTE, px); } else glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 16, 16, 0, GL_RGBA, GL_UNSIGNED_BYTE, px);
   return t;
@@ -179,12 +187,12 @@ static int texturesScene(int frames, const char* out, EGLDisplay d, EGLSurface s
 #define TEX_FS "precision highp float; precision highp int; uniform highp sampler2D texture1; out vec4 o; "
   static const char *vs[4] = { VS_HEAD "in vec3 inVertexPosition; in vec2 inTexCoord0; in uint inVertexAux; uniform mat4 mWorldViewProj; out vec2 uv; flat out uint layer; void main() { gl_Position = mWorldViewProj * vec4(inVertexPosition, 1.0); uv = inTexCoord0; layer = inVertexAux; }",
     VS_HEAD "in vec3 aPosition; in vec3 aTexCoord; uniform mat4 mWorldViewProj; out vec3 uv; void main() { gl_Position = mWorldViewProj * vec4(aPosition, 1.0); uv = aTexCoord; }",
-    "#version 310 es\nin vec3 a_vert; in vec2 a_st; uniform mat4 mWorldViewProj; out vec2 uv; void main() { gl_Position = mWorldViewProj * vec4(a_vert, 1.0); uv = a_st; }",
-    VS_HEAD "in vec3 vPosition; in vec2 aTex; uniform mat4 mWorldViewProj; out vec2 uv; void main() { gl_Position = mWorldViewProj * vec4(vPosition, 1.0); uv = aTex; }" };
+    "#version 310 es\nin vec3 a_vert; in vec2 a_st; uniform mat4 mWorldViewProj; out vec2 uv; void main() { gl_Position = mWorldViewProj * vec4(a_vert, 1.0); uv = mat2(0.0, 1.0, -1.0, 0.0) * a_st + vec2(1.0, 0.0); }", /* turned */
+    VS_HEAD "in vec3 vPosition; in vec2 aTex; uniform mat4 mWorldViewProj; out vec2 uv; void main() { gl_Position = mWorldViewProj * vec4(vPosition, 1.0); uv = vec2(aTex.x, 1.0 - aTex.y); }" }; /* upside down */
   static const char *fs[4] = { VS_HEAD TEX_FS "in vec2 uv; flat in uint layer; uniform highp sampler2DArray texture0; void main() { o = texture(texture0, vec3(uv, float(layer))) * (0.99 + 0.01 * texture(texture1, uv)); }",
     VS_HEAD TEX_FS "in vec3 uv; uniform highp sampler2DArray tiles; void main() { o = texture(tiles, uv) * (0.99 + 0.01 * texture(texture1, uv.xy)); }",
     "#version 310 es\n" TEX_FS "in vec2 uv; uniform sampler2D s_diffuse; void main() { o = texture(s_diffuse, uv) * (0.99 + 0.01 * texture(texture1, uv)); }",
-    VS_HEAD TEX_FS "in vec2 uv; void main() { o = texture(texture1, uv); }" };
+    VS_HEAD TEX_FS "in vec2 uv; void main() { o = texture(texture1, uv);\n#ifdef CUTOUT\nif (o.a < 0.5) discard;\n#endif\n o.a = 1.0; }" }; /* only looks like a cutout */
   static const char* names[4][3] = { { "inVertexPosition", "inTexCoord0", "inVertexAux" }, { "aPosition", "aTexCoord", "-" }, { "a_vert", "a_st", "-" }, { "vPosition", "aTex", "-" } };
   V v[24]; unsigned short idx[36]; int count = cubeMesh(v, idx); struct { float p[3], uvw[3]; unsigned layer; } full[24]; for (int i = 0; i < 24; ++i) { memcpy(full[i].p, v[i].p, 12); full[i].uvw[0] = v[i].t[0]; full[i].uvw[1] = v[i].t[1]; full[i].uvw[2] = 3; full[i].layer = i / 4 == 2 ? 1 : 2; }
   GLuint vb, ib, prog[4], vao[4]; glGenBuffers(1, &vb); glGenBuffers(1, &ib); glGenVertexArrays(4, vao); glBindBuffer(GL_ARRAY_BUFFER, vb); glBufferData(GL_ARRAY_BUFFER, sizeof full, full, GL_STATIC_DRAW);
@@ -196,18 +204,18 @@ static int texturesScene(int frames, const char* out, EGLDisplay d, EGLSurface s
     else { glBindBuffer(GL_ARRAY_BUFFER, vb); glVertexAttribPointer(pos, 3, GL_FLOAT, GL_FALSE, sizeof full[0], (void*)0); glVertexAttribPointer(uv, k == 1 ? 3 : 2, GL_FLOAT, GL_FALSE, sizeof full[0], (void*)12); if (layer >= 0) { glEnableVertexAttribArray((GLuint)layer); glVertexAttribIPointer((GLuint)layer, 1, GL_UNSIGNED_INT, sizeof full[0], (void*)24); } }
   }
   static const unsigned char layers[4][3] = { { 255, 255, 255 }, { 230, 40, 40 }, { 40, 200, 60 }, { 50, 80, 235 } }; GLuint array; glGenTextures(1, &array); glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D_ARRAY, array); glTexStorage3D(GL_TEXTURE_2D_ARRAY, 1, GL_RGBA8, 16, 16, 4);
-  for (int l = 0; l < 4; ++l) { unsigned char px[1024]; for (int i = 0; i < 256; ++i) { memcpy(px + i * 4, layers[l], 3); px[i * 4 + 3] = 255; } glTexSubImage3D(GL_TEXTURE_2D_ARRAY, 0, 0, 0, l, 16, 16, 1, GL_RGBA, GL_UNSIGNED_BYTE, px); }
+  for (int l = 0; l < 4; ++l) { unsigned char px[1024]; for (int i = 0; i < 256; ++i) { for (int c = 0; c < 3; ++c) px[i * 4 + c] = (unsigned char)(layers[l][c] * corner(i) / 255); px[i * 4 + 3] = 255; } glTexSubImage3D(GL_TEXTURE_2D_ARRAY, 0, 0, 0, l, 16, 16, 1, GL_RGBA, GL_UNSIGNED_BYTE, px); }
   glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MIN_FILTER, GL_NEAREST); glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAG_FILTER, GL_NEAREST); glActiveTexture(GL_TEXTURE0);
   GLuint white = colorTexture(255, 255, 255, 0); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
   GLuint yellow = colorTexture(240, 220, 40, 0); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
   GLuint moving = colorTexture(220, 50, 220, 0); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
   GLuint drawn = colorTexture(255, 255, 255, 1), fbo; glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST); glGenFramebuffers(1, &fbo); glBindFramebuffer(GL_FRAMEBUFFER, fbo); glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, drawn, 0); glBindFramebuffer(GL_FRAMEBUFFER, 0);
-  GLuint orange = colorTexture(240, 130, 20, 0), sampler; glGenSamplers(1, &sampler); glSamplerParameteri(sampler, GL_TEXTURE_MIN_FILTER, GL_LINEAR); /* the texture itself asks for mips that it does not have */
+  g_alpha = 0; GLuint orange = colorTexture(240, 130, 20, 0), sampler; g_alpha = 255; /* nothing to cut, although its alpha says so */ glGenSamplers(1, &sampler); glSamplerParameteri(sampler, GL_TEXTURE_MIN_FILTER, GL_LINEAR); /* the texture itself asks for mips that it does not have */
   GLuint copied; glGenTextures(1, &copied); glBindTexture(GL_TEXTURE_2D, copied); glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 16, 16, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
   static const float eye[3] = { 0, 3.2f, 6.5f }, at[3] = { 0, .6f, 0 }; GLenum err = 0;
   for (int f = 0; f < frames; ++f) {
     unsigned char dot[4] = { 220, 50, (unsigned char)(150 + f % 100), 255 }; glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, moving); glTexSubImage2D(GL_TEXTURE_2D, 0, 3, 3, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, dot);
-    glBindFramebuffer(GL_FRAMEBUFFER, fbo); glViewport(0, 0, 16, 16); glClearColor(.1f, .8f, .85f, 1); glClear(GL_COLOR_BUFFER_BIT); if (!f) { glBindTexture(GL_TEXTURE_2D, copied); glClearColor(.55f, .3f, .9f, 1); glClear(GL_COLOR_BUFFER_BIT); glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 0, 0, 16, 16); glClearColor(.1f, .8f, .85f, 1); glClear(GL_COLOR_BUFFER_BIT); } glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    glBindFramebuffer(GL_FRAMEBUFFER, fbo); glViewport(0, 0, 16, 16); clearCorners(.1f, .8f, .85f); if (!f) { glBindTexture(GL_TEXTURE_2D, copied); clearCorners(.55f, .3f, .9f); glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 0, 0, 16, 16); clearCorners(.1f, .8f, .85f); } glBindFramebuffer(GL_FRAMEBUFFER, 0);
     glViewport(0, 0, W, H); glClearColor(.4f, .6f, .9f, 1); glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT); glEnable(GL_DEPTH_TEST); glEnable(GL_CULL_FACE); Mat vp = mul(perspective(.9f, W / (float)H, .1f, 100), lookAt(eye, at));
     for (int b = -1; b < 7; ++b) { /* -1 is the floor */
       const int k = b < 0 ? 3 : b < 2 ? b : b == 2 ? 2 : 3; const GLuint textures[8] = { white, white, white, white, moving, drawn, orange, copied };

@@ -17,18 +17,33 @@ for scene in ${SCENES:-unity ubo mvp}; do
   "$build/gles_demo" $scene "$frames" "$out/$scene-raster.ppm"
   REMIX_MOBILE_CONF="$out/remix_mobile.conf" LD_PRELOAD="$build/libRemixPlusMobilePreload.so" "$build/gles_demo" $scene "$frames" "$out/$scene-traced.ppm"
 done
-# Every box has a texture that arrives in another way. Each must keep its hue.
+# Every box has a texture that arrives in another way, or a shader that flips, turns or seems to cut it. Each must keep its hue, and the
+# bright and dark corners must stay where the game's own picture has them.
+"$build/shader_reader_test"
 "$build/gles_demo" textures 24 "$out/textures-raster.ppm"
 REMIX_MOBILE_CONF="$out/remix_mobile.conf" LD_PRELOAD="$build/libRemixPlusMobilePreload.so" "$build/gles_demo" textures 24 "$out/textures-traced.ppm"
 python3 - "$out/textures-raster.ppm" "$out/textures-traced.ppm" <<'PY'
-import colorsys, sys
+import colorsys, math, sys
 def read(name):
     data = open(name, 'rb').read(); return data[len(data) - 640 * 360 * 3:]
 a, b = read(sys.argv[1]), read(sys.argv[2]); bad = []
-for name, x, y in (('array, layer attribute, top', 126, 187), ('array, layer attribute, front', 125, 215), ('array, layer in the coordinates', 190, 215), ('ES 3.1 vertex format', 245, 215), ('changes every frame', 310, 215), ('drawn by the game', 380, 215), ('no mips yet', 440, 215), ('copied from the screen', 505, 215)):
-    p, q = (tuple(d[(y * 640 + x) * 3 + k] / 255 for k in range(3)) for d in (a, b)); h, g = colorsys.rgb_to_hsv(*p), colorsys.rgb_to_hsv(*q); off = abs(h[0] - g[0]); off = min(off, 1 - off)
-    if off > 0.06 or g[1] < 0.3: bad.append(f'{name}: {p} became {q}')
-print('textures: all 8 keep their color' if not bad else 'textures WRONG\n' + '\n'.join(bad)); sys.exit(bool(bad))
+def pixel(d, x, y): return tuple(d[(y * 640 + x) * 3 + k] / 255 for k in range(3))
+boxes = ('array, layer attribute', 'array, layer in the coordinates', 'ES 3.1 vertex format, turned', 'changes every frame, upside down', 'drawn by the game', 'no mips yet, only looks like a cutout', 'copied from the screen')
+for name, x0 in zip(boxes, (98, 164, 228, 292, 356, 420, 485)):
+    hue = steps = same = 0; seen = 0
+    for y in range(182, 238):
+        for x in range(x0, x0 + 58):
+            p, q = pixel(a, x, y), pixel(b, x, y); h, g = colorsys.rgb_to_hsv(*p), colorsys.rgb_to_hsv(*q)
+            if h[1] < 0.6: continue                                  # the floor
+            if h[2] > 0.8: seen += 1; off = abs(h[0] - g[0]); hue += min(off, 1 - off) > 0.08 or g[1] < 0.3
+            for dx, dy in ((3, 0), (0, 3)):
+                p2, q2 = pixel(a, x + dx, y + dy), pixel(b, x + dx, y + dy); h2 = colorsys.rgb_to_hsv(*p2)
+                if h2[1] < 0.6 or abs(h2[0] - h[0]) > 0.05: continue
+                want, got = math.log(max(p2) / max(p)), math.log((max(q2) + .004) / (max(q) + .004))
+                if abs(want) > 0.35: steps += 1; same += want * got > 0
+    if not seen or hue > seen * 0.1: bad.append(f'{name}: wrong color in {hue} of {seen} pixels')
+    if not steps or same < steps * 0.8: bad.append(f'{name}: the corners are not where they belong, {same} of {steps} steps agree')
+print('textures: all 7 keep their colors and corners' if not bad else 'textures WRONG\n' + '\n'.join(bad)); sys.exit(bool(bad))
 PY
 # The same scene stored left-handed. The sun then shines from the other side, so only missing surfaces count: they show as black or sky.
 for side in "" 1; do
