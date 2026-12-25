@@ -22,6 +22,11 @@ public final class Patcher {
   private Patcher() { }
 
   public static List<File> patch(List<File> apks, File folder, byte[] library, PrivateKey key, X509Certificate certificate, Progress progress) throws Exception {
+    return patch(apks, folder, library, key, certificate, null, progress);
+  }
+
+  /** With a renamer, the result is an app of its own that Android installs next to the original. */
+  public static List<File> patch(List<File> apks, File folder, byte[] library, PrivateKey key, X509Certificate certificate, AppRenamer rename, Progress progress) throws Exception {
     GameFiles game = GameFiles.read(apks);
     if (game.abi == null) {
       throw new IOException("This game has no ARM version.");
@@ -41,7 +46,13 @@ public final class Patcher {
     for (int i = 0; i < apks.size(); i++) {
       File apk = apks.get(i);
       Map<String, byte[]> files = new HashMap<>();
-      if (i == 0) {
+      if (rename != null) {
+        byte[] manifest = readFile(apk, "AndroidManifest.xml");
+        files.put("AndroidManifest.xml", ManifestEditor.rename(manifest, rename, i == 0));
+        if (has(apk, "resources.arsc")) {
+          files.put("resources.arsc", AppRenamer.resources(readFile(apk, "resources.arsc"), ManifestEditor.packageName(manifest), rename.newPackage));
+        }
+      } else if (i == 0) {
         files.put("AndroidManifest.xml", ManifestEditor.allowLayers(readFile(apk, "AndroidManifest.xml")));
       }
       if (i == game.libraryApk) {
@@ -58,6 +69,12 @@ public final class Patcher {
       out.add(target);
     }
     return out;
+  }
+
+  private static boolean has(File apk, String name) throws IOException {
+    try (ZipFile zip = new ZipFile(apk)) {
+      return zip.getEntry(name) != null;
+    }
   }
 
   static byte[] readFile(File apk, String name) throws IOException {

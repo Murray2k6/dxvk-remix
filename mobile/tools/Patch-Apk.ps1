@@ -30,7 +30,7 @@ if (-not (Test-Path $Key)) {
 $classes = Join-Path ([IO.Path]::GetTempPath()) "remixplus-$([Guid]::NewGuid())"
 try {
   New-Item -ItemType Directory $classes | Out-Null
-  $code = 'AntiCheat', 'ApkFiles', 'ApkSignature', 'GameFiles', 'ManifestEditor', 'Patcher', 'ZipEditor' | ForEach-Object { "$root/app/src/remixplus/mobile/app/$_.java" }
+  $code = 'AntiCheat', 'ApkFiles', 'ApkSignature', 'AppRenamer', 'GameFiles', 'ManifestEditor', 'Patcher', 'ZipEditor' | ForEach-Object { "$root/app/src/remixplus/mobile/app/$_.java" }
   & $javac -nowarn -encoding UTF-8 -d $classes $code "$root/app/pc/PatchTool.java"
   if ($LASTEXITCODE) { throw 'Could not compile the patcher.' }
   if (Test-Path $Output) { Get-ChildItem $Output -Filter *.apk | Remove-Item }

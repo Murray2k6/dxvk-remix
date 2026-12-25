@@ -33,15 +33,17 @@ echo hello > "$t/full/assets/bin/Data/level0"
 echo hello > "$t/none/assets/x"
 manifest m-plain 'android:versionName="1.2 ünï"' '<activity android:name=".Main"><intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter></activity>'
 manifest m-base '' '<meta-data android:name="com.android.graphics.injectLayers.enable" android:value="false"/><meta-data android:name="x" android:value="12"/>'
+manifest m-copy 'android:sharedUserId="com.sample.shared"' '<activity android:name=".Main" android:label="@string/hello" android:taskAffinity="com.sample.game"/><activity-alias android:name="Alias" android:targetActivity=".Main"/><service android:name="org.lib.Push" android:process="com.sample.game:push" android:permission="com.sample.game.permission.C2D"/><provider android:name="org.lib.Files" android:authorities="com.sample.game.files;org.lib.files"/><meta-data android:name="com.sample.game.KEY" android:value="com.sample.game"/>'
+sed -i 's|<uses-sdk|<permission android:name="com.sample.game.permission.C2D"/><permission android:name="org.lib.PERMISSION"/><uses-permission android:name="com.sample.game.permission.C2D"/><uses-permission android:name="android.permission.INTERNET"/><uses-sdk|' "$t/m-copy/AndroidManifest.xml"
 manifest m-split 'split="config.arm64_v8a"' ''
 manifest m-pairip '' '<activity android:name="com.pairip.licensecheck.LicenseActivity"/>'
-sample pairip "$t/none"; sample plain "$t/full"; sample base "$t/none"; sample split "$t/libs"
+sample pairip "$t/none"; sample plain "$t/full"; sample base "$t/none"; sample copy "$t/none"; sample split "$t/libs"
 
 mkdir "$t/classes"
-javac -nowarn -d "$t/classes" $(ls src/remixplus/mobile/app/{AntiCheat,GameFiles,ManifestEditor,ZipEditor,ApkSignature,Patcher}.java) test/PatcherTest.java
+javac -nowarn -d "$t/classes" $(ls src/remixplus/mobile/app/{AntiCheat,GameFiles,AppRenamer,ManifestEditor,ZipEditor,ApkSignature,Patcher}.java) test/PatcherTest.java
 java -cp "$t/classes" PatcherTest "$t" "$library"
 
-for f in out1/base out2/base out2/split_1; do
+for f in out1/base out2/base out2/split_1 out4/base out4/split_1; do
   apksigner verify --min-sdk-version 29 "$t/$f.apk"
   zipalign -c -p 4 "$t/$f.apk"
   echo "ok      $f.apk: signature and alignment"
@@ -62,9 +64,19 @@ for p in sys.argv[1:]:
     assert r.compress_type == 0 and (r.header_offset + 30 + n + e) % 4 == 0
 print('ok      libraries are aligned for phones with 16 KB pages, resources as Android 11 asks')
 PY
+# A second copy: a new ID everywhere that two apps must differ, and the code's own names as they were.
+d=$(aapt dump xmltree "$t/out4/base.apk" AndroidManifest.xml); b=$(aapt dump badging "$t/out4/base.apk" 2> /dev/null)
+has() { echo "$d" | grep -qF "$1" || { echo "FAILED  the copy's manifest has no $1"; exit 1; }; }
+for x in '"com.sample.game.remixplus"' '"com.sample.shared.remixplus"' '"com.sample.game.Main"' '"com.sample.game.Alias"' '"org.lib.Push"' '"com.sample.game.remixplus:push"' '"com.sample.game.remixplus.files;org.lib.files.remixplus"' '"com.sample.game.remixplus.permission.C2D"' '"org.lib.PERMISSION.remixplus"' '"android.permission.INTERNET"' '"com.sample.game.KEY"' '"Sample Remix"' 'injectLayers.enable'; do has "$x"; done
+[ "$(echo "$d" | grep -c '"com.sample.game.remixplus.permission.C2D"')" = 3 ] && echo "$b" | grep -q "package: name='com.sample.game.remixplus'" && echo "$b" | grep -q "application-label:'Sample Remix'" || { echo "FAILED  the copy"; exit 1; }
+aapt dump xmltree "$t/out4/split_1.apk" AndroidManifest.xml | grep -q 'package="com.sample.game.remixplus"' && aapt dump resources "$t/out4/base.apk" | grep -q 'name=com.sample.game.remixplus' && echo "ok      a copy next to the original has an ID, permissions and providers of its own"
+# The script that copies saves with root, in a made-up phone.
+mkdir -p "$t/bin" "$t/data/data/com.sample.game/shared_prefs" "$t/data/data/com.sample.game/cache" "$t/data/data/com.sample.game/files/com.sample.game dir" "$t/data/data/com.sample.game.remixplus/files" "$t/data/media/0/Android/data/com.sample.game/files"
+for x in am restorecon chown; do printf '#!/bin/sh\n' > "$t/bin/$x"; chmod +x "$t/bin/$x"; done
+echo save > "$t/data/data/com.sample.game/shared_prefs/com.sample.game.v2.playerprefs.xml"; echo a > "$t/data/data/com.sample.game/files/com.sample.game dir/x com.sample.game.dat"; echo old > "$t/data/data/com.sample.game.remixplus/files/old"; echo big > "$t/data/media/0/Android/data/com.sample.game/files/level"
 # The whole app except its screen, with stand-in Android classes. JSON_JAR holds org.json, which Android has built in.
 json=${JSON_JAR:-/usr/share/java/com.android.json.jar}
 mkdir "$t/flow"
 javac -nowarn -cp "$json" -d "$t/flow" $(find test/flow -name '*.java') $(ls src/remixplus/mobile/app/*.java | grep -v 'MainActivity\|Keys')
-java -cp "$t/flow:$json" remixplus.mobile.app.FlowTest "$t"
+PATH="$t/bin:$PATH" java -cp "$t/flow:$json" remixplus.mobile.app.FlowTest "$t"
 echo "all app tests passed"

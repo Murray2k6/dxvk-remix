@@ -30,15 +30,23 @@ Change only games you are allowed to change, and keep changed copies away from o
 2. Allow it to turn the wrapper on. This is needed once, from a PC with USB debugging:
    `adb shell pm grant remixplus.mobile.app android.permission.WRITE_SECURE_SETTINGS`
    Xiaomi phones also need "USB debugging (Security settings)". On a rooted phone the app can do this step itself.
-3. Tap a game under "Can get Remix Plus", read what will happen, and install. For a game that is not installed, tap **Choose an APK file** and pick its APK, an .xapk or .apks bundle, or the APK together with its splits. The same checks apply.
+3. Tap a game under "Can get Remix Plus", read what will happen, and install. For a game that is not installed, tap **Choose an APK or XAPK** and pick its APK, an .xapk, .apks or .apkm bundle, or the APK together with its splits. Data files (OBB) inside an .xapk are put in place. The same checks apply.
 4. Start the game from the app with **Play with Remix Plus**.
 5. If nothing changes, come back to the app and tap the game. It says what happened in the last run, and **Copy report** puts the details on the clipboard for a bug report.
+
+The app's **How to use** tab has these steps too, with help for the PC step, the menu, mods and common problems.
 
 After an update of the app, games that already have Remix Plus show **Update**. That puts the new wrapper in and keeps their saves.
 
 **Updates.** When the app opens, it asks GitHub for the newest build and offers it. That is the only time it uses the internet. Builds are published by the `publish` job in `.github/workflows/mobile-android.yml`, after every check has passed. The job needs two repository secrets, and does nothing without them: `MOBILE_KEY`, the signing key file in base64, and `MOBILE_KEY_PASSWORD`.
 
-**What installing does.** The app keeps the game's original files, makes a copy with the wrapper and one manifest flag, signs it with a key made on the phone, and asks Android to swap the two. Android does not update an app to another signature, so the game is uninstalled first. **That deletes its saves and settings on the phone.** "Put the original back" reverses it, with the same loss. Uninstalling the app deletes the stored originals.
+**Install a copy.** This adds a second app, named "<the game> Remix", and does not touch the original or its saves. The copy has the original's ID with `.remixplus` at the end, and its own permissions and providers.
+
+- It starts without saves. On a rooted phone, **Copy the saves** brings them over, with the files in `Android/data`. Without root, the app shows a command for a PC that copies `Android/data`; Android keeps the saves themselves out of reach.
+- Data files in `Android/obb` are copied and renamed. Android opens that folder to the app only after a restart, once it may install apps. **Copy data files** does it later if it did not work at first.
+- A game that checks its own ID may refuse to start. Sign-in with Google or Facebook, purchases and push messages usually do not work, because those services know the game by its ID. Replacing the original keeps the ID.
+
+**Replace the original.** The app keeps the game's original files, makes a copy with the wrapper and one manifest flag, signs it with a key made on the phone, and asks Android to swap the two. Android does not update an app to another signature, so the game is uninstalled first. **That deletes its saves and settings on the phone.** "Put the original back" reverses it, with the same loss. Uninstalling the app deletes the stored originals.
 
 **Play-protected games.** Games with Google Play's automatic protection only open as the original from the Play Store. The app lists them in a group of their own and leaves them alone.
 
@@ -120,12 +128,11 @@ Set `mobile.logDraws = True` in `remix_mobile.conf` and follow the log.
 
 Every 300 frames the log counts the draws that were left out, by reason.
 
-## Limits of 0.1
+## Limits
 
 - Instanced draws, compute or GPU-written vertex buffers, `glVertexAttribFormat` and indirect draws are not captured.
 - The traced picture goes through CPU memory once per frame. Sharing it as an `AHardwareBuffer` would remove that copy.
 - Skinned characters cost a GPU wait per frame, because their posed vertices are read back.
-- No normal maps, translucency, volumetrics or asset replacement.
 - A game that only sends a combined matrix gets its world frame from its largest unstretched object. If that object moves, the light moves with it.
 
 ## Desktop test

@@ -74,6 +74,7 @@ public class PatcherTest {
       check(all > 3 && same == all, "every other file is unchanged: " + same + " of " + all);
       check(Arrays.equals(z.getInputStream(z.getEntry("lib/arm64-v8a/libRemixPlusMobile.so")).readAllBytes(), library), "the library is intact");
     }
+    Patcher.patch(Arrays.asList(new File(dir, "copy.apk"), new File(dir, "split.apk")), new File(dir, "out4"), library, key, cert, new AppRenamer("com.sample.game.remixplus", "Sample Remix"), p -> { });
     threw = false;
     try { Patcher.patch(one, new File(dir, "out3"), library, key, cert, p -> { }); } catch (IOException e) { threw = true; }
     check(threw, "patching twice is refused");

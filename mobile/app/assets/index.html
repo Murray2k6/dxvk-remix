@@ -45,6 +45,19 @@ progress::-webkit-progress-value { background: var(--accent); }
 #sheet h2 { font-size: 19px; margin: 0; }
 #sheet ul { margin: 14px 0 0; padding-left: 20px; }
 #sheet li { margin-bottom: 8px; }
+#tabs { display: flex; gap: 4px; margin: 14px 0 16px; padding: 4px; border-radius: 12px; background: var(--row); }
+#tabs button { flex: 1; min-height: 44px; background: none; color: var(--dim); }
+#tabs button[aria-selected=true] { background: #3a4150; color: var(--text); }
+.guide ol, .guide ul { margin: 8px 0 0; padding-left: 22px; }
+.guide code { background: var(--row); }
+.guide li { margin-bottom: 10px; }
+.guide li b { font-weight: 500; }
+.guide details { border-bottom: 1px solid var(--row); }
+.guide summary { display: flex; align-items: center; justify-content: space-between; min-height: 52px; font-weight: 500; list-style: none; }
+.guide summary::-webkit-details-marker { display: none; }
+.guide summary::after { content: '+'; color: var(--accent); font-size: 22px; padding-left: 12px; }
+.guide details[open] summary::after { content: '\2212'; }
+.guide details > :last-child { margin-bottom: 18px; }
 label.check { display: grid; grid-template-columns: 24px 1fr; gap: 12px; align-items: center; min-height: 48px; margin-top: 10px; }
 label.check input { width: 22px; height: 22px; margin: 0; accent-color: var(--accent); }
 @media (prefers-reduced-motion: reduce) { #sheet, .open #sheet { transition: none; } }
@@ -58,7 +71,7 @@ label.check input { width: 22px; height: 22px; margin: 0; accent-color: var(--ac
 'use strict';
 const act = (what, a, b) => phone.act(what, a || '', b || '');
 const main = document.getElementById('main'), sheet = document.getElementById('sheet'), icons = new Map();
-let state = {}, shown = null, drawn = '', recheck = null, wasPicked = false;
+let state = {}, tab = 'games', shown = null, drawn = '', recheck = null, wasPicked = false;
 
 // el('p.dim', 'text' or children, { onclick })
 function el(tag, content, props) {
@@ -92,13 +105,25 @@ function refresh() {
   if (shown && !document.activeElement?.closest?.('label.check')) openGame(shown, true); else recheck?.();
 }
 
+function show(name, topic) {
+  tab = name;
+  if (topic) opened.add(topic);
+  draw();
+  const at = topic && [...main.querySelectorAll('details')].find(d => d.dataset.topic === topic);
+  if (at) at.scrollIntoView(); else scrollTo(0, 0);
+}
+
 function draw() {
-  const out = [el('h1', 'Remix Plus Mobile')], games = state.games || [];
+  const choice = (name, text) => { const b = button(text, () => show(name)); b.setAttribute('role', 'tab'); b.setAttribute('aria-selected', tab === name); return b; };
+  const tabs = el('div', [choice('games', 'Games'), choice('guide', 'How to use')], { id: 'tabs' }), games = state.games || [];
+  tabs.setAttribute('role', 'tablist');
+  const out = [el('h1', 'Remix Plus Mobile'), tabs];
+  if (tab === 'guide') { main.replaceChildren(...out, guide()); return; }
   if (state.gpuLacks == null) out.push(el('p.dim', 'Checking this phone…'));
   else if (state.gpuLacks) out.push(el('p.bad', `This phone cannot run Remix Plus. ${state.gpu || 'Its GPU'} lacks ${state.gpuLacks}. Games would look the same as before.`));
   else if (state.software) out.push(el('p.dim', `${state.gpu} has no ray tracing hardware, so Remix Plus traces the rays in software. That is slow: expect a coarse picture and few frames per second.`));
   else out.push(el('p.dim', `${state.gpu} can ray trace.`));
-  out.push(buttons(!state.gpuLacks && button('Choose an APK file', () => act('pick'), false, waiting()), button('See which devices work', () => act('devices'))));
+  out.push(buttons(!state.gpuLacks && button('Choose an APK or XAPK', () => act('pick'), false, waiting()), button('See which devices work', () => act('devices'))));
 
   if (state.newer && !state.busy) out.push(box(el('h2', `Version ${state.newer} is ready`), el('p.dim.small', 'Your games stay as they are. After the update, tap Update in a game to give it the new version.'), buttons(button('Update the app', () => act('updateApp'), true, waiting() || !state.canInstall))));
   if (state.message) out.push(box(el(state.messageIsError ? 'p.bad' : 'p', state.message)));
@@ -112,7 +137,7 @@ function draw() {
   const needed = !state.gpuLacks || state.task || state.kept?.length || games.some(g => g.status === 'installed');
   if (needed && !state.canTurnOn) {
     out.push(box(el('h2', 'One setup step on a PC'), el('p.dim.small', 'Android lets only a PC allow this app to turn the wrapper on. Connect the phone with USB debugging on, run this once, then come back here.'), el('code', state.command),
-      buttons(button('Copy', () => act('copy', state.command)), state.root && button('Use root instead', () => act('root')))));
+      buttons(button('Copy', () => act('copy', state.command)), button('Show me how', () => show('guide', 'pc')), state.root && button('Use root instead', () => act('root')))));
   }
   if (needed && !state.canInstall) out.push(box(el('h2', 'Allow installing games'), el('p.dim.small', 'Android needs your permission before this app can install a game.'), buttons(button('Open settings', () => act('allowInstalls'), true))));
 
@@ -139,9 +164,83 @@ function draw() {
   main.replaceChildren(...out);
 }
 
+// The topics that are open, so that a redraw does not close them.
+const opened = new Set();
+
+function guide() {
+  // In the texts, *words* name something on the screen.
+  const rich = text => text.split('*').map((part, i) => i % 2 ? el('b', part) : part);
+  const item = (text, ...more) => el('li', [...rich(text), ...more]);
+  const list = (tag, ...items) => el(tag, items.map(i => typeof i === 'string' ? item(i) : i));
+  const topic = (id, title, ...content) => {
+    const d = el('details', [el('summary', title), ...content], { open: opened.has(id) });
+    d.dataset.topic = id; d.ontoggle = () => { if (d.open) opened.add(id); else opened.delete(id); };
+    return d;
+  };
+  const text = t => el('p.dim', rich(t));
+  const done = ready => ready && el('span.good', ' Done.');
+  const command = () => el('code', state.command);
+  const copy = () => buttons(button('Copy the command', e => { act('copy', state.command); e.target.textContent = 'Copied'; }));
+
+  return el('div.guide', [
+    el('h2', 'Get started', { style: 'margin-top:0' }),
+    list('ol',
+      item('*Allow installing games.* Android asks for this once.', done(state.canInstall), !state.canInstall && buttons(button('Open settings', () => act('allowInstalls'), true))),
+      item('*Do the setup step on a PC.* It lets this app turn Remix Plus on in a game, and is needed once.', done(state.canTurnOn), !state.canTurnOn && buttons(button('Show the steps', () => show('guide', 'pc')))),
+      '*Pick a game.* On the *Games* tab, tap one under *Can get Remix Plus*. For a game that is not installed, tap *Choose an APK or XAPK*.',
+      '*Install.* *Install a copy* keeps the game you have, with its saves. Confirm when Android asks.',
+      '*Play.* Tap the game under *With Remix Plus*, then *Play with Remix Plus*. Always start it from here.',
+      '*Open the Remix menu.* In the game, tap the small tab on the edge of the screen.'),
+    el('h2', 'More help'),
+    topic('pc', 'The setup step on a PC', list('ol',
+      'On the phone, open Settings, then About phone, and tap *Build number* seven times. This shows Developer options. On some phones the number is under Software information.',
+      'In Developer options, turn on *USB debugging*. Xiaomi phones also need *USB debugging (Security settings)*.',
+      'On the PC, download *SDK Platform-Tools* from Google\'s Android developer site and unzip it.',
+      'Connect the phone with a USB cable and allow the connection on the phone.',
+      item('Open a terminal in the unzipped folder and run this. In Windows PowerShell, put .\\ in front of it.', command(), copy()),
+      'Come back to this app. You can turn USB debugging off again.'),
+      text('On a rooted phone, *Use root instead* on the Games tab does this without a PC.')),
+    topic('file', 'Install from an APK or XAPK', list('ul',
+      'Tap *Choose an APK or XAPK* and pick the file. APK, XAPK, APKS and APKM files work.',
+      'If a game came as several APK files, pick all of them together.',
+      'Data files (OBB) inside an XAPK are put in place for you.')),
+    topic('copy', 'A copy, or replace the original?', list('ul',
+      '*Install a copy* adds a second app. The original and its saves stay as they are. The copy starts without saves, and sign-in with Google or Facebook usually does not work in it.',
+      '*Replace the original* is for games that do not run as a copy. It deletes the saves on this phone. Only saves that the game stores online come back.',
+      'If the copy says that data is missing, tap the game on the Games tab and use *Copy data files*.')),
+    topic('menu', 'The Remix menu in a game', list('ul',
+      'Tap the tab on the screen edge to open it. Drag the tab to move it. It needs Android 12 or later.',
+      'The switch at the top turns ray tracing off and on, to compare.',
+      '*Quality* has presets, resolution and effects. *Light* has exposure. *Sky* has the sun, clouds, weather and night.',
+      '*Textures*: tap a texture and mark what it is. Mark buttons and text as UI, and the sky as Sky.',
+      '*Save* keeps your changes for this game. *Undo* takes them back.')),
+    topic('mods', 'Export a scene and use Remix mods', list('ul',
+      'In the menu, open *Mods* and tap *Export the scene as USD*. A message then shows the folder with the export.',
+      'To use a mod, put its folder into rtx-remix/mods, next to the captures folder. It needs a mod.usda, mod.usd or mod.usdc file inside.',
+      'Tap *Reload Enhancements* in the menu to load it.')),
+    topic('slow', 'Make it faster', list('ul',
+      'In the menu, open *Quality* and pick *Fast*. Then lower the resolution.',
+      'Phones without ray tracing hardware stay slow. *See which devices work* on the Games tab opens the list.')),
+    topic('wrong', 'The game looks the same or wrong', list('ul',
+      'Start the game from this app, not from the home screen.',
+      'After playing, tap the game on the Games tab. It says what happened in the last run.',
+      'Games that draw only with Vulkan look the same as before. They are not supported yet.',
+      'If the light is missing or buttons look odd, mark the sky and the buttons on the menu\'s *Textures* page.',
+      'To report a problem, tap *Copy report* and paste it into your message.')),
+    topic('blocked', 'Why a game cannot be picked', text('Games with anti-cheat are blocked, because changing them could get your account banned. Games protected by Google Play only open as the original.')),
+    topic('update', 'Update or remove', list('ul',
+      'When a new version of this app is out, the Games tab offers it. Then tap *Update* on each game. Saves are kept.',
+      'To remove a copy, tap it and choose *Uninstall this copy*. The original stays.',
+      'To undo a replaced game, tap it and choose *Put the original back*. This deletes its saves on this phone.',
+      'Do not uninstall this app before that. It holds the original files.'))]);
+}
+
 function taskBox(t) {
   if (t.update) {
     return box(el('h2', `Finish updating ${t.name}`), el('p.dim.small', 'The game stays installed and keeps its data.'), buttons(button('Continue', () => act('next'), true), button('Cancel', () => act('cancel'))));
+  }
+  if (t.remove) {
+    return box(el('h2', `Uninstall ${t.name}`), el('p.dim.small', 'Only the copy with Remix Plus goes. The original and its saves stay.'), buttons(button('Continue', () => act('next'), true), button('Cancel', () => act('cancel'))));
   }
   if (t.file && t.step === 'install') {
     return box(el('h2', `Finish installing ${t.name}`), el('p.dim.small', 'The copy with Remix Plus is ready.'), buttons(button('Continue', () => act('next'), true), button('Cancel', () => act('cancel'))));
@@ -199,18 +298,25 @@ function openGame(p, update) {
     if (!blocked) out.push(el('p.dim', 'Start it from here. Started from the home screen, it may run without Remix Plus.', { style: 'margin-top:14px' }));
     if (!blocked && !state.canTurnOn) out.push(el('p.bad', 'Do the setup step on a PC first.', { style: 'margin-top:8px' }));
     if (!blocked) out.push(buttons(button('Play with Remix Plus', () => act('play', p, g.engine), !g.old || !g.original, !state.canTurnOn || waiting())));
-    if (g.original) out.push(buttons(button('Put the original back', () => askRestore(g), false, waiting())));
+    if (g.needsData) out.push(box(el('h2', 'Data files are missing'), el('p.dim.small', state.reachesData ? 'This game keeps large files next to its APK (OBB). The copy needs its own.' : 'This game keeps large files next to its APK (OBB). Android opens their folder after a restart of this app: close it, open it again, and come back here.'), buttons(button('Copy data files', () => { close(); act('copyData', p); }, true, waiting() || !state.reachesData))));
+    if (g.copy) {
+      const original = p.replace(/\.remixplus$/, ''), command = `adb shell cp -r /sdcard/Android/data/${original}/. /sdcard/Android/data/${p}/`;
+      if (state.root) out.push(box(el('h2', 'Saves'), el('p.dim.small', 'With root, the copy can start with the original\'s saves and downloads. What the copy has saved so far is replaced.'), buttons(button('Copy the saves', () => { close(); act('copySaves', p); }, false, waiting()))));
+      else out.push(box(el('h2', 'Files that the game downloaded'), el('p.dim.small', 'If the game downloads its content again, a PC can copy it from the original instead. Start the copy once before. Saves that the game keeps to itself cannot be copied without root.'), el('code', command), buttons(button('Copy the command', e => { act('copy', command); e.target.textContent = 'Copied'; }))));
+      out.push(buttons(button('Uninstall this copy', () => { close(); act('remove', p, g.name); }, false, waiting())));
+    } else if (g.original) out.push(buttons(button('Put the original back', () => askRestore(g), false, waiting())));
   } else {
-    out.push(points('The installed game is uninstalled and replaced with a copy that has Remix Plus inside.', 'Its saves and settings on this phone are deleted. Only saves stored online by the game come back.', 'The Play Store no longer updates it, and purchases inside the game may stop working.',
-      'Some games refuse to start when they were changed. You can put the original back at any time, as long as you keep this app.', g.engine === 'Unreal' && 'Unreal games often use Vulkan. The wrapper only works with OpenGL, so this one may look unchanged.'));
-    out.push(el('p.dim', 'No known anti-cheat was found, but the check cannot prove there is none. Do not use the copy for online matches.', { style: 'margin-top:6px' }));
-    const agree = el('input', null, { type: 'checkbox', id: 'agree', checked: !!agreed }), go = button('Install Remix Plus', () => { close(); act('install', p); }, true);
+    out.push(el('p.dim', 'No known anti-cheat was found, but the check cannot prove there is none. Do not use the copy for online matches.', { style: 'margin-top:14px' }));
+    if (g.engine === 'Unreal') out.push(el('p.dim', 'Unreal games often use Vulkan. The wrapper only works with OpenGL, so this one may look unchanged.', { style: 'margin-top:8px' }));
+    if (!state.canInstall) out.push(el('p.bad.small', 'Allow installing games first. The button is on the main page.'));
+    out.push(box(el('h2', 'Next to the original'), points('Adds a second app with Remix Plus. The game you have stays as it is, with its saves.', 'The copy starts without saves. Large data files (OBB) are copied to it.', 'Sign-in with Google or Facebook usually does not work in a copy, and some games refuse to start.'),
+      g.hasCopy ? el('p.dim.small', 'The copy is already installed. It is in the list under "With Remix Plus".') : buttons(button('Install a copy', () => { close(); act('installCopy', p); }, true, waiting() || !state.canInstall))));
+    const agree = el('input', null, { type: 'checkbox', id: 'agree', checked: !!agreed }), go = button('Replace the original', () => { close(); act('install', p); });
     const update = () => { go.disabled = !agree.checked || waiting() || !state.canInstall || state.gpuLacks !== ''; };
     agree.onchange = update; recheck = update; update();
-    const label = el('label.check', [agree, el('span', 'I understand that this deletes the game\'s data on this phone.')]);
-    out.push(label);
-    if (!state.canInstall) out.push(el('p.bad.small', 'Allow installing games first. The button is on the main page.'));
-    out.push(buttons(go, button('Close', close)));
+    out.push(box(el('h2', 'In place of the original'), points('For games that do not run as a copy. The installed game is uninstalled, and one with Remix Plus takes its place.', 'Its saves and settings on this phone are deleted. Only saves stored online by the game come back.', 'The Play Store no longer updates it, and purchases inside the game may stop working. You can put the original back at any time, as long as you keep this app.'),
+      el('label.check', [agree, el('span', 'I understand that this deletes the game\'s data on this phone.')]), buttons(go)));
+    out.push(buttons(button('Close', close)));
   }
   sheet.replaceChildren(...out);
   document.body.classList.add('open');
@@ -224,12 +330,12 @@ function openPicked() {
   if (g.status !== 'ready') {
     out.push(el('p', g.status === 'blocked' ? (playOnly(g) ? 'Google Play\'s protection lets only the original copy open, so Remix Plus cannot be put into this game.' : g.findings.map(f => `${f.product}, found by: ${f.evidence}`).join('. ') + '. This game stays as it is.') : g.reason, { style: 'margin-top:14px' }), buttons(button('Close', leave)));
   } else {
-    out.push(el('ul', [g.installed ? 'The installed copy of this game is replaced. If it did not come from this app, its saves and settings on this phone are deleted.' : 'A copy with Remix Plus inside is installed on this phone.', 'The file you picked stays as it is.', 'No known anti-cheat was found, but the check cannot prove there is none. Do not use the copy for online matches.'].map(l => el('li', l))));
+    out.push(el('ul', [g.installed ? 'The installed copy of this game is replaced. If it did not come from this app, its saves and settings on this phone are deleted.' : 'A copy with Remix Plus inside is installed on this phone.', g.installed && '"Install a copy instead" adds a second app and leaves the installed one alone.', 'The file you picked stays as it is.', 'No known anti-cheat was found, but the check cannot prove there is none. Do not use the copy for online matches.'].filter(Boolean).map(l => el('li', l))));
     const agree = el('input', null, { type: 'checkbox', id: 'agree' }), go = button('Install Remix Plus', () => { close(); act('installPicked'); }, true);
     recheck = () => { go.disabled = (g.installed && !agree.checked) || waiting() || !state.canInstall || state.gpuLacks !== ''; }; agree.onchange = recheck; recheck();
     if (g.installed) out.push(el('label.check', [agree, el('span', 'I understand that this can delete the game\'s data on this phone.')]));
     if (!state.canInstall) out.push(el('p.bad.small', 'Allow installing games first. The button is on the main page.'));
-    out.push(buttons(go, button('Close', leave)));
+    out.push(buttons(go, g.installed && button('Install a copy instead', () => { close(); act('installPicked', 'copy'); }, false, waiting() || !state.canInstall), button('Close', leave)));
   }
   sheet.replaceChildren(...out);
   document.body.classList.add('open');
@@ -248,7 +354,13 @@ function askRestore(g) {
 
 function close() { shown = null; document.body.classList.remove('open'); }
 // Called by the phone's back button. Returns whether there was something to close.
-function back() { const open = document.body.classList.contains('open'); if (open && state.picked) act('forgetPicked'); close(); return open; }
+function back() {
+  const open = document.body.classList.contains('open');
+  if (open && state.picked) act('forgetPicked');
+  close();
+  if (!open && tab !== 'games') { show('games'); return true; }
+  return open;
+}
 document.getElementById('shade').onclick = back;
 </script>
 </body>
