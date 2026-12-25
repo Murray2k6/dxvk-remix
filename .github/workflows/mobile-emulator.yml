@@ -19,6 +19,10 @@ jobs:
           sudo apt-get update -qq; sudo apt-get install -y -qq ninja-build patchelf glslang-tools imagemagick libpulse0 > /dev/null
           (yes || true) | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --install "system-images;android-34;google_apis;x86_64" emulator platform-tools > /dev/null
           echo "$ANDROID_HOME/platform-tools" >> $GITHUB_PATH; echo "$ANDROID_HOME/emulator" >> $GITHUB_PATH; ls -la /dev/kvm; nproc; free -g | head -2
+      - name: Start Android, which boots during the build
+        run: |
+          mkdir -p $ANDROID_AVD_HOME; echo no | $ANDROID_HOME/cmdline-tools/latest/bin/avdmanager create avd -n t -k "system-images;android-34;google_apis;x86_64" -d pixel_5 --force > /dev/null
+          nohup setsid emulator -avd t -no-window -no-audio -no-boot-anim -no-snapshot -no-metrics -gpu swangle_indirect -memory 7000 -cores 4 > emulator.log 2>&1 &
       - name: Software Vulkan driver for Android
         run: python3 mobile/tests/emulator/get_driver.py lvp
       - name: Library and app for the emulator
@@ -37,11 +41,9 @@ jobs:
           printf 'menu_last_game = minetest\nmainmenu_last_selected_world = 1\nmaintab_LAST = local\ncreative_mode = true\nenable_damage = false\ntime_speed = 0\nworld_start_time = 12000\nviewing_range = 50\nenable_clouds = true\nenable_sound = false\nserver_announce = false\nenable_server = false\n' > minetest.conf
       - name: Android
         run: |
-          mkdir -p $ANDROID_AVD_HOME; echo no | $ANDROID_HOME/cmdline-tools/latest/bin/avdmanager create avd -n t -k "system-images;android-34;google_apis;x86_64" -d pixel_5 --force > /dev/null
-          emulator -avd t -no-window -no-audio -no-boot-anim -no-snapshot -no-metrics -gpu swangle_indirect -memory 7000 -cores 4 > emulator.log 2>&1 &
-          sleep 25; grep -E 'ERROR|version' emulator.log || true; pgrep -f 'qemu|emulator' > /dev/null && ! grep -q 'Unknown AVD' emulator.log || { ls -la ~/.android/avd ~/.config/.android/avd 2>&1 | head; exit 1; }
+          grep -E 'ERROR|version' emulator.log || true; pgrep -f 'qemu|emulator' > /dev/null && ! grep -q 'Unknown AVD' emulator.log || { ls -la ~/.android/avd ~/.config/.android/avd 2>&1 | head; exit 1; }
           timeout 400 adb wait-for-device; timeout 400 bash -c 'until [ "$(adb shell getprop sys.boot_completed | tr -d "\r")" = 1 ]; do sleep 3; done'
           adb root; sleep 3; adb wait-for-device; adb shell 'setenforce 0; getenforce; wm size 540x1170; wm density 220; settings put global window_animation_scale 0; settings put system screen_off_timeout 1800000; input keyevent 82; getprop ro.hardware.egl'
           adb push lvp /data/local/tmp/ | tail -1; adb shell chmod -R 755 /data/local/tmp/lvp
-          sleep 45; adb shell 'settings put global hide_error_dialogs 1; settings put global anr_show_background 0; settings put secure immersive_mode_confirmations confirmed; am force-stop com.google.android.apps.nexuslauncher'
+          sleep 5; adb shell 'settings put global hide_error_dialogs 1; settings put global anr_show_background 0; settings put secure immersive_mode_confirmations confirmed; am force-stop com.google.android.apps.nexuslauncher'
           python3 mobile/tests/emulator/test_luanti.py

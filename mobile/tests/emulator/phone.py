@@ -5,6 +5,14 @@ def adb(*a, check=False, timeout=180): r = subprocess.run(['adb', *a], capture_o
 def sh(c, **k): return adb('shell', c, **k)
 def shot(name):
     global count; count += 1; path = f'{SHOTS}/{count:02d}-{name}.png'; open(path, 'wb').write(subprocess.run(['adb', 'exec-out', 'screencap', '-p'], capture_output=True).stdout); subprocess.run(['convert', path, '-resize', '900x900>', '-quality', '72', path + '.jpg']); data = base64.b64encode(open(path + '.jpg', 'rb').read()).decode() if os.path.exists(path + '.jpg') else ''; [print('IMG', os.path.basename(path), data[i:i + 4000]) for i in range(0, len(data), 4000)]; print('shot', path, sh('dumpsys activity activities | grep -m1 -E "topResumedActivity|mResumedActivity"').strip()[-90:], flush=True)
+def pixel(points):
+    raw = subprocess.run(['adb', 'exec-out', 'screencap'], capture_output=True).stdout; w = int.from_bytes(raw[:4], 'little'); return [tuple(raw[16 + (y * w + x) * 4:][:3]) for x, y in points]
+def until(done, limit=60, every=1):
+    end = time.time() + limit
+    while time.time() < end:
+        if done(): return True
+        time.sleep(every)
+    print('GAVE UP after', limit, 's', flush=True); return False
 def nodes():
     sh('rm -f /sdcard/u.xml; uiautomator dump /sdcard/u.xml'); xml = sh('cat /sdcard/u.xml')
     return [(t or d, tuple(map(int, b))) for t, d, *b in re.findall(r'text="([^"]*)"[^>]*?content-desc="([^"]*)"[^>]*?bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', xml)]
