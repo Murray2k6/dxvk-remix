@@ -25,20 +25,6 @@ GAME = COPY
 world(); adb('logcat', '-c')
 uid = sh(f'stat -c %u /data/data/{GAME}').strip()
 sh(f'printf "rtx.resolutionScale = 0.4\\nrtx.pathMaxBounces = 1\\nmobile.logDraws = True\\n" > /data/data/{GAME}/remix_mobile.conf; chown {uid}:{uid} /data/data/{GAME}/remix_mobile.conf; restorecon /data/data/{GAME}/remix_mobile.conf')
-def front(): return sh('dumpsys activity activities | grep -m1 -E "topResumedActivity|mResumedActivity"').strip()[-70:]
-def why(name, start, game, wait):
-    adb('logcat', '-c'); start(); time.sleep(wait); seen = []
-    for _ in range(14):
-        at(641, 317); time.sleep(2.5); f = front(); seen.append((time.strftime('%X'), game + '/' in f, in_world()))
-        if seen[-1][2]: break
-    print('WHY', name, 'open:', game + '/' in front(), seen, flush=True); shot('why-' + name)
-    lines = [l for l in adb('logcat', '-d', '-v', 'time').split('\n') if re.search('minetest|Luanti|SDL|F/|E/AndroidRuntime|RemixMobile|WIN DEATH|died|Killing|exit|Force', l) and not re.search('uiautomator|chatty|ProfileInstaller', l)]
-    print('\n'.join('WHY ' + l[:260] for l in lines[-90:]), flush=True); sh(f'am force-stop {game}'); time.sleep(2)
-def copy(): sh(f'am start -n {APP}/.MainActivity'); time.sleep(3); tap('Luanti Remix.*'); find('Play with Remix Plus')
-why('original-early', lambda: sh(f'monkey -p {FIRST} -c android.intent.category.LAUNCHER 1'), FIRST, 0)
-why('copy-early', copy, COPY, 0)
-why('copy-late', copy, COPY, 20)
-sys.exit()
 tap('Luanti Remix.*'); shot('copy-sheet'); find('Play with Remix Plus')
 def at(x, y): sh(f'input tap {int(x / 900 * 1170)} {int(y / 415 * 540)}')
 play(); shot('world')
