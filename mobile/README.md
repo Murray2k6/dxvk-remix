@@ -30,15 +30,23 @@ Change only games you are allowed to change, and keep changed copies away from o
 2. Allow it to turn the wrapper on. This is needed once, from a PC with USB debugging:
    `adb shell pm grant remixplus.mobile.app android.permission.WRITE_SECURE_SETTINGS`
    Xiaomi phones also need "USB debugging (Security settings)". On a rooted phone the app can do this step itself.
-3. Tap a game under "Can get Remix Plus", read what will happen, and install. For a game that is not installed, tap **Choose an APK file** and pick its APK, an .xapk or .apks bundle, or the APK together with its splits. The same checks apply.
+3. Tap a game under "Can get Remix Plus", read what will happen, and install. For a game that is not installed, tap **Choose an APK or XAPK** and pick its APK, an .xapk, .apks or .apkm bundle, or the APK together with its splits. Data files (OBB) inside an .xapk are put in place. The same checks apply.
 4. Start the game from the app with **Play with Remix Plus**.
 5. If nothing changes, come back to the app and tap the game. It says what happened in the last run, and **Copy report** puts the details on the clipboard for a bug report.
+
+The app's **How to use** tab has these steps too, with help for the PC step, the menu, mods and common problems.
 
 After an update of the app, games that already have Remix Plus show **Update**. That puts the new wrapper in and keeps their saves.
 
 **Updates.** When the app opens, it asks GitHub for the newest build and offers it. That is the only time it uses the internet. Builds are published by the `publish` job in `.github/workflows/mobile-android.yml`, after every check has passed. The job needs two repository secrets, and does nothing without them: `MOBILE_KEY`, the signing key file in base64, and `MOBILE_KEY_PASSWORD`.
 
-**What installing does.** The app keeps the game's original files, makes a copy with the wrapper and one manifest flag, signs it with a key made on the phone, and asks Android to swap the two. Android does not update an app to another signature, so the game is uninstalled first. **That deletes its saves and settings on the phone.** "Put the original back" reverses it, with the same loss. Uninstalling the app deletes the stored originals.
+**Install a copy.** This adds a second app, named "<the game> Remix", and does not touch the original or its saves. The copy has the original's ID with `.remixplus` at the end, and its own permissions and providers.
+
+- It starts without saves. On a rooted phone, **Copy the saves** brings them over, with the files in `Android/data`. Without root, the app shows a command for a PC that copies `Android/data`; Android keeps the saves themselves out of reach.
+- Data files in `Android/obb` are copied and renamed. Android opens that folder to the app only after a restart, once it may install apps. **Copy data files** does it later if it did not work at first.
+- A game that checks its own ID may refuse to start. Sign-in with Google or Facebook, purchases and push messages usually do not work, because those services know the game by its ID. Replacing the original keeps the ID.
+
+**Replace the original.** The app keeps the game's original files, makes a copy with the wrapper and one manifest flag, signs it with a key made on the phone, and asks Android to swap the two. Android does not update an app to another signature, so the game is uninstalled first. **That deletes its saves and settings on the phone.** "Put the original back" reverses it, with the same loss. Uninstalling the app deletes the stored originals.
 
 **Play-protected games.** Games with Google Play's automatic protection only open as the original from the Play Store. The app lists them in a group of their own and leaves them alone.
 
@@ -80,12 +88,24 @@ You need Android Studio with a platform, the build-tools, the NDK and CMake from
 .\tools\Build-App.ps1 -Install                    # the same, and installs it on the connected phone
 .\tools\Patch-Apk.ps1 game.apk                    # dist\patched\base.apk, the game with Remix Plus inside
 .\tools\Patch-Apk.ps1 game.apk -Install           # the same, then installs and starts it on the connected phone
+.\tools\Patch-Apk.ps1 game.apk -Copy -Install     # the same as a second app, next to the original
 ```
 
 - `Patch-Apk.ps1` also takes `.xapk`, `.apks` and `.apkm` bundles, or the APK and its splits as a list. It runs the app's own checks, so a game with known anti-cheat is refused.
 - To patch without building anything, pass the app: `-App RemixPlusMobile.apk`. That only needs a JDK, and `adb` for `-Install`.
-- When the phone has the game from a store, `-Install` stops. Add `-Replace` to uninstall that copy first. **That deletes the game's saves and settings.**
+- `-Copy` makes a second app next to the original, which keeps its saves. `-Name "My Game"` sets the name under its icon.
+- Data files (OBB) go to the phone with `-Install`: those in an .xapk, or for a copy those of the original on the phone.
+- When the phone has the game from a store, `-Install` stops. Add `-Copy`, or `-Replace` to uninstall the original first. **That deletes the game's saves and settings.**
 - The first build makes a signing key in `%LOCALAPPDATA%\RemixPlusMobile`. Android only takes an update that is signed with the same key, so keep a copy, and keep it out of the repository.
+
+### On Linux
+
+```sh
+tools/build-android.sh                                       # dist/arm64-v8a and dist/armeabi-v7a
+app/build_apk.sh dist my-key.p12 PASSWORD RemixPlusMobile.apk   # makes the key the first time
+```
+
+`build_apk.sh` needs the SDK's build-tools on `PATH`, and `ANDROID_JAR` set to a platform's `android.jar`.
 
 ## Without the app (Windows, debuggable games)
 
@@ -120,12 +140,11 @@ Set `mobile.logDraws = True` in `remix_mobile.conf` and follow the log.
 
 Every 300 frames the log counts the draws that were left out, by reason.
 
-## Limits of 0.1
+## Limits
 
 - Instanced draws, compute or GPU-written vertex buffers, `glVertexAttribFormat` and indirect draws are not captured.
 - The traced picture goes through CPU memory once per frame. Sharing it as an `AHardwareBuffer` would remove that copy.
 - Skinned characters cost a GPU wait per frame, because their posed vertices are read back.
-- No normal maps, translucency, volumetrics or asset replacement.
 - A game that only sends a combined matrix gets its world frame from its largest unstretched object. If that object moves, the light moves with it.
 
 ## Desktop test

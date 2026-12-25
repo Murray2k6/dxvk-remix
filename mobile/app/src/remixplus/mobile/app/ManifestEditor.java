@@ -6,11 +6,13 @@ import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 
 /**
  * Adds the flag that lets Android load a graphics layer into an app, com.android.graphics.injectLayers.enable, to a compiled AndroidManifest.xml.
- * Nothing else in the manifest changes.
+ * Nothing else in the manifest changes, unless the game is to be installed as a second copy with an ID of its own.
  */
 public final class ManifestEditor {
   static final String FLAG = "com.android.graphics.injectLayers.enable";
@@ -29,6 +31,105 @@ public final class ManifestEditor {
     m.read(manifest);
     m.addFlag();
     return m.write();
+  }
+
+  /** Gives the app another ID. Split APKs need the same change, without the flag. */
+  public static byte[] rename(byte[] manifest, AppRenamer to, boolean allowLayers) throws IOException {
+    ManifestEditor m = new ManifestEditor();
+    m.read(manifest);
+    m.rename(to);
+    if (allowLayers) {
+      m.addFlag();
+    }
+    return m.write();
+  }
+
+  private interface Attributes {
+    /** Returns the new text, or null to leave it. */
+    String change(String element, String name, String value, boolean text) throws IOException;
+  }
+
+  private void attributes(Attributes fn) throws IOException {
+    for (byte[] n : nodes) {
+      ByteBuffer b = wrap(n);
+      if (b.getShort(0) != START) {
+        continue;
+      }
+      String element = strings.get(b.getInt(20));
+      int first = 16 + (b.getShort(24) & 0xffff);
+      for (int k = 0; k < (b.getShort(28) & 0xffff); k++) {
+        int a = first + k * (b.getShort(26) & 0xffff);
+        boolean text = (b.get(a + 15) & 0xff) == TYPE_STRING;
+        String s = fn.change(element, strings.get(b.getInt(a + 4)), text ? strings.get(b.getInt(a + 16)) : null, text);
+        if (s != null) {
+          int i = text(s);
+          b.putInt(a + 8, i).putShort(a + 12, (short) 8).put(a + 14, (byte) 0).put(a + 15, (byte) TYPE_STRING).putInt(a + 16, i);
+        }
+      }
+    }
+  }
+
+  private static String swap(String value, String from, String to) {
+    return value.equals(from) || value.startsWith(from + ".") || value.startsWith(from + ":") ? to + value.substring(from.length()) : null;
+  }
+
+  private void rename(final AppRenamer to) throws IOException {
+    final String[] old = new String[1];
+    final Set<String> declared = new HashSet<>();
+    attributes(new Attributes() {
+      @Override public String change(String element, String name, String value, boolean text) {
+        if (element.equals("manifest") && name.equals("package")) {
+          old[0] = value;
+        }
+        if (name.equals("name") && text && (element.equals("permission") || element.equals("permission-group") || element.equals("permission-tree"))) {
+          declared.add(value);
+        }
+        return null;
+      }
+    });
+    final String from = old[0];
+    if (from == null) {
+      throw new IOException("the manifest names no app");
+    }
+    final String mark = AppRenamer.SUFFIX;
+    attributes(new Attributes() {
+      @Override public String change(String element, String name, String value, boolean text) throws IOException {
+        if (name.equals("authorities") && element.equals("provider") && !text) {
+          throw new IOException("This game cannot be installed next to the original, because a name in it is not written out.");
+        }
+        if (name.equals("label") && element.equals("application")) {
+          return to.label;
+        }
+        if (!text) {
+          return null;
+        }
+        if (element.equals("manifest")) {
+          return name.equals("package") ? to.newPackage : name.equals("sharedUserId") ? value + mark : null;
+        }
+        // Names of classes can leave out the app's ID, which is about to change.
+        boolean component = element.equals("activity") || element.equals("activity-alias") || element.equals("service") || element.equals("receiver") || element.equals("provider") || element.equals("application") || element.equals("instrumentation");
+        if (component && (name.equals("name") || name.equals("targetActivity") || name.equals("parentActivityName") || name.equals("backupAgent") || name.equals("manageSpaceActivity") || name.equals("appComponentFactory") || name.equals("zygotePreloadName"))) {
+          return value.startsWith(".") ? from + value : value.indexOf('.') < 0 && !value.isEmpty() ? from + "." + value : null;
+        }
+        if (name.equals("process") || name.equals("taskAffinity") || name.equals("targetPackage")) {
+          return swap(value, from, to.newPackage);
+        }
+        if (name.equals("authorities")) { // two apps cannot have the same one
+          StringBuilder all = new StringBuilder();
+          for (String one : value.split(";")) {
+            String changed = swap(one, from, to.newPackage);
+            all.append(all.length() == 0 ? "" : ";").append(changed == null ? one + mark : changed);
+          }
+          return all.toString();
+        }
+        // Nor can two apps define the same permission.
+        if (declared.contains(value) && (name.toLowerCase(java.util.Locale.ROOT).endsWith("permission") || name.equals("permissionGroup") || (name.equals("name") && (element.startsWith("permission") || element.startsWith("uses-permission"))))) {
+          String changed = swap(value, from, to.newPackage);
+          return changed == null ? value + mark : changed;
+        }
+        return null;
+      }
+    });
   }
 
   /** The package that the manifest names. */

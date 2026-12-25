@@ -203,7 +203,9 @@ final class App {
         g.put("original", installer.hasOriginal(p));
         if (g.getString("status").equals("installed")) {
           g.put("old", !installer.isCurrent(g.optLong("wrapper"))).put("report", reports.getString(p, "")).put("played", reports.getLong("played:" + p, 0));
+          g.put("copy", AppRenamer.isCopy(p)).put("needsData", installer.needsData(p));
         }
+        g.put("hasCopy", !AppRenamer.isCopy(p) && games.info(p + AppRenamer.SUFFIX) != null);
         list.put(g);
       }
       JSONArray kept = new JSONArray();
@@ -220,7 +222,7 @@ final class App {
       s.put("gpu", graphics == null ? "" : graphics[0]).put("gpuLacks", graphics == null ? JSONObject.NULL : graphics[1]).put("software", graphics == null ? "" : graphics[2]);
       s.put("newer", newer == null ? "" : newer.optString("versionName"));
       s.put("picked", picked == null ? JSONObject.NULL : picked.put("installed", games.info(picked.getString("package")) != null));
-      s.put("canTurnOn", Phone.canTurnOn(context)).put("canInstall", Phone.canInstall(context)).put("root", Phone.hasRoot());
+      s.put("canTurnOn", Phone.canTurnOn(context)).put("canInstall", Phone.canInstall(context)).put("root", Phone.hasRoot()).put("reachesData", DataFiles.reachable());
       s.put("command", "adb shell pm grant " + context.getPackageName() + " " + Phone.PERMISSION);
       return s.toString();
     } catch (JSONException e) {
@@ -276,6 +278,68 @@ final class App {
           say(e.getMessage() == null ? e.toString() : e.getMessage(), true);
         }
         busy("", -1);
+      }
+    });
+  }
+
+  /** Installs a copy next to the original. */
+  void installCopy(final String packageName) {
+    if (installer.task() != null) {
+      return;
+    }
+    run("Making a copy with Remix Plus", new Work() {
+      @Override public void run() throws Exception {
+        if (!Phone.graphics()[1].isEmpty()) {
+          throw new IOException("This phone cannot run Remix Plus, so nothing was changed.");
+        }
+        installer.prepareCopy(packageName, new Patcher.Progress() {
+          @Override public void at(int n) {
+            busy("Making a copy with Remix Plus", n);
+          }
+        });
+        nextSoon();
+      }
+    });
+  }
+
+  void remove(String packageName, String name) {
+    if (installer.task() == null && AppRenamer.isCopy(packageName)) {
+      try {
+        installer.prepareRemove(packageName, name);
+      } catch (JSONException e) {
+        return;
+      }
+      next();
+    }
+  }
+
+  /** Puts the game's data files where the installed game looks for them. */
+  void copyData(final String packageName) {
+    run("Copying the game's data files", new Work() {
+      @Override public void run() throws Exception {
+        if (!DataFiles.reachable()) {
+          throw new IOException("Android opens the folder of the data files only after a restart of this app. Close it, open it again, and tap Copy data files.");
+        }
+        installer.copyData(packageName, new Patcher.Progress() {
+          @Override public void at(int n) {
+            busy("Copying the game's data files", n);
+          }
+        });
+        say("The data files are in place.", false);
+      }
+    });
+  }
+
+  /** With root, a copy can also start with the original's saves and downloads. */
+  void copySaves(final String packageName) {
+    run("Copying the saves", new Work() {
+      @Override public void run() throws Exception {
+        PackageInfo to = games.info(packageName);
+        String original = AppRenamer.original(packageName);
+        if (to == null || !AppRenamer.isCopy(packageName) || games.info(original) == null) {
+          throw new IOException("The original or the copy is no longer installed.");
+        }
+        say(Phone.copySavesWithRoot(original, packageName, to.applicationInfo.uid) ? "The copy has the original's saves now." : "The saves could not be copied. Root may have been refused.", false);
       }
     });
   }
@@ -356,7 +420,7 @@ final class App {
     changed();
   }
 
-  void installPicked() {
+  void installPicked(final boolean copy) {
     final List<File> files = pickedFiles;
     if (files == null || installer.task() != null) {
       return;
@@ -366,7 +430,7 @@ final class App {
         if (!Phone.graphics()[1].isEmpty()) {
           throw new IOException("This phone cannot run Remix Plus, so nothing was changed.");
         }
-        installer.prepareFiles(files, new Patcher.Progress() {
+        installer.prepareFiles(files, copy, new Patcher.Progress() {
           @Override public void at(int n) {
             busy("Making a copy with Remix Plus", n);
           }
@@ -421,6 +485,12 @@ final class App {
       return;
     }
     String packageName = t.optString("package");
+    if (t.optBoolean("remove") && games.info(packageName) == null) {
+      installer.removed(t);
+      say(t.optString("name") + " is uninstalled. The original was not touched.", false);
+      scan();
+      return;
+    }
     if (games.info(packageName) != null && !t.optBoolean("update")) {
       if (screen != null) {
         screen.startActivityForResult(new Intent(Intent.ACTION_UNINSTALL_PACKAGE, Uri.parse("package:" + packageName)).putExtra(Intent.EXTRA_RETURN_RESULT, true), UNINSTALL);
@@ -443,10 +513,12 @@ final class App {
       say("Nothing was changed. The game is still installed.", false);
       return;
     }
-    try {
-      installer.setTask(t.put("step", "install"));
-    } catch (JSONException e) {
-      return;
+    if (!t.optBoolean("remove")) {
+      try {
+        installer.setTask(t.put("step", "install"));
+      } catch (JSONException e) {
+        return;
+      }
     }
     next();
   }
@@ -489,6 +561,9 @@ final class App {
     if (ok && t != null) {
       installer.finished(t);
       say(t.optBoolean("restore") ? t.optString("name") + " is the original again." : "Remix Plus is in " + t.optString("name") + ". Start it from here.", false);
+      if (!t.optBoolean("restore") && installer.needsData(t.optString("package"))) {
+        copyData(t.optString("package"));
+      }
     } else if (!ok) {
       say("Android did not install it" + (reason == null ? "." : ": " + reason), true);
     }

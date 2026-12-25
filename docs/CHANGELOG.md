@@ -30,6 +30,13 @@ Entry format:
 
 ## 2026-12-25
 
+### Remix Plus Mobile 0.6: a copy next to the original, data files, and instructions
+The app can install a game with Remix Plus as a second app, so the original and its saves stay. Testers asked for this, because replacing a game deletes its data. OBB data files are copied to the copy, and those inside an .xapk are put in place. A How to use tab explains each step.
+`Patch-Apk.ps1` does the same from a PC with `-Copy`, `build-android.sh` builds the libraries on Linux, and release libraries no longer carry debug information.
+- Options: none.
+- Commits: the commit that adds this entry.
+- Docs: [mobile/README.md](../mobile/README.md)
+
 ### Remix Plus Mobile 0.6: USD export and Remix mods
 The touch menu has a Mods page. It exports the scene as USD in the layout of the desktop's captures and says in a prompt which folder it is in, and it loads Remix mods that replace materials, meshes and lights. A small USD reader of its own does this, because the USD library has no Android build here yet; the README lists what of a mod it leaves out. Materials gained normal maps.
 - Options (mobile only): added `mobile.replacementTextureSize` (default 1024). These desktop options now work: `rtx.enableReplacementAssets`, `rtx.enableReplacementMaterials`, `rtx.enableReplacementMeshes`, `rtx.enableReplacementLights`, on as on the desktop.

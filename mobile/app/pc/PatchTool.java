@@ -1,5 +1,6 @@
 import remixplus.mobile.app.AntiCheat;
 import remixplus.mobile.app.ApkFiles;
+import remixplus.mobile.app.AppRenamer;
 import remixplus.mobile.app.GameFiles;
 import remixplus.mobile.app.ManifestEditor;
 import remixplus.mobile.app.Patcher;
@@ -8,23 +9,32 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.io.InputStream;
 import java.nio.file.Files;
+import java.nio.file.StandardCopyOption;
 import java.security.KeyStore;
 import java.security.PrivateKey;
 import java.security.cert.X509Certificate;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
 
 /**
  * Does on a PC what the app does on a phone, with the same code: checks a game and makes a copy with the wrapper.
- * usage: PatchTool LIBRARIES KEYSTORE PASSWORD OUTPUT_FOLDER GAME.apk [SPLIT.apk ...]
+ * usage: PatchTool [--copy NAME] LIBRARIES KEYSTORE PASSWORD OUTPUT_FOLDER GAME.apk [SPLIT.apk ...]
+ * --copy makes a second app with that name, which can be installed next to the original. With a blank name, one is made from the game's ID.
  * LIBRARIES is a folder with one subfolder per ABI, or RemixPlusMobile.apk. The output folder must be empty or missing.
+ * Data files (OBB) from an .xapk go into its subfolder "obb".
  */
 public final class PatchTool {
   public static void main(String[] a) throws Exception {
+    String copyName = null;
+    if (a.length > 1 && a[0].equals("--copy")) {
+      copyName = a[1];
+      a = Arrays.copyOfRange(a, 2, a.length);
+    }
     if (a.length < 5) {
-      stop("usage: PatchTool LIBRARIES KEYSTORE PASSWORD OUTPUT_FOLDER GAME.apk [SPLIT.apk ...]");
+      stop("usage: PatchTool [--copy NAME] LIBRARIES KEYSTORE PASSWORD OUTPUT_FOLDER GAME.apk [SPLIT.apk ...]");
     }
     List<File> picked = new ArrayList<>();
     for (int i = 4; i < a.length; i++) {
@@ -51,20 +61,38 @@ public final class PatchTool {
         store.load(in, a[2].toCharArray());
       }
       String alias = store.aliases().nextElement();
-      Patcher.patch(apks, output, library(new File(a[0]), game.wrapperAbi), (PrivateKey) store.getKey(alias, a[2].toCharArray()), (X509Certificate) store.getCertificate(alias), new Patcher.Progress() {
+      AppRenamer rename = null;
+      if (copyName != null) {
+        String last = name.substring(name.lastIndexOf('.') + 1);
+        rename = new AppRenamer(name + AppRenamer.SUFFIX, copyName.trim().isEmpty() ? Character.toUpperCase(last.charAt(0)) + last.substring(1) + " Remix" : copyName);
+      }
+      String installed = rename == null ? name : rename.newPackage;
+      Patcher.patch(apks, output, library(new File(a[0]), game.wrapperAbi), (PrivateKey) store.getKey(alias, a[2].toCharArray()), (X509Certificate) store.getCertificate(alias), rename, new Patcher.Progress() {
         @Override public void at(int percent) { }
       });
-      System.out.println("package " + name);
+      File[] data = new File(work, "obb").listFiles();
+      if (data != null) {
+        Files.createDirectories(new File(output, "obb").toPath());
+        for (File f : data) {
+          Files.move(f.toPath(), new File(output, "obb/" + f.getName().replace(name, installed)).toPath(), StandardCopyOption.REPLACE_EXISTING);
+        }
+      }
+      System.out.println("package " + installed);
+      System.out.println("original " + name);
       System.out.println("engine " + game.engine);
     } catch (java.io.IOException e) {
       stop(e.getMessage());
     } finally {
-      File[] left = work.listFiles();
-      for (File f : left == null ? new File[0] : left) {
-        f.delete();
-      }
-      work.delete();
+      delete(work);
     }
+  }
+
+  private static void delete(File f) {
+    File[] inside = f.listFiles();
+    for (File i : inside == null ? new File[0] : inside) {
+      delete(i);
+    }
+    f.delete();
   }
 
   private static void stop(String why) {

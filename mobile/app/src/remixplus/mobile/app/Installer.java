@@ -54,6 +54,11 @@ final class Installer {
     store.edit().putString("task", task == null ? null : task.toString()).commit();
   }
 
+  /** Data files that came with a picked bundle and still have to be put in their place. */
+  File data(String packageName) {
+    return new File(context.getFilesDir(), "obb/" + packageName);
+  }
+
   File originals(String packageName) {
     return new File(context.getFilesDir(), "originals/" + packageName);
   }
@@ -72,20 +77,51 @@ final class Installer {
     if (p == null) {
       throw new IOException("The game is no longer installed.");
     }
-    make(games.inspect(p), Games.apks(p.applicationInfo), progress);   // read again, whatever the list showed
+    make(games.inspect(p), Games.apks(p.applicationInfo), false, progress);   // read again, whatever the list showed
+  }
+
+  /** Makes a copy with an ID of its own, which Android installs next to the original. The original is not touched. */
+  void prepareCopy(String packageName, Patcher.Progress progress) throws Exception {
+    PackageInfo p = games.info(packageName);
+    if (p == null) {
+      throw new IOException("The game is no longer installed.");
+    }
+    make(games.inspect(p), Games.apks(p.applicationInfo), true, progress);
+    asFile();
+  }
+
+  /** The installed app, if there is one, stays or is updated. Cancelling removes everything again. */
+  private void asFile() throws JSONException {
+    JSONObject t = task();
+    boolean there = games.info(t.getString("package")) != null;
+    setTask(t.put("file", true).put("update", there).put("step", "install"));
   }
 
   /** The same for picked files. When the game is installed, the installed one has to go first, unless this app made it. */
-  void prepareFiles(List<File> files, Patcher.Progress progress) throws Exception {
+  void prepareFiles(List<File> files, boolean copy, Patcher.Progress progress) throws Exception {
     JSONObject g = games.inspectFiles(files);
     PackageInfo installed = games.info(g.getString("package"));
     boolean ours = installed != null && GameFiles.read(Games.apks(installed.applicationInfo)).hasWrapper;
-    make(g, files, progress);
+    make(g, files, copy, progress);
+    File data = new File(files.get(0).getParentFile(), "obb");
+    if (data.isDirectory()) {
+      File to = data(task().getString("package"));
+      delete(to);
+      to.getParentFile().mkdirs();
+      if (!data.renameTo(to)) {
+        throw new IOException("The game's data files could not be kept.");
+      }
+    }
+    if (copy) {
+      asFile();
+      return;
+    }
     setTask(task().put("file", true).put("update", ours).put("step", installed == null || ours ? "install" : "uninstall"));
   }
 
-  private void make(JSONObject g, List<File> source, final Patcher.Progress progress) throws Exception {
-    String packageName = g.getString("package");
+  private void make(JSONObject g, List<File> source, boolean copy, final Patcher.Progress progress) throws Exception {
+    String packageName = g.getString("package") + (copy ? AppRenamer.SUFFIX : "");
+    String name = g.getString("name") + (copy ? " Remix" : "");
     if (!g.getString("status").equals("ready")) {
       throw new IOException(g.getJSONArray("findings").length() > 0 ? "This game has anti-cheat or tamper protection." : g.getString("reason"));
     }
@@ -101,11 +137,12 @@ final class Installer {
     File patched = patched(packageName);
     delete(originals);
     delete(patched);
+    delete(data(packageName));
     try {
       copyAll(source, originals, bytes, progress);
       byte[] library = library(GameFiles.read(source).wrapperAbi);
       Keys keys = new Keys();
-      List<File> made = Patcher.patch(source, patched, library, keys.key, keys.certificate, new Patcher.Progress() {
+      List<File> made = Patcher.patch(source, patched, library, keys.key, keys.certificate, copy ? new AppRenamer(packageName, name) : null, new Patcher.Progress() {
         @Override public void at(int percent) {
           progress.at(20 + percent * 80 / 100);
         }
@@ -119,7 +156,7 @@ final class Installer {
       delete(patched);
       throw e;
     }
-    setTask(new JSONObject().put("package", packageName).put("name", g.getString("name")).put("restore", false).put("step", "uninstall"));
+    setTask(new JSONObject().put("package", packageName).put("name", name).put("restore", false).put("step", "uninstall"));
   }
 
   /** Makes the patched copy again from the stored original. Its signature is the same, so Android updates the game and keeps its data. */
@@ -132,7 +169,7 @@ final class Installer {
     delete(patched);
     Keys keys = new Keys();
     try {
-      Patcher.patch(source, patched, library(GameFiles.read(source).wrapperAbi), keys.key, keys.certificate, progress);
+      Patcher.patch(source, patched, library(GameFiles.read(source).wrapperAbi), keys.key, keys.certificate, AppRenamer.isCopy(packageName) ? new AppRenamer(packageName, name) : null, progress);
     } catch (Exception e) {
       delete(patched);
       throw e;
@@ -174,11 +211,18 @@ final class Installer {
   /** The game is still installed, so stopping here changes nothing. */
   void cancel() {
     JSONObject t = task();
+    if (t != null && t.optBoolean("remove")) {
+      setTask(null);
+      return;
+    }
     if (t != null && (t.optBoolean("update") || t.optBoolean("file"))) {
       String p = t.optString("package");
       delete(patched(p));
       if (t.optBoolean("file") && !t.optBoolean("update")) {
         delete(originals(p));
+      }
+      if (t.optBoolean("file")) {
+        delete(data(p));
       }
       setTask(null);
       return;
@@ -212,6 +256,40 @@ final class Installer {
     } catch (IOException | RuntimeException e) {
       installer.abandonSession(id);
       throw e;
+    }
+  }
+
+  /** Asks Android to uninstall a copy, and forgets its files afterwards. */
+  void prepareRemove(String packageName, String name) throws JSONException {
+    setTask(new JSONObject().put("package", packageName).put("name", name).put("restore", false).put("remove", true).put("step", "uninstall"));
+  }
+
+  void removed(JSONObject task) {
+    delete(originals(task.optString("package")));
+    delete(data(task.optString("package")));
+    setTask(null);
+  }
+
+  /** Where the data files of an installed game would come from: a picked bundle, or the original that it is a copy of. Null when there are none. */
+  File dataSource(String packageName) {
+    File kept = data(packageName);
+    if (kept.isDirectory()) {
+      return kept;
+    }
+    File original = DataFiles.of(AppRenamer.original(packageName));
+    return AppRenamer.isCopy(packageName) && original.isDirectory() ? original : null;
+  }
+
+  boolean needsData(String packageName) {
+    File from = dataSource(packageName);
+    return from != null && DataFiles.size(from) != DataFiles.size(packageName);
+  }
+
+  void copyData(String packageName, Patcher.Progress progress) throws IOException {
+    File from = dataSource(packageName);
+    if (from != null) {
+      DataFiles.copy(from, AppRenamer.original(packageName), packageName, progress);
+      delete(data(packageName));
     }
   }
 

@@ -13,7 +13,8 @@ import java.util.zip.ZipEntry;
 import java.util.zip.ZipException;
 import java.util.zip.ZipFile;
 
-/** Turns files that somebody picked into the APKs of one game: the base first, then its splits. A bundle (.apks, .xapk, .apkm) is unpacked. */
+/** Turns files that somebody picked into the APKs of one game: the base first, then its splits. A bundle (.apks, .xapk, .apkm) is unpacked, and
+ * the data files (.obb) that an .xapk can carry go into the folder "obb". */
 public final class ApkFiles {
   private ApkFiles() { }
 
@@ -27,17 +28,24 @@ public final class ApkFiles {
         }
         for (Enumeration<? extends ZipEntry> e = zip.entries(); e.hasMoreElements();) {
           ZipEntry entry = e.nextElement();
-          if (!entry.getName().toLowerCase(Locale.ROOT).endsWith(".apk")) {
+          String name = entry.getName().substring(entry.getName().lastIndexOf('/') + 1);   // the rest is not trusted as a path
+          boolean data = name.toLowerCase(Locale.ROOT).endsWith(".obb") && name.indexOf('\\') < 0;
+          if (!data && !name.toLowerCase(Locale.ROOT).endsWith(".apk")) {
             continue;
           }
-          File out = new File(work, "part_" + found.size() + ".apk");     // the entry's own name is not trusted as a path
+          File out = data ? new File(work, "obb/" + name) : new File(work, "part_" + found.size() + ".apk");
+          if (data && !out.getParentFile().isDirectory() && !out.getParentFile().mkdirs()) {
+            throw new IOException("Could not create a folder for the game's data files.");
+          }
           try (InputStream in = zip.getInputStream(entry); FileOutputStream to = new FileOutputStream(out)) {
             byte[] b = new byte[1 << 18];
             for (int n; (n = in.read(b)) > 0;) {
               to.write(b, 0, n);
             }
           }
-          found.add(out);
+          if (!data) {
+            found.add(out);
+          }
         }
       } catch (ZipException e) {
         throw new IOException("This file is not an APK.");

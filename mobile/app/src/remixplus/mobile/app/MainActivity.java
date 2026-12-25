@@ -119,7 +119,11 @@ public final class MainActivity extends Activity {
       case "restore": app.restore(a, b); break;
       case "pick": app.pick(); break;
       case "updateApp": app.updateApp(); break;
-      case "installPicked": app.installPicked(); break;
+      case "installPicked": app.installPicked(a.equals("copy")); break;
+      case "installCopy": app.installCopy(a); break;
+      case "remove": app.remove(a, b); break;
+      case "copyData": app.copyData(a); break;
+      case "copySaves": app.copySaves(a); break;
       case "forgetPicked": app.forgetPicked(); break;
       case "update": app.update(a, b); break;
       case "copyReport": copy(app.reportFor(a)); break;

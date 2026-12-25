@@ -50,6 +50,7 @@ public class FlowTest {
     StringBuilder sum = new StringBuilder(); for (byte b : java.security.MessageDigest.getInstance("SHA-256").digest(apk)) { sum.append(String.format("%02x", b)); }
     String version = "{\"versionCode\":9,\"versionName\":\"0.9\",\"size\":" + apk.length + ",\"sha256\":\"" + sum + "\"}"; Files.write(new File(site, "version.json").toPath(), version.getBytes("UTF-8"));
     pm.put("remixplus.mobile.app", "Remix Plus Mobile", 0, 4, PatcherSamples.zip(new File(t, "own.zip"), "classes.dex")); pm.all.get("remixplus.mobile.app").versionCode = 4;
+    android.os.Environment.shared = new File(t, "shared"); File obb = new File(t, "shared/Android/obb"); obb.mkdirs();
     app = App.get(new Context()); app.show(screen); app.resumed(); settle();
     check(status("com.maze").equals("ready") && status("com.untagged").equals("ready"), "finds games, also one that does not say it is a game");
     check(status("com.mail").equals("none") && status("com.android.game").equals("none"), "leaves other apps and system apps out");
@@ -119,23 +120,47 @@ public class FlowTest {
     app.picked(Arrays.asList(android.net.Uri.parse(maze.getPath()))); settle();
     JSONObject g = state().getJSONObject("picked");
     check(g.getString("package").equals("com.sample.game") && g.getString("status").equals("ready") && !g.getBoolean("installed"), "reads a bundle: " + state().getString("message"));
-    app.installPicked(); settle(); s = pm.installer.last;
+    app.installPicked(false); settle(); s = pm.installer.last;
     check(s.name.equals("com.sample.game") && s.files.size() == 2 && !opened().equals("uninstall") && state().isNull("picked") && !new File(app(), "picked").exists(), "a game that is not installed is installed right away");
     app.cancel(); check(state().isNull("task") && !new File(app(), "patched/com.sample.game").exists() && !new File(app(), "originals/com.sample.game").exists(), "cancel leaves nothing behind");
-    app.picked(Arrays.asList(android.net.Uri.parse(split.getPath()), android.net.Uri.parse(base.getPath()))); settle(); app.installPicked(); settle(); pm.installer.last.allow(new File(t, "i5")); settle();
+    app.picked(Arrays.asList(android.net.Uri.parse(split.getPath()), android.net.Uri.parse(base.getPath()))); settle(); app.installPicked(false); settle(); pm.installer.last.allow(new File(t, "i5")); settle();
     check(status("com.sample.game").equals("installed") && game("com.sample.game").getBoolean("original") && state().isNull("task"), "installed from an APK and its split");
     app.picked(Arrays.asList(android.net.Uri.parse(new File(t, "i5/base.apk").getPath()), android.net.Uri.parse(new File(t, "i5/split_1.apk").getPath()))); settle();
     check(state().getJSONObject("picked").getString("status").equals("unsupported"), "a file that already has Remix Plus is refused"); app.forgetPicked();
-    app.picked(Arrays.asList(android.net.Uri.parse(maze.getPath()))); settle(); app.installPicked(); settle(); pm.installer.last.allow(new File(t, "i6")); settle();
+    app.picked(Arrays.asList(android.net.Uri.parse(maze.getPath()))); settle(); app.installPicked(false); settle(); pm.installer.last.allow(new File(t, "i6")); settle();
     check(status("com.sample.game").equals("installed") && state().isNull("task"), "a newer file goes over our own copy without uninstalling");
     pm.put("com.sample.game", "Sample", 0, 0, base, split); app.resumed(); settle();
     app.picked(Arrays.asList(android.net.Uri.parse(maze.getPath()))); settle(); check(state().getJSONObject("picked").getBoolean("installed"), "says when the game is installed");
-    app.installPicked(); settle(); check(opened().equals("uninstall") && pm.all.containsKey("com.sample.game"), "the store's copy is only replaced after asking"); app.cancel();
+    app.installPicked(false); settle(); check(opened().equals("uninstall") && pm.all.containsKey("com.sample.game"), "the store's copy is only replaced after asking"); app.cancel();
     app.picked(Arrays.asList(android.net.Uri.parse(new File(t, "pairip.apk").getPath()))); settle();
     check(state().getJSONObject("picked").getString("status").equals("blocked"), "the anti-cheat check covers files too");
-    app.installPicked(); settle(); check(state().isNull("task") && state().getString("message").contains("anti-cheat"), "and holds when asked directly"); app.forgetPicked();
+    app.installPicked(false); settle(); check(state().isNull("task") && state().getString("message").contains("anti-cheat"), "and holds when asked directly"); app.forgetPicked();
     app.picked(Arrays.asList(android.net.Uri.parse(split.getPath()))); settle(); check(state().isNull("picked") && state().getString("message").contains("main APK"), "a split alone: " + state().getString("message"));
     app.picked(Arrays.asList(android.net.Uri.parse(new File(t, "k.p12").getPath()))); settle(); check(state().isNull("picked") && !state().getString("message").isEmpty() && !new File(app(), "picked").exists(), "not an APK at all: " + state().getString("message"));
+
+    // A copy next to the original.
+    File own = new File(obb, "com.maze"); own.mkdirs(); Files.write(new File(own, "main.7.com.maze.obb").toPath(), new byte[300000]); new File(own, "sub").mkdirs(); Files.write(new File(own, "sub/x").toPath(), new byte[] { 5 });
+    screen.opened.clear(); app.installCopy("com.maze"); settle(); s = pm.installer.last;
+    check(s.name.equals("com.maze.remixplus") && s.files.size() == 2 && !opened().equals("uninstall") && pm.all.containsKey("com.maze"), "a copy is installed without touching the original: " + state().getString("message"));
+    app.cancel(); check(state().isNull("task") && !new File(app(), "patched/com.maze.remixplus").exists() && !new File(app(), "originals/com.maze.remixplus").exists(), "cancelling the copy leaves nothing behind");
+    app.installCopy("com.maze"); settle(); pm.installer.last.allow(new File(t, "i7")); settle();
+    check(status("com.maze").equals("ready") && status("com.maze.remixplus").equals("installed") && game("com.maze.remixplus").getBoolean("copy") && game("com.maze").getBoolean("hasCopy"), "both are there");
+    File copied = new File(obb, "com.maze.remixplus/main.7.com.maze.remixplus.obb");
+    check(copied.length() == 300000 && new File(obb, "com.maze.remixplus/sub/x").length() == 1 && new File(own, "main.7.com.maze.obb").length() == 300000 && !game("com.maze.remixplus").getBoolean("needsData"), "its data files are copied under the new name: " + state().getString("message"));
+    PatcherSamples.zip(new File(Context.files, "self.apk"), "lib/arm64-v8a/libRemixPlusMobile.so=newest arm64 library", "lib/armeabi-v7a/libRemixPlusMobile.so=newest arm library");
+    app.update("com.maze.remixplus", "Maze Remix"); settle(); check(pm.installer.last.name.equals("com.maze.remixplus") && ManifestEditor.packageName(Patcher.readFile(new File(app(), "patched/com.maze.remixplus/base.apk"), "AndroidManifest.xml")).equals("com.maze.remixplus"), "an update keeps the copy's ID"); app.cancel(); check(new File(app(), "originals/com.maze.remixplus/base.apk").isFile(), "and the stored original");
+    app.remove("com.maze", "Maze"); settle(); check(state().isNull("task"), "only copies can be removed this way");
+    app.remove("com.maze.remixplus", "Maze Remix"); settle(); check(opened().equals("uninstall"), "removing the copy asks first"); app.uninstallAnswered(); settle(); check(!state().isNull("task"), "saying no keeps it"); app.cancel(); check(new File(app(), "originals/com.maze.remixplus/base.apk").isFile() && state().isNull("task"), "with everything it needs");
+    app.remove("com.maze.remixplus", "Maze Remix"); settle(); pm.all.remove("com.maze.remixplus"); app.uninstallAnswered(); settle(); check(state().isNull("task") && !new File(app(), "originals/com.maze.remixplus").exists() && pm.all.containsKey("com.maze"), "the copy goes, the original stays");
+
+    // An .xapk with data files.
+    File big = new File(t, "main.obb"); Files.write(big.toPath(), new byte[200000]); File xapk = new File(t, "game.xapk"); pm.all.remove("com.sample.game");
+    PatcherSamples.bundle(xapk, "manifest.json", null, "com.sample.game.apk", base, "config.arm64_v8a.apk", split, "Android/obb/com.sample.game/main.3.com.sample.game.obb", big, "Android/obb/com.sample.game/../../../evil.obb", big);
+    app.picked(Arrays.asList(android.net.Uri.parse(xapk.getPath()))); settle(); app.installPicked(false); settle(); pm.installer.last.allow(new File(t, "i8")); settle();
+    check(new File(obb, "com.sample.game/main.3.com.sample.game.obb").length() == 200000 && new File(obb, "com.sample.game/evil.obb").isFile() && !new File(app(), "obb/com.sample.game").exists() && !new File(app(), "picked").exists(), "the data files of an .xapk go to their place, and only there");
+
+    Process p = new ProcessBuilder("sh", "-c", Phone.savesScript(new File(t, "data").getPath(), "com.sample.game", "com.sample.game.remixplus", 10200)).redirectErrorStream(true).start(); String said = new String(p.getInputStream().readAllBytes()); File saves = new File(t, "data/data/com.sample.game.remixplus");
+    check(said.trim().equals("copied") && new File(saves, "shared_prefs/com.sample.game.remixplus.v2.playerprefs.xml").isFile() && new File(saves, "files/com.sample.game.remixplus dir/x com.sample.game.remixplus.dat").isFile() && !new File(saves, "files/old").exists() && !new File(saves, "cache").exists() && new File(t, "data/media/0/Android/data/com.sample.game.remixplus/files/level").isFile(), "saves are copied and renamed: " + said.trim());
     System.exit(failures);
   }
 

@@ -73,6 +73,24 @@ final class Phone {
     return canTurnOn(c);
   }
 
+  /** Copies an app's private files and downloads to its copy. Files that are named after the app get the copy's name. */
+  static boolean copySavesWithRoot(String from, String to, int uid) throws Exception {
+    Process p = new ProcessBuilder("su", "-c", savesScript("/data", from, to, uid)).redirectErrorStream(true).start();
+    String said = new String(Patcher.readAll(p.getInputStream()), "UTF-8");
+    p.waitFor();
+    return said.trim().endsWith("copied");
+  }
+
+  static String savesScript(String data, String from, String to, int uid) {
+    String rename = "for f; do mv \"$f\" \"${f%/*}/$(printf %s \"${f##*/}\" | sed 's/" + from.replace(".", "\\.") + "/" + to + "/g')\"; done";
+    return "set -e; a=" + data + "/data/" + from + "; b=" + data + "/data/" + to + "; test -d $a; test -d $b; am force-stop " + from + "; am force-stop " + to + "\n"
+        + "for i in $(ls -A $a); do case $i in lib|cache|code_cache) ;; *) rm -rf \"$b/$i\"; cp -Rp \"$a/$i\" \"$b/$i\";; esac; done\n"
+        + "cat > $b/rename.sh <<'END'\n" + rename + "\nEND\n"
+        + "find $b -depth -name '*" + from + "*' ! -name '*" + to + "*' -exec sh $b/rename.sh {} +\nrm $b/rename.sh\n"
+        + "chown -R " + uid + ":" + uid + " $b; restorecon -RF $b\n"
+        + "c=" + data + "/media/0/Android/data; if [ -d $c/" + from + " ]; then mkdir -p $c/" + to + "; cp -R $c/" + from + "/. $c/" + to + "/; fi\necho copied";
+  }
+
   /** Android loads layers for one app at a time, so this is set each time a game starts. */
   static void turnOnFor(Context c, String packageName) {
     ContentResolver r = c.getContentResolver();
