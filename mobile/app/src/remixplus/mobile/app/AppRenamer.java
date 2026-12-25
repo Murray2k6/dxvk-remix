@@ -7,7 +7,7 @@ import java.nio.charset.StandardCharsets;
 /** What it takes to install a second copy of a game next to the first: its new ID and the name under its icon. */
 public final class AppRenamer {
   /** Copies are told from other apps by the end of their ID. */
-  static final String SUFFIX = ".remixplus";
+  public static final String SUFFIX = ".remixplus";
 
   public final String newPackage;
   public final String label;

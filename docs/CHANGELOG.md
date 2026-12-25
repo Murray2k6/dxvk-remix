@@ -32,6 +32,7 @@ Entry format:
 
 ### Remix Plus Mobile 0.6: a copy next to the original, data files, and instructions
 The app can install a game with Remix Plus as a second app, so the original and its saves stay. Testers asked for this, because replacing a game deletes its data. OBB data files are copied to the copy, and those inside an .xapk are put in place. A How to use tab explains each step.
+`Patch-Apk.ps1` does the same from a PC with `-Copy`, `build-android.sh` builds the libraries on Linux, and release libraries no longer carry debug information.
 - Options: none.
 - Commits: the commit that adds this entry.
 - Docs: [mobile/README.md](../mobile/README.md)

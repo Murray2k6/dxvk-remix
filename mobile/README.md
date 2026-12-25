@@ -88,12 +88,24 @@ You need Android Studio with a platform, the build-tools, the NDK and CMake from
 .\tools\Build-App.ps1 -Install                    # the same, and installs it on the connected phone
 .\tools\Patch-Apk.ps1 game.apk                    # dist\patched\base.apk, the game with Remix Plus inside
 .\tools\Patch-Apk.ps1 game.apk -Install           # the same, then installs and starts it on the connected phone
+.\tools\Patch-Apk.ps1 game.apk -Copy -Install     # the same as a second app, next to the original
 ```
 
 - `Patch-Apk.ps1` also takes `.xapk`, `.apks` and `.apkm` bundles, or the APK and its splits as a list. It runs the app's own checks, so a game with known anti-cheat is refused.
 - To patch without building anything, pass the app: `-App RemixPlusMobile.apk`. That only needs a JDK, and `adb` for `-Install`.
-- When the phone has the game from a store, `-Install` stops. Add `-Replace` to uninstall that copy first. **That deletes the game's saves and settings.**
+- `-Copy` makes a second app next to the original, which keeps its saves. `-Name "My Game"` sets the name under its icon.
+- Data files (OBB) go to the phone with `-Install`: those in an .xapk, or for a copy those of the original on the phone.
+- When the phone has the game from a store, `-Install` stops. Add `-Copy`, or `-Replace` to uninstall the original first. **That deletes the game's saves and settings.**
 - The first build makes a signing key in `%LOCALAPPDATA%\RemixPlusMobile`. Android only takes an update that is signed with the same key, so keep a copy, and keep it out of the repository.
+
+### On Linux
+
+```sh
+tools/build-android.sh                                       # dist/arm64-v8a and dist/armeabi-v7a
+app/build_apk.sh dist my-key.p12 PASSWORD RemixPlusMobile.apk   # makes the key the first time
+```
+
+`build_apk.sh` needs the SDK's build-tools on `PATH`, and `ANDROID_JAR` set to a platform's `android.jar`.
 
 ## Without the app (Windows, debuggable games)
 

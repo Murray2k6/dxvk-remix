@@ -75,6 +75,8 @@ target_compile_options(RemixPlusMobile PRIVATE -Wall -Wextra -Wno-missing-field-
 if(ANDROID)
   target_link_libraries(RemixPlusMobile PRIVATE vulkan log dl z)
   target_link_options(RemixPlusMobile PRIVATE -Wl,-z,max-page-size=16384 -Wl,--no-undefined)
+  # The NDK builds with debug information, which would more than double the size of the app.
+  target_link_options(RemixPlusMobile PRIVATE $<$<CONFIG:Release>:-s>)
 else()
   find_package(Vulkan REQUIRED)
   find_package(Threads REQUIRED)
