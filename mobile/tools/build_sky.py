@@ -27,6 +27,17 @@ build_shaders.FLAGS.remove('-zero-initialize')
 sys.exit(build_shaders.main())'''
 
 
+def forget_source_language(spirv):
+    """The NDK's spirv-opt refuses modules that say they were written in Slang."""
+    words = list(struct.unpack(f'<{len(spirv) // 4}I', spirv))
+    at = 5
+    while at < len(words):
+        if words[at] & 0xffff == 3:  # OpSource
+            words[at + 1] = 0
+        at += max(words[at] >> 16, 1)
+    return struct.pack(f'<{len(words)}I', *words)
+
+
 def main():
     ap = argparse.ArgumentParser()
     for name in ('numos', 'slangc', 'spirv-opt', 'shaders', 'out'):
@@ -50,6 +61,7 @@ def main():
             sys.exit(r.stdout[-6000:] + r.stderr[-3000:])
         # Slang's own output is twice as large, and a phone's driver takes long enough as it is. The binding list has to stay as declared.
         def optimize(p):
+            p.write_bytes(forget_source_language(p.read_bytes()))
             subprocess.run([str(a.spirv_opt), '--target-env=vulkan1.2', '--scalar-block-layout', '-O', '--preserve-bindings', str(p), '-o', str(p)], check=True)
         with concurrent.futures.ThreadPoolExecutor(a.jobs) as pool:
             list(pool.map(optimize, sorted(spirv.glob('*.spv'))))
