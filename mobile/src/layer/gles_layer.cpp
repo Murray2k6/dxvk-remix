@@ -32,8 +32,8 @@
 #include <GLES3/gl32.h>
 #include <GLES2/gl2ext.h>
 
-constexpr const char* kWrapperVersion = "0.6";
-namespace rpm { void logf(const char* fmt, ...) __attribute__((format(printf, 1, 2))); void markPosedMesh(remixapi_MeshHandle mesh); }
+constexpr const char* kWrapperVersion = "0.6.1";
+namespace rpm { void logf(const char* fmt, ...) __attribute__((format(printf, 1, 2))); void markPosedMesh(remixapi_MeshHandle mesh); bool canPresentWithin(uint32_t milliseconds); }
 using rpm::logf;
 
 namespace {
@@ -162,7 +162,7 @@ Config g_config; Stats g_stats; remixapi_Interface g_remix{}; enum { kUntried, k
 std::shared_ptr<Objects> g_scene; std::chrono::steady_clock::time_point g_sceneSeen; int g_sceneArea = 0, g_largest = 0;
 uint64_t g_gameFrames = 0, g_androidFrames = 0, g_tracedFrames = 0; std::string g_glName;  // for the report
 uint64_t g_frame = 1; bool g_injected = false, g_configLoaded = false; EGLint g_surfaceW = 0, g_surfaceH = 0;
-Stats g_lastTotals, g_lastFrame; uint32_t g_traced = 0, g_tracedNow = 0; bool g_cutNext = false; std::string g_problem;
+Stats g_lastTotals, g_lastFrame; uint32_t g_traced = 0, g_tracedNow = 0; bool g_cutNext = false; std::string g_problem; bool g_havePicture = false, g_preparing = false;
 
 Context& ctx() {
   if (!t_ctx) { Lock l(g_lock); t_ctx = &g_contexts[GLR(eglGetCurrentContext) ? GLR(eglGetCurrentContext)() : EGL_NO_CONTEXT]; }
@@ -250,6 +250,7 @@ bool startRuntime() {
   g_remix.SetConfigVariable("mobile.dataFolders", folders.c_str()); g_remix.SetConfigVariable("mobile.gameName", name.c_str());
   g_remix.SetConfigVariable("mobile.cacheFolder", g_config.folder.c_str()); // the sky takes a while to prepare the first time
   for (auto& [k, v] : g_config.runtime) if (g_remix.SetConfigVariable(k.c_str(), v.c_str()) != REMIXAPI_ERROR_CODE_SUCCESS) logf("setting ignored: %s = %s", k.c_str(), v.c_str());
+  if (g_config.rayTracing) rpm::canPresentWithin(0);   // starts building the shaders, often while the game still shows its own menu
   g_state = kRunning;
   return true;
 }
@@ -825,9 +826,27 @@ bool handTransform(const Record& r, const float* viewProj, const float* view, co
   return true;
 }
 
+// Puts the newest traced picture over the scene. Returns whether there is one.
+bool showPicture(Context& c) {
+  remixapi_MobileFrame f{}; f.structSize = sizeof(f);
+  if (remixapi_mobile_GetFrame(&f) != REMIXAPI_ERROR_CODE_SUCCESS || !f.pixels) return false;
+  StateGuard guard(c);
+  if (!c.overlayProgram) { c.overlayProgram = buildProgram(kOverlayFs); GLR(glGenTextures)(1, &c.overlayTexture); }
+  next_glBindTexture(GL_TEXTURE_2D, c.overlayTexture);
+  if (c.overlayW != int(f.width) || c.overlayH != int(f.height)) {
+    next_glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, GLsizei(f.width), GLsizei(f.height), 0, GL_RGBA, GL_UNSIGNED_BYTE, f.pixels); c.overlayW = int(f.width); c.overlayH = int(f.height);
+    for (auto [k, v] : { std::pair{ GL_TEXTURE_MIN_FILTER, GL_LINEAR }, { GL_TEXTURE_MAG_FILTER, GL_LINEAR }, { GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE }, { GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE } }) GLR(glTexParameteri)(GL_TEXTURE_2D, GLenum(k), v);
+  } else next_glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, GLsizei(f.width), GLsizei(f.height), GL_RGBA, GL_UNSIGNED_BYTE, f.pixels);
+  next_glBindFramebuffer(GL_FRAMEBUFFER, 0); next_glUseProgram(c.overlayProgram); next_glViewport(0, 0, g_surfaceW, g_surfaceH); guard.quad();
+  return true;
+}
+
 void submitScene(Context& c) {
   float view[16], proj[16], viewProj[16]; double inverse[16]; bool cut;
   g_tracedNow = 0;
+  // The game runs on this thread, and Android closes one that does not react to a touch for five seconds.
+  // So a frame that the GPU is slow with, such as the first one, is left to finish, and the last picture stays.
+  if (!rpm::canPresentWithin(g_havePicture ? 250 : 15)) { g_preparing = !g_havePicture; if (g_havePicture) showPicture(c); return; }
   auto became = [](const Record& r, Outcome o) { if (auto p = programs().find(r.program); p != programs().end()) p->second.outcomes[o] += r.triangles; };
   if (!pickCamera(view, proj, viewProj, cut) || !invert(viewProj, inverse)) { for (const Record& r : g_records) became(r, kNoCamera); g_stats.unresolved += uint32_t(g_records.size()); return; }
   remixapi_CameraInfo cam{}; cam.sType = REMIXAPI_STRUCT_TYPE_CAMERA_INFO; cam.type = REMIXAPI_CAMERA_TYPE_WORLD; std::memcpy(cam.view, view, 64); std::memcpy(cam.projection, proj, 64);
@@ -889,18 +908,9 @@ void submitScene(Context& c) {
   remixapi_mobile_SetOutputSize(uint32_t(g_surfaceW), uint32_t(g_surfaceH));
   auto e = g_remix.Present(nullptr);
   for (auto m : temporary) g_remix.DestroyMesh(m);
-  if (e != REMIXAPI_ERROR_CODE_SUCCESS) { g_problem = "The GPU stopped answering, so ray tracing is off. Restart the game to try again."; logf("Present failed (0x%X), ray tracing is off", unsigned(e)); g_remix.Shutdown(); g_meshes.clear(); g_remixTextures.clear(); g_materials.clear(); g_state = kOff; return; }
+  if (e != REMIXAPI_ERROR_CODE_SUCCESS) { g_problem = "The GPU stopped answering, so ray tracing is off. Restart the game to try again."; logf("Present failed (0x%X), ray tracing is off", unsigned(e)); g_remix.Shutdown(); g_meshes.clear(); g_remixTextures.clear(); g_materials.clear(); g_state = kOff; g_havePicture = g_preparing = false; return; }
 
-  remixapi_MobileFrame f{}; f.structSize = sizeof(f);
-  if (remixapi_mobile_GetFrame(&f) != REMIXAPI_ERROR_CODE_SUCCESS || !f.pixels) return;
-  StateGuard guard(c);
-  if (!c.overlayProgram) { c.overlayProgram = buildProgram(kOverlayFs); GLR(glGenTextures)(1, &c.overlayTexture); }
-  next_glBindTexture(GL_TEXTURE_2D, c.overlayTexture);
-  if (c.overlayW != int(f.width) || c.overlayH != int(f.height)) {
-    next_glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, GLsizei(f.width), GLsizei(f.height), 0, GL_RGBA, GL_UNSIGNED_BYTE, f.pixels); c.overlayW = int(f.width); c.overlayH = int(f.height);
-    for (auto [k, v] : { std::pair{ GL_TEXTURE_MIN_FILTER, GL_LINEAR }, { GL_TEXTURE_MAG_FILTER, GL_LINEAR }, { GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE }, { GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE } }) GLR(glTexParameteri)(GL_TEXTURE_2D, GLenum(k), v);
-  } else next_glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, GLsizei(f.width), GLsizei(f.height), GL_RGBA, GL_UNSIGNED_BYTE, f.pixels);
-  next_glBindFramebuffer(GL_FRAMEBUFFER, 0); next_glUseProgram(c.overlayProgram); next_glViewport(0, 0, g_surfaceW, g_surfaceH); guard.quad();
+  g_havePicture = showPicture(c); if (g_havePicture) g_preparing = false;
 }
 
 void inject() {
@@ -993,6 +1003,7 @@ struct MenuHost final : rpm_menu::Host {
   rpm_menu::Export exported() override { remixapi_MobileCapture c{}; c.structSize = sizeof(c); remixapi_mobile_GetCapture(&c); return { int(c.state), c.meshes, c.materials, c.textures, c.instances, c.folder, c.text }; }
   rpm_menu::Mods mods() override { remixapi_MobileMods m{}; m.structSize = sizeof(m); remixapi_mobile_GetMods(&m); return { m.loading != 0, m.mods, m.materials, m.meshes, m.textures, m.problems, m.names, m.firstProblem }; }
   void reloadMods() override { apply("mobile.reloadReplacements", "1"); }
+  bool preparing() override { return g_preparing; }
   std::string problem() override { return g_state == kRunning ? "" : g_state == kUntried ? "Waiting for the game to draw." : g_problem.empty() ? "Ray tracing is switched off in remix_mobile.conf (mobile.enable)." : g_problem; }
   int uiState() override { return g_remix.GetUIState ? int(g_remix.GetUIState()) : 0; }
   void setUiState(int s) override { if (g_remix.SetUIState) g_remix.SetUIState(remixapi_UIState(s)); }
@@ -1185,7 +1196,7 @@ bool onDraw(const DrawCall& d) {
   SceneMesh& mesh = g_meshes[key]; mesh.used = g_frame; auto record = [&](uint64_t k, const SceneMesh& m) { if (m.handle) { r.mesh = k; r.triangles = m.triangles; r.layer = m.layer; g_records.push_back(r); } };
   if (mesh.parts.empty()) { if (!mesh.handle) return true; record(key, mesh); }
   for (uint64_t part : mesh.parts) if (auto m = g_meshes.find(part); m != g_meshes.end()) { m->second.used = g_frame; record(part, m->second); }
-  return !g_config.skipRaster;
+  return !g_config.skipRaster || !g_havePicture;
 }
 
 // ---------------------------------------------------------------- hooks

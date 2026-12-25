@@ -1,6 +1,7 @@
 // Vulkan ray query path tracer behind the Remix API. One frame in flight; every method runs under the API lock.
 #pragma once
 #include <array>
+#include <chrono>
 #include <cstdint>
 #include <functional>
 #include <map>
@@ -91,6 +92,13 @@ public:
   static DeviceInfo probe();
   bool init(std::string& error);
   void shutdown();
+  // Where finished shaders are kept, so that the next start does not have to build them again.
+  static void setCacheFile(const std::string& path);
+  // Builds the shaders on threads of its own, because a phone can take many seconds for them. The first call starts that.
+  // Returns whether render() can be called.
+  bool ready(bool wait);
+  // Returns whether the GPU is done with the last frame, after waiting for it for up to this long.
+  bool idleWithin(uint32_t milliseconds);
   bool lost() const { return m_lost; }
   bool hardware() const { return !m_soft; }
 
@@ -134,7 +142,9 @@ private:
   bool createImage(uint32_t w, uint32_t h, uint32_t mips, VkFormat format, VkImageUsageFlags usage, Image& out);
   void destroyImage(Image& i);
   bool reserve(Buffer& b, VkDeviceSize size, VkBufferUsageFlags usage, MemKind kind, VkDeviceSize alignment = 0);
-  bool createPipelines();
+  struct PipelineBuild;
+  bool createLayouts();
+  uint64_t frameTimeLeft() const;
   bool resize(uint32_t w, uint32_t h);
   void writeFrameDescriptors();
   void finishFrame();
@@ -163,6 +173,7 @@ private:
   VkCommandPool m_cmdPool = VK_NULL_HANDLE; VkCommandBuffer m_cmd = VK_NULL_HANDLE; VkFence m_fence = VK_NULL_HANDLE; VkQueryPool m_queries = VK_NULL_HANDLE;
   VkDescriptorSetLayout m_setLayout = VK_NULL_HANDLE; VkPipelineLayout m_layout = VK_NULL_HANDLE; VkDescriptorPool m_descPool = VK_NULL_HANDLE; VkDescriptorSet m_sets[2]{};
   VkSampler m_samplers[8]{};
+  std::shared_ptr<PipelineBuild> m_build; std::chrono::steady_clock::time_point m_submitted{}; bool m_pipelinesReady = false;
   VkPipeline m_trace = VK_NULL_HANDLE, m_temporal = VK_NULL_HANDLE, m_compose[2]{}, m_bloom[4]{}; std::array<VkPipeline, 5> m_atrous{};
 
   bool m_soft = false, m_images = true; Arena m_scene, m_texels; uint32_t m_tablesAt = 0, m_tablesWords = 0; Buffer m_screen; std::vector<uint32_t> m_textureTable; bool m_full = false;

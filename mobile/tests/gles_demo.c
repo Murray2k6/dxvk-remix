@@ -19,6 +19,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
+#include <unistd.h>
 
 static int W = 640, H = 360; /* REMIX_DEMO_SIZE=WxH */
 typedef struct { float m[16]; } Mat;
@@ -121,6 +123,16 @@ static void set(const Shader* s, Mat world, Mat vp, float tile, float r, float g
   else { glUniform4fv(s->world, 4, world.m); glUniform4fv(s->vp, 4, vp.m); }
 }
 
+// REMIX_DEMO_PACE=ms draws at that pace, and tells the longest time that the game was kept from drawing.
+static double g_longest;
+static void tellLongest(void) { printf("longest frame: %.0f ms\n", g_longest); }
+static void pace(void) {
+  static double last; struct timespec t; const char* ms = getenv("REMIX_DEMO_PACE"); if (!ms) return;
+  clock_gettime(CLOCK_MONOTONIC, &t); double now = t.tv_sec * 1e3 + t.tv_nsec / 1e6;
+  if (!last) atexit(tellLongest); else if (now - last > g_longest) g_longest = now - last;
+  usleep((useconds_t)(atoi(ms) * 1000)); clock_gettime(CLOCK_MONOTONIC, &t); last = t.tv_sec * 1e3 + t.tv_nsec / 1e6;
+}
+
 /* REMIX_DEMO_TOUCH="FRAME down|up|move|tap X Y; FRAME save FILE.ppm; ..." touches the wrapper's menu, and saves the picture with the menu on it. */
 static void swap(EGLDisplay d, EGLSurface surf, int frame) {
   typedef int (*Touch)(unsigned, float, float); static Touch touch; if (!touch) touch = (Touch)dlsym(RTLD_DEFAULT, "remixapi_mobile_MenuTouch");
@@ -133,6 +145,7 @@ static void swap(EGLDisplay d, EGLSurface surf, int frame) {
     else if (at == frame) touch(!strcmp(what, "down") ? 0u : !strcmp(what, "up") ? 1u : 2u, x, y);
   }
   eglSwapBuffers(d, surf); if (pic[0]) save(pic);
+  pace();
 }
 static int unityScene(int frames, const char* out, EGLDisplay d, EGLSurface surf) {
   V v[24]; unsigned short idx[36]; int count = cubeMesh(v, idx);

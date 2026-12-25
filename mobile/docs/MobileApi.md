@@ -41,6 +41,8 @@ Link `libRemixPlusMobile.so`, or `dlopen` it and resolve `remixapi_InitializeLib
 
 `Present` starts a frame and returns, so `GetFrame` is one frame behind. `mobile.syncPresent = True` waits for the GPU instead.
 
+The ray tracing shaders are built in the background, from the first `Present` on. Until they are ready, `Present` succeeds without tracing and `GetFrame` returns no pixels. That can take many seconds on a phone the first time. Set `mobile.cacheFolder` before the first `Present`, and later starts reuse the finished shaders.
+
 ## Function table
 
 | Slots | On mobile |

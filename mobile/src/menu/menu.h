@@ -19,6 +19,7 @@ struct Mods { bool loading = false; uint32_t mods = 0, materials = 0, meshes = 0
 // What the menu needs from the wrapper. Every call comes from frame().
 struct Host {
   virtual ~Host() = default;
+  virtual bool preparing() { return false; }                         // whether the shaders are still being built, so that nothing is traced yet
   virtual std::string problem() = 0;                                  // why ray tracing cannot run, empty when it can
   virtual bool get(const char* key, std::string& value) = 0;
   virtual void set(const char* key, const std::string& value) = 0;    // applies at once
