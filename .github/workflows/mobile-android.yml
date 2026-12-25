@@ -64,3 +64,28 @@ jobs:
         with:
           name: pictures
           path: mobile/out
+
+  # The scripts that people run on their own PC: build the app, then patch a game with it.
+  windows-scripts:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the app
+        shell: pwsh
+        run: ./tools/Build-App.ps1 -Key "$env:RUNNER_TEMP/app.p12" -Password throwaway
+      - name: Patch a game
+        shell: pwsh
+        run: |
+          $tools = Get-ChildItem "$env:ANDROID_HOME/build-tools" -Directory | Sort-Object { [version]($_.Name -replace '-.*$', '') } | Select-Object -Last 1 -ExpandProperty FullName
+          $jar = Get-ChildItem "$env:ANDROID_HOME/platforms/android-*/android.jar" | Select-Object -Last 1 -ExpandProperty FullName
+          $t = "$env:RUNNER_TEMP/sample"; New-Item -ItemType Directory "$t/apk/lib/arm64-v8a", "$t/bad/lib/arm64-v8a" | Out-Null
+          '<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.sample.game"><uses-sdk android:minSdkVersion="21" android:targetSdkVersion="33"/><application android:label="Sample" android:hasCode="false"/></manifest>' | Set-Content "$t/AndroidManifest.xml"
+          'game' | Set-Content "$t/apk/lib/arm64-v8a/libunity.so"; 'game' | Set-Content "$t/bad/lib/arm64-v8a/libpairipcore.so"
+          foreach ($n in 'apk', 'bad') { & "$tools/aapt" package -f -M "$t/AndroidManifest.xml" -I $jar -F "$t/$n.apk" "$t/$n"; if ($LASTEXITCODE) { throw 'aapt' } }
+          ./tools/Patch-Apk.ps1 "$t/apk.apk" -Key "$t/games.p12"
+          & "$tools/apksigner.bat" verify --min-sdk-version 29 dist/patched/base.apk; if ($LASTEXITCODE) { throw 'The patched game is not signed.' }
+          & "$tools/zipalign" -c -p 4 dist/patched/base.apk; if ($LASTEXITCODE) { throw 'The patched game is not aligned.' }
+          if (-not ((& "$tools/aapt" list dist/patched/base.apk) -match 'libRemixPlusMobile.so')) { throw 'The library is missing.' }
+          $refused = $false; try { ./tools/Patch-Apk.ps1 "$t/bad.apk" -Key "$t/games.p12" } catch { $refused = $true }
+          if (-not $refused) { throw 'A protected game was patched.' }
+          exit 0

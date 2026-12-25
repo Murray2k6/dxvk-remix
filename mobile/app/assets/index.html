@@ -97,7 +97,7 @@ function draw() {
   if (state.gpuLacks == null) out.push(el('p.dim', 'Checking this phone…'));
   else if (state.gpuLacks) out.push(el('p.bad', `This phone cannot ray trace. ${state.gpu || 'Its GPU'} lacks ${state.gpuLacks}. Games would look the same as before.`));
   else out.push(el('p.dim', `${state.gpu} can ray trace.`));
-  out.push(buttons(button('See which devices work', () => act('devices'))));
+  out.push(buttons(!state.gpuLacks && button('Choose an APK file', () => act('pick'), false, waiting()), button('See which devices work', () => act('devices'))));
 
   if (state.message) out.push(box(el(state.messageIsError ? 'p.bad' : 'p', state.message)));
   if (state.busy) {
@@ -133,7 +133,7 @@ function draw() {
   }
   if (state.scanning) out.push(el('p.dim', games.length ? 'Still looking for games…' : 'Looking for games…', { style: 'margin-top:24px' }));
   else if (!games.length) out.push(el('p.dim', 'No games were found on this phone.', { style: 'margin-top:24px' }));
-  if (!state.scanning) out.push(buttons(button('Look again', () => act('scan')), !state.gpuLacks && button('Choose an APK file', () => act('pick'), false, waiting())));
+  if (!state.scanning) out.push(buttons(button('Look again', () => act('scan'))));
   main.replaceChildren(...out);
 }
 

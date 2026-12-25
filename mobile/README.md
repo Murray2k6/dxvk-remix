@@ -10,7 +10,7 @@ Path tracing for Android games through the Remix Plus API. It lives in this fold
 
 ![The same program without and with the wrapper](docs/compare.png)
 
-Status: 0.3, a test build. One game has run with ray tracing on a phone with a Snapdragon 8 Gen 3, and its picture had errors that this version addresses. The fixes have not been confirmed on a phone. The wrapper was tested on Linux, where Mesa drew the games and a software Vulkan driver traced them, through the same layer entry points Android calls.
+Status: 0.4, a test build. One game has run with ray tracing on a phone with a Snapdragon 8 Gen 3, and its picture had errors that later versions address. The fixes have not been confirmed on a phone. The wrapper was tested on Linux, where Mesa drew the games and a software Vulkan driver traced them, through the same layer entry points Android calls.
 
 ## What it needs
 
@@ -29,13 +29,15 @@ Change only games you are allowed to change, and keep changed copies away from o
 2. Allow it to turn the wrapper on. This is needed once, from a PC with USB debugging:
    `adb shell pm grant remixplus.mobile.app android.permission.WRITE_SECURE_SETTINGS`
    Xiaomi phones also need "USB debugging (Security settings)". On a rooted phone the app can do this step itself.
-3. Tap a game under "Can get Remix Plus", read what will happen, and install.
+3. Tap a game under "Can get Remix Plus", read what will happen, and install. For a game that is not installed, tap **Choose an APK file** and pick its APK, an .xapk or .apks bundle, or the APK together with its splits. The same checks apply.
 4. Start the game from the app with **Play with Remix Plus**.
 5. If nothing changes, come back to the app and tap the game. It says what happened in the last run, and **Copy report** puts the details on the clipboard for a bug report.
 
 After an update of the app, games that already have Remix Plus show **Update**. That puts the new wrapper in and keeps their saves.
 
 **What installing does.** The app keeps the game's original files, makes a copy with the wrapper and one manifest flag, signs it with a key made on the phone, and asks Android to swap the two. Android does not update an app to another signature, so the game is uninstalled first. **That deletes its saves and settings on the phone.** "Put the original back" reverses it, with the same loss. Uninstalling the app deletes the stored originals.
+
+**Play-protected games.** Games with Google Play's automatic protection only open as the original from the Play Store. The app lists them in a group of their own and leaves them alone.
 
 **What it blocks.** Nothing can be installed on a phone that cannot ray trace. Apps that stream games or run PC games are not offered. A game cannot be selected when its files or its name match a known anti-cheat or tamper protection product (`AntiCheat.java`), or when its files cannot be read. The check knows products by the files they ship. It can miss a new one, so it is not a guarantee.
 
@@ -55,6 +57,22 @@ Tap the tab on the screen edge to slide the Remix menu in. Drag the tab to move 
 
 **Undo** and **Save** appear once something changed. Save writes to `remix_mobile.conf` on the phone and keeps your comments.
 Touches outside the menu still go to the game. The touch part needs Android 12 or later. `mobile.menu = False` removes the tab.
+
+## Building and patching on a PC (Windows)
+
+You need Android Studio with a platform, the build-tools, the NDK and CMake from its SDK Manager. Run these in the `mobile` folder.
+
+```powershell
+.\tools\Build-App.ps1                             # dist\RemixPlusMobile.apk, the app with Remix Plus inside
+.\tools\Build-App.ps1 -Install                    # the same, and installs it on the connected phone
+.\tools\Patch-Apk.ps1 game.apk                    # dist\patched\base.apk, the game with Remix Plus inside
+.\tools\Patch-Apk.ps1 game.apk -Install           # the same, then installs and starts it on the connected phone
+```
+
+- `Patch-Apk.ps1` also takes `.xapk`, `.apks` and `.apkm` bundles, or the APK and its splits as a list. It runs the app's own checks, so a game with known anti-cheat is refused.
+- To patch without building anything, pass the app: `-App RemixPlusMobile.apk`. That only needs a JDK, and `adb` for `-Install`.
+- When the phone has the game from a store, `-Install` stops. Add `-Replace` to uninstall that copy first. **That deletes the game's saves and settings.**
+- The first build makes a signing key in `%LOCALAPPDATA%\RemixPlusMobile`. Android only takes an update that is signed with the same key, so keep a copy, and keep it out of the repository.
 
 ## Without the app (Windows, debuggable games)
 

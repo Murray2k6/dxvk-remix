@@ -29,7 +29,7 @@
 #include <GLES3/gl32.h>
 #include <GLES2/gl2ext.h>
 
-constexpr const char* kWrapperVersion = "0.3";
+constexpr const char* kWrapperVersion = "0.4";
 namespace rpm { void logf(const char* fmt, ...) __attribute__((format(printf, 1, 2))); }
 using rpm::logf;
 

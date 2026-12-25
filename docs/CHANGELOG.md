@@ -30,6 +30,12 @@ Entry format:
 
 ## 2026-12-25
 
+### Remix Plus Mobile 0.4: a crash fix, real textures and hands, and installing from a file
+Large scenes could crash the game on GPUs where one kind of memory serves both the GPU and uploads. Textures keep the filter and wrap mode that the game set, bodies that the game hides stay hidden, and hands and weapons with a camera of their own are traced where the game shows them. A slow first frame no longer turns ray tracing off. The app also takes an APK, its splits or a bundle, for games that are not installed, and no longer lists games with Google Play's protection as having anti-cheat. `mobile/tools/Build-App.ps1` builds the app on Windows, and `Patch-Apk.ps1` puts the wrapper into a game's APK on a PC.
+- Options: none.
+- Commits: `d0c4decb4` to the commit that adds this entry.
+- Docs: [mobile/README.md](../mobile/README.md), [mobile/docs/Compatibility.md](../mobile/docs/Compatibility.md)
+
 ### Remix Plus Mobile 0.3: fixes from the first phone tests
 Android draws its own windows with OpenGL ES inside the game's process, and the wrapper took them for the game: it drew its menu into them and mixed up their buffers, textures and programs with the game's, which could break the picture or stop ray tracing. Each group of contexts now has its own records, and Android's windows are left alone. See-through surfaces such as clouds are blended in order for the camera ray instead of being sampled at random, which removes the black speckles. The wrapper reports what it sees to the app, so a game that draws with Vulkan is named as the reason when nothing changes. The app blocks games with Google Play's installer check, and updates games that already have the wrapper without deleting their saves.
 - Options: none.
