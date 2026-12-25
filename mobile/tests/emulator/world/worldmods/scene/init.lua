@@ -1,5 +1,5 @@
 -- A small village in the open, so that every kind of block is in view from a known place.
-local base = 100
+local base = 9
 local function put(x, y, z, name, p2) core.set_node({ x = x, y = base + y, z = z }, { name = name, param2 = p2 or 0 }) end
 local function box(x0, y0, z0, x1, y1, z1, name) for x = x0, x1 do for y = y0, y1 do for z = z0, z1 do put(x, y, z, name) end end end end
 local function tree(x, z)
