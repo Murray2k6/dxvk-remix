@@ -35,6 +35,8 @@ Link `libRemixPlusMobile.so`, or `dlopen` it and resolve `remixapi_InitializeLib
 | `remixapi_mobile_SetOutputSize` | Output size in pixels, before `rtx.resolutionScale`. Default 1280x720. |
 | `remixapi_mobile_GetFrame` | The newest finished frame. `pixels` is null until one is finished, and valid until the next `Present`. |
 | `remixapi_mobile_GetStats` | Counts, memory, GPU and CPU time, the size that is traced, and the state of the Numos sky. |
+| `remixapi_mobile_Capture`, `remixapi_mobile_GetCapture` | Save the next frame's scene as USD, and tell how it went and where it is. Returns `ALREADY_EXISTS` while one is being written. |
+| `remixapi_mobile_GetMods` | The Remix mods that were found, what they replace, and what is wrong with them. |
 | `remixapi_mobile_MenuTouch` | Hands a touch to the wrapper's menu. The wrapper reads Android's touches itself; this is for tests and unusual hosts. |
 
 `Present` starts a frame and returns, so `GetFrame` is one frame behind. `mobile.syncPresent = True` waits for the GPU instead.
@@ -68,7 +70,7 @@ Link `libRemixPlusMobile.so`, or `dlopen` it and resolve `remixapi_InitializeLib
 | `DrawInstance` | `BlendEXT` (alpha test and blend mode), `MaterialOverrideEXT` |
 | `CreateTexture` | `HostImportEXT` (`vkFormat` and the replace flag) |
 
-Everything else is skipped and shows up in `TakeIgnoredStructs`. Of the base material, normal and tangent textures and sprite sheets are ignored.
+Everything else is skipped and shows up in `TakeIgnoredStructs`. Of the base material, normal and tangent textures and sprite sheets are ignored. Mods can bring normal textures.
 
 Instance categories with an effect: `SKY`, `IGNORE`, `HIDDEN`, `WORLD_UI` (shows its own colors), `PARTICLE`, `BEAM`, the decals, `THIRD_PERSON_PLAYER_MODEL`, `THIRD_PERSON_PLAYER_BODY`, `ALPHA_BLEND_TO_CUTOUT`, `IGNORE_BAKED_LIGHTING`, `IGNORE_ALPHA_CHANNEL`.
 
@@ -90,6 +92,10 @@ Instance categories with an effect: `SKY`, `IGNORE`, `HIDDEN`, `WORLD_UI` (shows
 ## Without ray tracing hardware
 
 When `VK_KHR_ray_query` or something that it needs is missing, the same shaders are used with a tracer of their own (`src/runtime/shaders/soft_trace.glsl`) and trees built on the CPU (`src/runtime/bvh.cpp`). The picture is the same, and slower. `mobile.autoResolution` then lowers the traced size until a frame takes no longer than `mobile.autoResolutionMs`. For tests, the environment variable `REMIX_MOBILE_SOFT=1` forces this path, and `2` also keeps the picture in one buffer, for GPUs with fewer than 8 storage images.
+
+## Captures and mods
+
+`mobile.dataFolders` holds the places to look in, separated by `;`. Captures go to `rtx-remix/captures` in the first one, and mods are read from `rtx-remix/mods` in all of them. The wrapper sets it. `mobile.reloadReplacements` reads the mods again. The files are read by a small reader of our own (`src/usd`), not by the USD library, which has no Android build here yet. It knows text and binary files, layers, references and payloads, and takes the first sample of an animated value. A mesh is named by the XXH3 hash of its indices and positions, a posed character by its indices and texture coordinates, and a material by its color texture.
 
 ## Texture names
 

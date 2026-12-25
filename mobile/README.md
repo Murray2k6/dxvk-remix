@@ -10,7 +10,7 @@ Path tracing for Android games through the Remix Plus API. It lives in this fold
 
 ![The same program without and with the wrapper](docs/compare.png)
 
-Status: 0.5, a test build. One game has run with ray tracing on a phone with a Snapdragon 8 Gen 3, and its picture had errors that later versions address. The fixes have not been confirmed on a phone. The wrapper was tested on Linux, where Mesa drew the games and a software Vulkan driver traced them, through the same layer entry points Android calls.
+Status: 0.6, a test build. One game has run with ray tracing on a phone with a Snapdragon 8 Gen 3, and its picture had errors that later versions address. The fixes have not been confirmed on a phone. The wrapper was tested on Linux, where Mesa drew the games and a software Vulkan driver traced them, through the same layer entry points Android calls.
 
 ## What it needs
 
@@ -57,7 +57,16 @@ Tap the tab on the screen edge to slide the Remix menu in. Drag the tab to move 
 - **Light:** exposure, auto exposure, glow.
 - **Sky:** a simple sky, or Numos with the desktop's tabs: weather presets, sun and time of day, clouds, haze, night, and every Numos setting.
 - **Textures:** tap a texture and mark it as World, UI, Sky or Ignore. More categories holds the other marks of the desktop that a phone can use. Objects without a texture are in the list too, as a plain tile.
+- **Mods:** export the scene as USD, and switch Remix mods on and off. See below.
 - **Stats:** frame rate, ray tracing time, and which draws were left out and why.
+
+### Export and replacements
+
+**Export the scene as USD** saves what is on the screen in the layout of the desktop's captures: `rtx-remix/captures/capture_<time>.usda`, with folders for the meshes, materials and textures. When it is done, a prompt shows the folder. On most phones it is `Internal storage/Android/media/<the game>/rtx-remix/captures`, which a PC sees over USB.
+
+**Replacements** are Remix mods. Put a mod's folder into `rtx-remix/mods` next to the captures, so that there is a `rtx-remix/mods/<name>/mod.usda` (or `.usd`, `.usdc`), and tap **Reload Enhancements**. These parts of a mod work: materials (color, normal, roughness, metal and emissive textures as DDS, PNG, TGA or JPEG, and their constants), meshes, and sphere, rect and disk lights that belong to a mesh. These do not: skeletons, particles, Remix Logic, translucent and portal materials, point instancers, variants, displacement, and mod packages (`.pkg`). A mesh cannot replace a character that the game animates.
+
+A texture that is the same picture on the PC and the phone has the same name on both, so a PC mod's materials can fit an Android port. Meshes are named by the phone's own rule, so mesh replacements have to be made from a capture taken on the phone.
 
 **Undo** and **Save** appear once something changed. Save writes to `remix_mobile.conf` on the phone and keeps your comments.
 Touches outside the menu still go to the game. The touch part needs Android 12 or later. `mobile.menu = False` removes the tab.

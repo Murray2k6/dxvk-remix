@@ -13,6 +13,9 @@ struct TextureItem { uint64_t hash; uint32_t glTexture, width, height; Tag tag; 
 struct Stats { std::string gpu; float gpuMs = 0, waitMs = 0, memoryMb = 0; uint32_t traced = 0, meshes = 0, textures = 0, instanced = 0, otherCamera = 0, noData = 0, noMatrix = 0, failed = 0;
   uint32_t width = 0, height = 0; bool hardware = true; int sky = 0; uint32_t skyDone = 0, skyTotal = 0; std::string skyProblem, missing; };   // sky: remixapi_MobileStats::skyState
 
+struct Export { int state = 0; uint32_t meshes = 0, materials = 0, textures = 0, instances = 0; std::string folder, text; };  // remixapi_MobileCapture
+struct Mods { bool loading = false; uint32_t mods = 0, materials = 0, meshes = 0, textures = 0, problems = 0; std::string names, firstProblem; };
+
 // What the menu needs from the wrapper. Every call comes from frame().
 struct Host {
   virtual ~Host() = default;
@@ -27,6 +30,11 @@ struct Host {
   virtual bool in(const char* set, uint64_t hash) = 0;               // the runtime's other texture lists
   virtual void put(const char* set, uint64_t hash, bool on) = 0;
   virtual Stats stats() = 0;
+  virtual std::string dataFolder() = 0;                               // holds rtx-remix, empty when there is none
+  virtual void exportScene() = 0;
+  virtual Export exported() = 0;
+  virtual Mods mods() = 0;
+  virtual void reloadMods() = 0;
   virtual int uiState() = 0;                                          // remixapi_UIState
   virtual void setUiState(int state) = 0;
 };
@@ -44,6 +52,9 @@ unsigned fontAtlas(unsigned char** pixels, int* width, int* height);
 
 // Starts passing Android's touches to touch(), and the report to the app. Does nothing useful elsewhere.
 void startTouch();
+// The game's folders that other apps and a PC can open, the easiest to find first. Empty when Android does not say.
+std::vector<std::string> sharedFolders();
+bool copyText(const std::string& text);
 std::string report();                                                 // what the wrapper sees in this game, by gles_layer.cpp
 
 } // namespace rpm_menu

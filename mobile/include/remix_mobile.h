@@ -82,6 +82,25 @@ typedef struct remixapi_MobileStats {
   char     skyProblem[160];      /* why skyState is 3, otherwise empty */
 } remixapi_MobileStats;
 
+/* The scene that Capture saves as USD, in the layout of the desktop's captures. */
+typedef struct remixapi_MobileCapture {
+  uint32_t structSize;
+  uint32_t state;                /* 0 none yet, 1 at work, 2 saved, 3 failed */
+  uint32_t meshes, materials, textures, instances;
+  char     folder[512];
+  char     text[512];            /* the file's name, or why it failed */
+} remixapi_MobileCapture;
+
+/* The Remix mods that were found, in <folder>/rtx-remix/mods/<name>/mod.usda (or .usd, .usdc). */
+typedef struct remixapi_MobileMods {
+  uint32_t structSize;
+  uint32_t loading;
+  uint32_t mods, materials, meshes, textures; /* what they replace, and how many of their textures are loaded */
+  uint32_t problems;             /* files that are missing or cannot be read */
+  char     names[256];
+  char     firstProblem[512];
+} remixapi_MobileMods;
+
 typedef remixapi_ErrorCode (REMIXAPI_PTR* PFN_remixapi_mobile_GetCaps)(remixapi_MobileCaps* out_caps);
 typedef remixapi_ErrorCode (REMIXAPI_PTR* PFN_remixapi_mobile_SetOutputSize)(uint32_t width, uint32_t height);
 typedef remixapi_ErrorCode (REMIXAPI_PTR* PFN_remixapi_mobile_GetFrame)(remixapi_MobileFrame* out_frame);
@@ -92,6 +111,10 @@ REMIX_MOBILE_API remixapi_ErrorCode REMIXAPI_CALL remixapi_mobile_GetCaps(remixa
 REMIX_MOBILE_API remixapi_ErrorCode REMIXAPI_CALL remixapi_mobile_SetOutputSize(uint32_t width, uint32_t height);
 REMIX_MOBILE_API remixapi_ErrorCode REMIXAPI_CALL remixapi_mobile_GetFrame(remixapi_MobileFrame* out_frame);
 REMIX_MOBILE_API remixapi_ErrorCode REMIXAPI_CALL remixapi_mobile_GetStats(remixapi_MobileStats* out_stats);
+/* Saves the next frame's scene to <first folder of mobile.dataFolders>/rtx-remix/captures. GetCapture tells how it went. */
+REMIX_MOBILE_API remixapi_ErrorCode REMIXAPI_CALL remixapi_mobile_Capture(void);
+REMIX_MOBILE_API remixapi_ErrorCode REMIXAPI_CALL remixapi_mobile_GetCapture(remixapi_MobileCapture* out_capture);
+REMIX_MOBILE_API remixapi_ErrorCode REMIXAPI_CALL remixapi_mobile_GetMods(remixapi_MobileMods* out_mods);
 /* Hands a touch to the wrapper's menu. action: 0 down, 1 up, 2 move, 3 cancel, as in MotionEvent. x and y: 0..1 across the
    picture from its top left. The wrapper reads Android's touches itself, so this is for tests and unusual hosts. Any thread. */
 REMIX_MOBILE_API remixapi_ErrorCode REMIXAPI_CALL remixapi_mobile_MenuTouch(uint32_t action, float x, float y);

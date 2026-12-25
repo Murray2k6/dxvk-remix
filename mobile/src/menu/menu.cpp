@@ -25,6 +25,7 @@ float g_dp = 1; unsigned g_fontVersion = 0; ImFont *g_body = nullptr, *g_title =
 bool g_open = false, g_right = true, g_loaded = false; float g_slide = 0, g_tabY = 0.38f; int g_page = 0, g_lastUi = 0;
 struct { bool tab = false, tabMoved = false, panel = false; int axis = 0; ImVec2 start, pos; float scroll = 0, velocity = 0, time = 0; } g_touch; // axis: 0 a tap so far, 1 sideways, 2 up and down
 uint64_t g_picked = 0; std::string g_message; float g_messageTime = 0; const char* g_held = nullptr; float g_heldValue = 0; Host* g_host = nullptr;
+float g_segmentHeight = 46; bool g_prompt = false; int g_copied = 0; // the export's prompt is open, and whether its path was copied: 1 yes, 2 no
 int g_dimmed = 0; std::vector<ImVec2> g_dimFrom; std::map<ImGuiID, bool> g_sections;
 
 ImVec2 operator+(ImVec2 a, ImVec2 b) { return { a.x + b.x, a.y + b.y }; }
@@ -76,7 +77,7 @@ void undim() {
 }
 // A heading that folds its rows away. Call endSection() only when it returns true. With a color, that is shown on the right.
 bool section(const char* name, const float* color = nullptr) {
-  const int faded = g_dimmed; g_dimmed = 0; ImGui::PushID("section"); Item i = item(name, rowWidth(), dp(44)); ImGui::PopID(); g_dimmed = faded;
+  const int faded = g_dimmed; g_dimmed = g_prompt; ImGui::PushID("section"); Item i = item(name, rowWidth(), dp(44)); ImGui::PopID(); g_dimmed = faded;
   bool& open = g_sections[ImGui::GetID(name)]; if (i.tapped) open = !open;
   auto* d = ImGui::GetWindowDrawList(); if (i.held) d->AddRectFilled(i.a, i.b, kPressed, dp(8));
   const float y = (i.a.y + i.b.y) / 2, k = dp(4), x = i.a.x + dp(7); const ImVec2 arrow[3] = { open ? ImVec2(x - k, y - k * 0.5f) : ImVec2(x - k * 0.5f, y - k), open ? ImVec2(x, y + k * 0.5f) : ImVec2(x + k * 0.5f, y), open ? ImVec2(x + k, y - k * 0.5f) : ImVec2(x - k * 0.5f, y + k) };
@@ -88,7 +89,7 @@ bool section(const char* name, const float* color = nullptr) {
 void endSection() { ImGui::PopID(); gap(4); ImVec2 a = ImGui::GetCursorScreenPos(); ImGui::GetWindowDrawList()->AddLine(a, a + ImVec2(rowWidth(), 0), kLine); gap(4); }
 // Returns the tapped index or -1.
 int segments(const char* id, const char* const* names, int count, int selected) {
-  ImVec2 a = ImGui::GetCursorScreenPos(); const float w = rowWidth(), h = dp(46); auto* d = ImGui::GetWindowDrawList(); int tapped = -1;
+  ImVec2 a = ImGui::GetCursorScreenPos(); const float w = rowWidth(), h = dp(g_segmentHeight); auto* d = ImGui::GetWindowDrawList(); int tapped = -1;
   d->AddRectFilled(a, a + ImVec2(w, h), kRow, dp(10)); ImGui::PushID(id);
   for (int k = 0; k < count; ++k) {
     if (k) ImGui::SameLine(0, 0);
@@ -255,6 +256,48 @@ void texturePage() {
   }
 }
 
+// "/storage/emulated/0/Android/media/com.game" as a file manager shows it.
+std::string friendly(std::string path) {
+  for (const char* start : { "/storage/emulated/0/", "/sdcard/" }) if (const size_t n = std::strlen(start); !path.compare(0, n, start)) { path = "Internal storage/" + path.substr(n); break; }
+  std::string out; for (char c : path) if (c == '/') { if (!out.empty()) out += " > "; } else out += c;
+  return out;
+}
+
+void modsPage() {
+  const std::string folder = g_host->dataFolder(); const Export e = g_host->exported(); const Mods m = g_host->mods();
+  label(ImGui::GetCursorScreenPos(), kText, "Export"); gap(24);
+  note("Saves what is on the screen as USD, like a capture on the desktop: meshes, materials, textures, lights and the camera."); gap(8);
+  if (button(e.state == 1 ? "Saving\xE2\x80\xA6" : "Export the scene as USD", rowWidth(), true, e.state != 1 && !folder.empty())) { g_host->exportScene(); g_prompt = true; g_copied = 0; }
+  gap(8); note(folder.empty() ? "Android did not give a folder to save to." : "Goes to " + friendly(folder + "/rtx-remix/captures")); gap(14);
+
+  label(ImGui::GetCursorScreenPos(), kText, "Replacements"); gap(24);
+  if (m.loading) note("Reading the mods\xE2\x80\xA6"); else if (!m.mods) note("No mod was found. Put a Remix mod's folder, with its mod.usda, into " + friendly(folder + "/rtx-remix/mods")); else note(format("%u %s: %s", m.mods, m.mods == 1 ? "mod" : "mods", m.names.c_str()));
+  if (m.mods && !m.loading) note(format("Replaces %u materials and %u meshes. %u textures are loaded.", m.materials, m.meshes, m.textures));
+  if (m.problems) note(format("%u %s. The first: %s", m.problems, m.problems == 1 ? "problem" : "problems", m.firstProblem.c_str()));
+  auto onOff = [](const char* key, const char* name) { const bool on = flag(key); if (toggle(name, on)) set(key, !on); return on; };
+  dim(!onOff("rtx.enableReplacementAssets", "Enable Enhanced Assets")); onOff("rtx.enableReplacementMaterials", "Enhanced Materials"); onOff("rtx.enableReplacementMeshes", "Enhanced Meshes"); onOff("rtx.enableReplacementLights", "Enhanced Lights"); undim(); gap(6);
+  float size = number("mobile.replacementTextureSize"); if (slider("Largest texture", format("%.0f", double(size)), 256, 4096, 256, size, true)) { set("mobile.replacementTextureSize", int(size)); g_host->reloadMods(); }
+  if (button("Reload Enhancements", rowWidth(), false, !m.loading)) g_host->reloadMods();
+}
+
+// Says where the export is. It lies over the whole picture until it is closed.
+void prompt(float W, float H) {
+  const Export e = g_host->exported(); const float width = std::min(dp(400), W - dp(24)), pad = dp(20), inner = width - pad * 2; const std::string raw = e.folder + "/" + e.text, shown = friendly(e.folder);
+  auto tall = [&](const std::string& t) { return g_body->CalcTextSizeA(g_body->FontSize, 1e9f, inner, t.c_str()).y; }; const char* const from = "To copy it to a PC, connect the phone with USB, choose \"File transfer\", and open this folder.";
+  const std::string what = format("%u meshes, %u materials, %u textures", e.meshes, e.materials, e.textures); const float height = pad * 2 + dp(32) + (e.state == 2 ? tall(what) + tall(e.text) + tall(shown) + tall(from) + dp(34 + 58) : e.state == 3 ? tall(e.text) + dp(12 + 58) : dp(24));
+  const ImVec2 a = { std::round((W - width) / 2), std::round(std::max(dp(8), (H - height) / 2)) }; ImGui::SetNextWindowPos({ 0, 0 }); ImGui::SetNextWindowSize({ W, H }); ImGui::PushStyleColor(ImGuiCol_WindowBg, IM_COL32(0, 0, 0, 150)); ImGui::PushStyleColor(ImGuiCol_Text, kText);
+  ImGui::Begin("Prompt", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoScrollWithMouse | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoNav);
+  ImGui::GetWindowDrawList()->AddRectFilled(a, a + ImVec2(width, height), kPanel | 0xff000000u, dp(16)); ImGui::SetCursorScreenPos(a + ImVec2(pad, pad)); ImGui::BeginChild("prompt", { inner, height - pad * 2 }, 0, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse | ImGuiWindowFlags_NoBackground);
+  label(ImGui::GetCursorScreenPos(), kText, e.state == 2 ? "The scene was saved" : e.state == 3 ? "The scene was not saved" : "Saving the scene\xE2\x80\xA6", g_title); gap(32);
+  auto line = [](const std::string& t) { ImGui::PushTextWrapPos(0); ImGui::TextUnformatted(t.c_str()); ImGui::PopTextWrapPos(); };
+  if (e.state == 2) {
+    note(what); gap(10); line(e.text); gap(4); ImGui::PushStyleColor(ImGuiCol_Text, kAccent); line(shown); ImGui::PopStyleColor(); gap(10); note(from); gap(10);
+    if (button(g_copied == 1 ? "Copied" : g_copied == 2 ? "Could not copy" : "Copy the path", std::floor(inner * 0.55f))) g_copied = copyText(raw) ? 1 : 2;
+    ImGui::SameLine(0, dp(10)); if (button("OK", inner - std::floor(inner * 0.55f) - dp(10), true)) g_prompt = false;
+  } else if (e.state == 3) { note(e.text); gap(12); if (button("OK", inner, true)) g_prompt = false; }
+  ImGui::EndChild(); ImGui::End(); ImGui::PopStyleColor(2);
+}
+
 void statsPage() {
   Stats s = g_host->stats(); static float fps = 0; fps = fps > 0 ? fps + (ImGui::GetIO().DeltaTime > 0 ? (1 / ImGui::GetIO().DeltaTime - fps) * 0.05f : 0) : 60;
   auto line = [](const char* name, const std::string& value) { ImVec2 a = ImGui::GetCursorScreenPos(); const float w = rowWidth(); label({ a.x, a.y + dp(6) }, kDim, name); label({ a.x + w - measure(value).x, a.y + dp(6) }, kText, value); ImGui::Dummy({ w, dp(30) }); };
@@ -311,7 +354,7 @@ ImDrawData* frame(Host& host, int width, int height, float seconds) {
     const ImVec2 p = { e.x * W, e.y * H }; const float slop = dp(9);
     if (e.action == kDown) {
       g_touch.tab = g_touch.panel = g_touch.tabMoved = false; g_touch.axis = 0; g_touch.start = g_touch.pos = p; g_touch.velocity = 0; g_touch.time = 0; const ImVec4 r = hit();
-      if (g_open) { g_touch.panel = g_right ? p.x >= W - fullW : p.x <= fullW; if (g_touch.panel) { io.AddMouseSourceEvent(ImGuiMouseSource_TouchScreen); io.AddMousePosEvent(p.x, p.y); io.AddMouseButtonEvent(0, true); } }
+      if (g_open || g_prompt) { g_touch.panel = g_prompt || (g_right ? p.x >= W - fullW : p.x <= fullW); if (g_touch.panel) { io.AddMouseSourceEvent(ImGuiMouseSource_TouchScreen); io.AddMousePosEvent(p.x, p.y); io.AddMouseButtonEvent(0, true); } }
       else if (shown && p.x >= r.x && p.x <= r.z && p.y >= r.y && p.y <= r.w) g_touch.tab = true;
       continue;
     }
@@ -334,6 +377,7 @@ ImDrawData* frame(Host& host, int width, int height, float seconds) {
   g_slide = std::clamp(g_slide + (g_open ? 1 : -1) * seconds / 0.18f, 0.0f, 1.0f); const float ease = 1 - (1 - g_slide) * (1 - g_slide);
   io.DisplaySize = { W, H }; io.DeltaTime = std::clamp(seconds, 0.0001f, 0.25f); ImGui::NewFrame(); ImGui::PushFont(g_body);
 
+  g_dimmed = g_prompt; // nothing below the prompt can be tapped
   if (g_slide > 0) {
     const float x = g_right ? W - fullW * ease : fullW * (ease - 1), pad = dp(16), left = x + (g_right ? 0 : insetL), inner = panelW - pad * 2;
     ImGui::SetNextWindowPos({ x, 0 }); ImGui::SetNextWindowSize({ fullW, H }); ImGui::PushStyleColor(ImGuiCol_WindowBg, kPanel); ImGui::PushStyleColor(ImGuiCol_Text, kText); ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0);
@@ -343,19 +387,20 @@ ImDrawData* frame(Host& host, int width, int height, float seconds) {
     label({ left + pad, y + (dp(48) - g_title->FontSize) / 2 }, kText, running ? "Ray tracing" : "Remix Plus", g_title);
     if (running) { place(panelW - dp(52) - dp(56) - dp(12), y); if (toggle("##on", flag("rtx.enableRaytracing"), dp(56))) set("rtx.enableRaytracing", !flag("rtx.enableRaytracing")); }
     place(panelW - dp(52), y); { Item i = item("close", dp(48), dp(48)); auto* d = ImGui::GetWindowDrawList(); const ImVec2 c = { (i.a.x + i.b.x) / 2, (i.a.y + i.b.y) / 2 }; const float r = dp(7); if (i.held) d->AddCircleFilled(c, dp(20), kPressed); d->AddLine(c - ImVec2(r, r), c + ImVec2(r, r), kText, dp(2)); d->AddLine({ c.x - r, c.y + r }, { c.x + r, c.y - r }, kText, dp(2)); if (i.tapped) close(); }
-    y += dp(52); static const char* const pages[5] = { "Quality", "Light", "Sky", "Textures", "Stats" };
+    y += dp(52); static const char* const pages[6] = { "Quality", "Light", "Sky", "Textures", "Mods", "Stats" };
     if (running) {
-      ImGui::SetCursorScreenPos({ left + pad, y }); ImGui::BeginChild("top", { inner, dp(46) }, 0, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse | ImGuiWindowFlags_NoBackground);
-      if (int k = segments("pages", pages, 5, g_page); k >= 0) { g_page = k; g_touch.velocity = 0; }
-      ImGui::EndChild(); y += dp(52);
-    } else g_page = 4;
+      ImGui::SetCursorScreenPos({ left + pad, y }); ImGui::BeginChild("top", { inner, dp(82) }, 0, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse | ImGuiWindowFlags_NoBackground);
+      g_segmentHeight = 40; int k = segments("pages", pages, 3, g_page); ImGui::SetCursorPosY(dp(42)); if (const int below = segments("pages2", pages + 3, 3, g_page - 3); below >= 0) k = below + 3; g_segmentHeight = 46;
+      if (k >= 0) { g_page = k; g_touch.velocity = 0; }
+      ImGui::EndChild(); y += dp(88);
+    } else g_page = 5;
     const bool dirty = host.dirty(), foot = running && (dirty || !g_message.empty()); const float footer = foot ? dp(68) : 0; // Undo and Save show up once there is something to save
     const float bodyH = std::max(dp(60), H - insetB - y - footer);
     ImGui::SetCursorScreenPos({ left + pad, y }); ImGui::PushID(g_page); ImGui::BeginChild("body", { inner, bodyH }, 0, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse | ImGuiWindowFlags_NoBackground); ImGui::PopID();
-    if (g_touch.scroll != 0) ImGui::SetScrollY(std::clamp(ImGui::GetScrollY() + g_touch.scroll, 0.0f, ImGui::GetScrollMaxY()));
+    if (g_touch.scroll != 0 && !g_prompt) ImGui::SetScrollY(std::clamp(ImGui::GetScrollY() + g_touch.scroll, 0.0f, ImGui::GetScrollMaxY()));
     if (!running) note(problem);
-    g_dimmed = 0; g_dimFrom.clear();
-    gap(4); if (running) switch (g_page) { case 0: qualityPage(); break; case 1: lightPage(); break; case 2: skyPage(); break; case 3: texturePage(); break; default: statsPage(); break; } gap(10);
+    g_dimFrom.clear();
+    gap(4); if (running) switch (g_page) { case 0: qualityPage(); break; case 1: lightPage(); break; case 2: skyPage(); break; case 3: texturePage(); break; case 4: modsPage(); break; default: statsPage(); break; } gap(10);
     const float maxScroll = ImGui::GetScrollMaxY(), at = ImGui::GetScrollY(); ImGui::EndChild();
     if (maxScroll > 1) { auto* d = ImGui::GetWindowDrawList(); const float h = std::max(dp(24), bodyH * bodyH / (bodyH + maxScroll)), t = y + (bodyH - h) * at / maxScroll, bx = left + panelW - dp(6); d->AddRectFilled({ bx, t }, { bx + dp(3), t + h }, kLine, dp(2)); }
     if (foot) {
@@ -366,6 +411,7 @@ ImDrawData* frame(Host& host, int width, int height, float seconds) {
     }
     ImGui::End(); ImGui::PopStyleVar(); ImGui::PopStyleColor(2);
   }
+  if (g_prompt) { g_dimmed = 0; prompt(W, H); }
   if (g_messageTime > 0 && (g_messageTime -= seconds) <= 0) g_message.clear();
 
   if (shown && g_slide < 1) { // the tab, sliding out of the way as the panel comes in
@@ -378,7 +424,7 @@ ImDrawData* frame(Host& host, int width, int height, float seconds) {
   if (g_open != (g_lastUi != 0)) { g_lastUi = g_open ? 1 : 0; host.setUiState(g_lastUi); }
 
   Region r{}; const ImVec4 t = hit();
-  if (g_open) r = { true, g_right ? (W - fullW) / W : 0, 0, g_right ? 1 : fullW / W, 1 }; else if (shown) r = { true, t.x / W, std::max(0.0f, t.y / H), t.z / W, std::min(1.0f, t.w / H) };
+  if (g_prompt) r = { true, 0, 0, 1, 1 }; else if (g_open) r = { true, g_right ? (W - fullW) / W : 0, 0, g_right ? 1 : fullW / W, 1 }; else if (shown) r = { true, t.x / W, std::max(0.0f, t.y / H), t.z / W, std::min(1.0f, t.w / H) };
   { std::lock_guard<std::mutex> l(g_lock); g_region = r; }
   return ImGui::GetDrawData();
 }

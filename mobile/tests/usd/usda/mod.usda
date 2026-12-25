@@ -1,0 +1,35 @@
+#usda 1.0
+(
+    subLayers = [
+        @./looks.usda@
+    ]
+)
+
+def "RootNode"
+{
+    over "Looks"
+    {
+        over "mat_0123456789ABCDEF"
+        {
+            over "Shader"
+            {
+                custom float inputs:reflection_roughness_constant = 0.5
+            }
+        }
+    }
+
+    def "meshes"
+    {
+        def "mesh_FEDCBA9876543210"
+        {
+            custom int preserveOriginalDrawCall = 0
+
+            def "ref_1" (
+                prepend references = @./parts/lamp.usda@
+            )
+            {
+            }
+        }
+    }
+}
+

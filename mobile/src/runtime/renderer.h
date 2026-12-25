@@ -50,7 +50,7 @@ struct Texture {
 };
 
 struct GpuSurface  { uint32_t vertices[2], indices[2], material, flags, pad[2]; float prev[3][4]; };
-struct GpuMaterial { float albedo[4], tint[4], emissive[4]; float roughness, metallic, alphaRef, vertexColor; uint32_t texAlbedo, texEmissive, texRoughness, texMetallic, flags, pad[3]; float uvRow0[4], uvRow1[4]; };
+struct GpuMaterial { float albedo[4], tint[4], emissive[4]; float roughness, metallic, alphaRef, vertexColor; uint32_t texAlbedo, texEmissive, texRoughness, texMetallic, flags, texNormal = kNone, pad[2]; static constexpr uint32_t kNone = 0xffffffffu; float uvRow0[4], uvRow1[4]; };
 struct GpuLight    { float posRadius[4], radianceType[4], dir[4], xAxis[4], yAxis[4], shapeDir[4]; };
 struct GpuFrame {
   float camToWorld[16], prevViewProj[16], projXY[4], camera[4], skyZenith[4], skyHorizon[4], params[4];
@@ -102,6 +102,9 @@ public:
   bool formatSupported(VkFormat format) const;
 
   void waitIdle() { finishFrame(); }
+  // Copies for a capture. The GPU has to be idle, and a texture has to have been drawn with once.
+  bool readMesh(const Mesh& mesh, std::vector<Vertex>& vertices, std::vector<uint32_t>& indices);
+  bool readTexture(const Texture& texture, uint32_t& width, uint32_t& height, std::vector<uint8_t>& rgba);
   SkyStatus skyStatus() const { return m_sky ? m_sky->status() : SkyStatus(); }
   const Meter& meter() const { return m_meter; }
   void buildMeshes(uint32_t triangleBudget);           // starts the frame: picks the meshes to build this time

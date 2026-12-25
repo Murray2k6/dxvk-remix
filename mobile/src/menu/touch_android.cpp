@@ -5,6 +5,8 @@
 #include <dlfcn.h>
 #include <atomic>
 #include <cstdint>
+#include <string>
+#include <vector>
 
 namespace rpm { void logf(const char* fmt, ...) __attribute__((format(printf, 1, 2))); }
 namespace {
@@ -46,24 +48,55 @@ const char* startJava(JNIEnv* env) {
 
 extern "C" __attribute__((visibility("default"))) jint JNICALL JNI_OnLoad(JavaVM* vm, void*) { g_vm = vm; return JNI_VERSION_1_6; } // only when the game loads the library itself
 
+// Runs fn with this thread known to Java. Returns what failed, or null.
+template <typename F> static const char* withJava(F&& fn) {
+  JavaVM* vm = findVm(); if (!vm) return "finding the Java VM (it needs Android 12)";
+  void* raw = nullptr; const bool attach = vm->GetEnv(&raw, JNI_VERSION_1_6) == JNI_EDETACHED;
+#ifdef __ANDROID__
+  if (attach) { JNIEnv* e = nullptr; if (vm->AttachCurrentThread(&e, nullptr) != JNI_OK) return "attaching the thread"; raw = e; }
+#else
+  if (attach && vm->AttachCurrentThread(&raw, nullptr) != JNI_OK) return "attaching the thread";
+#endif
+  auto* env = static_cast<JNIEnv*>(raw); if (!env) return "the Java environment";
+  const char* failed = "local frame";
+  if (env->PushLocalFrame(24) == JNI_OK) { failed = fn(env); if (env->ExceptionCheck()) { env->ExceptionDescribe(); env->ExceptionClear(); if (!failed) failed = "a Java call"; } env->PopLocalFrame(nullptr); }
+  if (attach) vm->DetachCurrentThread();
+  return failed;
+}
+
+static jobject application(JNIEnv* env) {
+  jclass thread = env->FindClass("android/app/ActivityThread"); if (!thread) return nullptr; jmethodID current = env->GetStaticMethodID(thread, "currentApplication", "()Landroid/app/Application;"); return current ? env->CallStaticObjectMethod(thread, current) : nullptr;
+}
+static std::string text(JNIEnv* env, jobject s) { if (!s) return ""; const char* c = env->GetStringUTFChars(static_cast<jstring>(s), nullptr); std::string out = c ? c : ""; if (c) env->ReleaseStringUTFChars(static_cast<jstring>(s), c); return out; }
+
 namespace rpm_menu {
 void startTouch() {
   static std::atomic<bool> done{ false }; if (done.exchange(true)) return; // the game and Android's windows both get here
-  JavaVM* vm = findVm(); if (!vm) { rpm::logf("the menu gets no touches: no Java VM found (needs Android 12)"); return; }
-  void* raw = nullptr; const bool attach = vm->GetEnv(&raw, JNI_VERSION_1_6) == JNI_EDETACHED;
-#ifdef __ANDROID__
-  if (attach) { JNIEnv* e = nullptr; if (vm->AttachCurrentThread(&e, nullptr) != JNI_OK) return; raw = e; }
-#else
-  if (attach && vm->AttachCurrentThread(&raw, nullptr) != JNI_OK) return;
-#endif
-  auto* env = static_cast<JNIEnv*>(raw); if (!env) return;
-  const char* failed = env->PushLocalFrame(16) == JNI_OK ? startJava(env) : "local frame";
-  if (env->ExceptionCheck()) { env->ExceptionDescribe(); env->ExceptionClear(); }
-  env->PopLocalFrame(nullptr);
-  if (failed) rpm::logf("the menu gets no touches: %s failed", failed);
-  if (attach) vm->DetachCurrentThread();
+  if (const char* failed = withJava(startJava)) rpm::logf("the menu gets no touches: %s failed", failed);
+}
+
+std::vector<std::string> sharedFolders() {
+  std::vector<std::string> out;
+  const char* failed = withJava([&](JNIEnv* env) -> const char* {
+    jobject app = application(env); if (!app) return "finding the game's context"; jclass context = env->GetObjectClass(app); jclass file = env->FindClass("java/io/File"); if (!file) return "File"; jmethodID path = env->GetMethodID(file, "getAbsolutePath", "()Ljava/lang/String;");
+    auto media = static_cast<jobjectArray>(env->CallObjectMethod(app, env->GetMethodID(context, "getExternalMediaDirs", "()[Ljava/io/File;"))); if (env->ExceptionCheck()) return "the media folder";
+    if (media && env->GetArrayLength(media) > 0) if (jobject f = env->GetObjectArrayElement(media, 0)) out.push_back(text(env, env->CallObjectMethod(f, path)));
+    jobject f = env->CallObjectMethod(app, env->GetMethodID(context, "getExternalFilesDir", "(Ljava/lang/String;)Ljava/io/File;"), static_cast<jobject>(nullptr)); if (env->ExceptionCheck()) return "the files folder"; if (f) out.push_back(text(env, env->CallObjectMethod(f, path)));
+    return nullptr;
+  });
+  if (failed) rpm::logf("the folder for captures and mods: %s failed", failed);
+  return out;
+}
+
+bool copyText(const std::string& s) {
+  return !withJava([&](JNIEnv* env) -> const char* {
+    jobject app = application(env); if (!app) return "finding the game's context";
+    jobject board = env->CallObjectMethod(app, env->GetMethodID(env->GetObjectClass(app), "getSystemService", "(Ljava/lang/String;)Ljava/lang/Object;"), env->NewStringUTF("clipboard")); if (env->ExceptionCheck() || !board) return "the clipboard";
+    jclass clip = env->FindClass("android/content/ClipData"); if (!clip) return "ClipData"; jobject data = env->CallStaticObjectMethod(clip, env->GetStaticMethodID(clip, "newPlainText", "(Ljava/lang/CharSequence;Ljava/lang/CharSequence;)Landroid/content/ClipData;"), env->NewStringUTF("Remix"), env->NewStringUTF(s.c_str())); if (env->ExceptionCheck()) return "ClipData";
+    env->CallVoidMethod(board, env->GetMethodID(env->GetObjectClass(board), "setPrimaryClip", "(Landroid/content/ClipData;)V"), data); return env->ExceptionCheck() ? "copying" : nullptr;
+  });
 }
 } // namespace rpm_menu
 #else
-namespace rpm_menu { void startTouch() {} }
+namespace rpm_menu { void startTouch() {} std::vector<std::string> sharedFolders() { return {}; } bool copyText(const std::string&) { return false; } }
 #endif

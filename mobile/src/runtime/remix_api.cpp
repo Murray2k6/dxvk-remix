@@ -1,4 +1,8 @@
 // The Remix Plus C API (remix_c.h) on top of the mobile renderer.
+#define XXH_INLINE_ALL
+#include "../../../src/util/xxHash/xxhash.h"
+#include "../usd/capture.h"
+#include "../usd/mods.h"
 #include "remix_mobile.h"
 #include "renderer.h"
 #include <algorithm>
@@ -15,7 +19,7 @@ using namespace rpm;
 
 struct remixapi_TextureHandle_T { uint64_t hash; Texture* gpu; bool srgbData; };
 struct remixapi_MaterialHandle_T {
-  uint64_t hash = 0, albedoTex = 0, emissiveTex = 0, roughnessTex = 0, metallicTex = 0;
+  uint64_t hash = 0, albedoTex = 0, emissiveTex = 0, roughnessTex = 0, metallicTex = 0, normalTex = 0; int mod = -1;   // mod: its number in the mods' list
   float albedo[4] = { 1, 1, 1, 1 }, tint[3] = { 1, 1, 1 }, emissive[3] = { 0, 0, 0 };
   float emissiveIntensity = 0, roughness = 0.7f, metallic = 0;
   uint8_t filterMode = 1, wrapU = 1, wrapV = 1, alphaRef = 0;
@@ -23,7 +27,8 @@ struct remixapi_MaterialHandle_T {
   bool useDrawCallAlpha = false;
   float uvScale[2] = { 1, 1 }, uvOffset[2] = { 0, 0 }, uvRotation = 0, scrollRate = 0, scrollAngle = 0;
 };
-struct remixapi_MeshHandle_T { uint64_t hash; Mesh* gpu; std::vector<remixapi_MaterialHandle> materials; std::vector<std::array<float, 12>> lastTransforms, transforms; uint64_t lastFrame = 0; };
+// The name comes from the triangles, so it is the same in every run.
+struct remixapi_MeshHandle_T { uint64_t hash; Mesh* gpu; std::vector<remixapi_MaterialHandle> materials; std::vector<std::array<float, 12>> lastTransforms, transforms; uint64_t lastFrame = 0, name = 0, posedName = 0; bool posed = false; };
 struct remixapi_LightHandle_T { uint64_t hash; GpuLight light; bool distant; };
 
 namespace {
@@ -45,6 +50,7 @@ struct Options {
   int minBounces = 1, bloomSteps = 5, debugView = 0, viewDistanceMode = 0;
   float rouletteMax = 0.9f, fireflies = 20, bloomStrength = 1, bloomThreshold = 0.25f, vignetteStrength = 0.6f, vignetteRadius = 0.8f, vignetteSoftness = 0.2f, aberrationAmount = 0.02f, aberrationMiddle = 0.975f, viewDistance = 500;
   float effectLight = 1, effectLightRadius = 5, effectLightColor[3] = { 1, 1, 1 };   // for the textures in rtx.lightConverter
+  bool replacements = true, replaceMaterials = true, replaceMeshes = true, replaceLights = true; int replacementTextureSize = 1024;   // Remix mods
   float albedoScale = 1, albedoBias = 0, roughnessScale = 1, roughnessBias = 0, metallicScale = 1, metallicBias = 0;
 };
 
@@ -71,8 +77,11 @@ struct State {
   uint64_t frame = 1;
   remixapi_UIState ui = REMIXAPI_UI_STATE_NONE;
   PFN_remixapi_BridgeCallback beginScene = nullptr, endScene = nullptr, present = nullptr;
+  std::string dataFolders, game; usd::Mods mods; bool modsAsked = false; std::unordered_map<std::string, uint64_t> modTextures; std::unordered_map<uint64_t, std::vector<remixapi_MeshHandle>> modMeshes; std::vector<std::unique_ptr<remixapi_MaterialHandle_T>> modMaterials;
+  std::thread capturing; std::mutex captureLock; remixapi_MobileCapture capture{}; bool captureWanted = false;
   remixapi_MobileStats stats{}; float autoScale = 1, slowness = 0; int sinceResize = 0;
-} g;
+};
+State& g = *new State;                                                // never destroyed: a game that ends does not wait for our threads
 
 using Lock = std::lock_guard<std::mutex>;
 constexpr auto OK = REMIXAPI_ERROR_CODE_SUCCESS;
@@ -173,6 +182,7 @@ template <typename F> bool withOption(const std::string& key, F&& fn) {
   RPM_OPT("rtx.postfx.enable", postFx) RPM_OPT("rtx.postfx.enableVignette", vignette) RPM_OPT("rtx.postfx.vignetteIntensity", vignetteStrength) RPM_OPT("rtx.postfx.vignetteRadius", vignetteRadius)
   RPM_OPT("rtx.postfx.vignetteSoftness", vignetteSoftness) RPM_OPT("rtx.postfx.enableChromaticAberration", aberration) RPM_OPT("rtx.postfx.chromaticAberrationAmount", aberrationAmount)
   RPM_OPT("rtx.postfx.chromaticCenterAttenuationAmount", aberrationMiddle) RPM_OPT("rtx.viewDistance.distanceMode", viewDistanceMode) RPM_OPT("rtx.viewDistance.distanceThreshold", viewDistance)
+  RPM_OPT("rtx.enableReplacementAssets", replacements) RPM_OPT("rtx.enableReplacementMaterials", replaceMaterials) RPM_OPT("rtx.enableReplacementMeshes", replaceMeshes) RPM_OPT("rtx.enableReplacementLights", replaceLights) RPM_OPT("mobile.replacementTextureSize", replacementTextureSize)
   RPM_OPT("rtx.effectLightIntensity", effectLight) RPM_OPT("rtx.effectLightRadius", effectLightRadius) RPM_OPT("rtx.effectLightColor", effectLightColor)
   RPM_OPT("rtx.debugView.debugViewIdx", debugView) RPM_OPT("rtx.opaqueMaterial.albedoScale", albedoScale) RPM_OPT("rtx.opaqueMaterial.albedoBias", albedoBias)
   RPM_OPT("rtx.opaqueMaterial.roughnessScale", roughnessScale) RPM_OPT("rtx.opaqueMaterial.roughnessBias", roughnessBias) RPM_OPT("rtx.opaqueMaterial.metallicScale", metallicScale) RPM_OPT("rtx.opaqueMaterial.metallicBias", metallicBias)
@@ -192,6 +202,9 @@ remixapi_ErrorCode setOption(const std::string& key, const char* v) {
   // NUMOS owns the list of the sky's own settings.
   if (const numos::SettingInfo* i = numos::findSetting(key); i && !numos::isDeprecated(*i)) return numos::setSetting(g.opt.sky, key, v) ? OK : BAD_ARGS;
   if (key == "mobile.cacheFolder") { NumosSky::setCacheFile(*v ? std::string(v) + "remix_sky.cache" : std::string()); return OK; }
+  if (key == "mobile.dataFolders") { g.dataFolders = v; g.modsAsked = false; return OK; }   // where rtx-remix is, "a;b". Captures go to the first one.
+  if (key == "mobile.gameName") { g.game = v; return OK; }
+  if (key == "mobile.reloadReplacements") { g.modsAsked = false; return OK; }
   if (key == "mobile.lightningStrike") { g.lightning = true; return OK; }
   if (isTextureSet(key)) {
     std::unordered_set<uint64_t> set; std::string s(v); size_t at = 0;
@@ -211,6 +224,9 @@ bool tagged(const char* set, uint64_t hash) { auto it = g.textureSets.find(set);
 // ---------------------------------------------------------------- lifecycle
 
 void destroyAll() {
+  g.mods.stop(); if (g.capturing.joinable()) g.capturing.join();
+  for (auto& [n, list] : g.modMeshes) for (remixapi_MeshHandle m : list) { if (g.renderer) g.renderer->destroyMesh(m->gpu); delete m; }
+  g.modMeshes.clear(); g.modMaterials.clear(); g.modTextures.clear(); g.modsAsked = false;
   for (auto& [h, m] : g.meshes) { if (g.renderer) g.renderer->destroyMesh(m->gpu); delete m; }
   for (auto& [h, t] : g.textures) { if (g.renderer) g.renderer->destroyTexture(t->gpu); delete t; }
   for (auto& [h, m] : g.materials) delete m;
@@ -309,6 +325,11 @@ remixapi_ErrorCode REMIXAPI_CALL DestroyMaterial(remixapi_MaterialHandle h) {
 
 // ---------------------------------------------------------------- meshes
 
+uint64_t meshName(const std::vector<Vertex>& vertices, const std::vector<uint32_t>& indices) {
+  std::vector<float> p; p.reserve(vertices.size() * 3); for (const Vertex& v : vertices) p.insert(p.end(), v.pos, v.pos + 3);
+  return XXH3_64bits_withSeed(p.data(), p.size() * 4, XXH3_64bits(indices.data(), indices.size() * 4));
+}
+
 remixapi_ErrorCode REMIXAPI_CALL CreateMesh(const remixapi_MeshInfo* info, remixapi_MeshHandle* out) {
   if (!info || !out || info->sType != REMIXAPI_STRUCT_TYPE_MESH_INFO || !info->hash || !info->surfaces_values || !info->surfaces_count) return BAD_ARGS;
   Lock l(g.lock);
@@ -331,10 +352,14 @@ remixapi_ErrorCode REMIXAPI_CALL CreateMesh(const remixapi_MeshInfo* info, remix
   }
   Mesh* gpu = g.renderer->createMesh(vertices, indices, std::move(ranges));
   if (!gpu) return FAIL;
-  auto* h = new remixapi_MeshHandle_T{ info->hash, gpu, std::move(materials), {}, {}, 0 };
+  auto* h = new remixapi_MeshHandle_T{ info->hash, gpu, std::move(materials), {}, {}, 0, meshName(vertices, indices) };
+  std::vector<float> uv; uv.reserve(vertices.size() * 2); for (const Vertex& v : vertices) uv.insert(uv.end(), v.uv, v.uv + 2); h->posedName = XXH3_64bits_withSeed(uv.data(), uv.size() * 4, XXH3_64bits(indices.data(), indices.size() * 4));
   g.meshes[info->hash] = h; g.live.insert(h); *out = h;
   return OK;
 }
+// A character that the game's shader has posed. Its triangles move, so it is named without their places. A mod's mesh cannot follow the pose.
+void markPosed(remixapi_MeshHandle h) { Lock l(g.lock); if (alive(h)) { h->posed = true; h->name = h->posedName; } }
+
 remixapi_ErrorCode REMIXAPI_CALL DestroyMesh(remixapi_MeshHandle h) {
   Lock l(g.lock);
   if (!g.renderer) return NOT_STARTED;
@@ -485,6 +510,103 @@ float adaptExposure(float seconds) {
   return g.metered ? g.adapted : o.exposure;
 }
 
+// ---------------------------------------------------------------- Remix mods and captures
+
+std::vector<std::string> dataFolders() { std::vector<std::string> out; size_t at = 0; const std::string& s = g.dataFolders; while (at < s.size()) { const size_t end = std::min(s.find(';', at), s.size()); if (end > at) out.push_back(s.substr(at, end - at)); at = end + 1; } return out; }
+
+// Throws away what the last mods brought, and reads the mods again.
+void loadMods() {
+  g.modsAsked = true;
+  for (auto& [n, list] : g.modMeshes) for (remixapi_MeshHandle m : list) { g.renderer->destroyMesh(m->gpu); delete m; }
+  for (auto& [file, hash] : g.modTextures) if (auto t = g.textures.find(hash); t != g.textures.end()) { g.renderer->destroyTexture(t->second->gpu); g.live.erase(t->second); delete t->second; g.textures.erase(t); }
+  g.modMeshes.clear(); g.modMaterials.clear(); g.modTextures.clear(); g.havePrev = false;
+  std::vector<std::string> folders; for (const std::string& f : dataFolders()) folders.push_back(f + "/rtx-remix/mods");
+  g.mods.load(folders, uint32_t(std::clamp(g.opt.replacementTextureSize, 16, 4096)));
+}
+
+// The texture of a mod's file, or 0 while it is not there yet.
+uint64_t modTexture(const std::string& file, int& budget) {
+  if (file.empty()) return 0;
+  if (auto t = g.modTextures.find(file); t != g.modTextures.end()) return t->second;
+  if (budget <= 0) return 0;
+  bool failed; const auto picture = g.mods.picture(file, failed); if (failed) { logf("replacement texture missing or not readable: %s", file.c_str()); return g.modTextures[file] = 0; } if (!picture) return 0;
+  --budget; Texture* t = g.renderer->createTexture(picture->width, picture->height, 1, VK_FORMAT_R8G8B8A8_UNORM, picture->rgba.data(), picture->rgba.size()); if (!t) return g.modTextures[file] = 0;
+  const uint64_t hash = XXH3_64bits_withSeed(file.data(), file.size(), 0x6d6f64ull) | 1; auto* h = new remixapi_TextureHandle_T{ hash, t, false }; g.textures[hash] = h; g.live.insert(h); g.mods.forget(file); return g.modTextures[file] = hash;
+}
+
+// Lays a mod's material over the game's. Until its textures have been loaded, the game's stay.
+void applyMod(remixapi_MaterialHandle_T& m, const usd::Material& mod, int& budget) {
+  if (const uint64_t t = modTexture(mod.color, budget)) { m.albedoTex = t; } else if (mod.color.empty() && mod.hasColor) { m.albedoTex = 0; std::memcpy(m.albedo, mod.albedo, 16); std::fill(m.tint, m.tint + 3, 1.0f); }
+  m.normalTex = modTexture(mod.normal, budget); m.roughnessTex = modTexture(mod.roughness, budget); m.metallicTex = modTexture(mod.metal, budget); m.roughness = mod.roughnessValue; m.metallic = mod.metalValue;
+  if (mod.emits) { m.emissiveTex = modTexture(mod.glow, budget); std::memcpy(m.emissive, mod.glowColor, 12); m.emissiveIntensity = mod.glow.empty() || m.emissiveTex ? mod.glowStrength : 0; }
+}
+
+// Puts the mods' meshes in the place of the game's.
+void replaceMeshes(const usd::Found& found, std::vector<GpuLight>& lights) {
+  std::vector<DrawnInstance> out; out.reserve(g.drawn.size());
+  while (g.modMaterials.size() < found.all.size()) { g.modMaterials.push_back(std::make_unique<remixapi_MaterialHandle_T>()); auto& m = *g.modMaterials.back(); m.mod = int(g.modMaterials.size()) - 1; m.hash = 0x6d6f640000000000ull | uint64_t(m.mod); }
+  for (const DrawnInstance& d : g.drawn) {
+    auto it = found.meshes.find(d.mesh->name); if (it == found.meshes.end() || d.mesh->posed) { out.push_back(d); continue; } const usd::Replacement& r = it->second;
+    if (r.keepOriginal || !g.opt.replaceMeshes) out.push_back(d);
+    if (g.opt.replaceMeshes && !r.meshes.empty()) {
+      auto [made, fresh] = g.modMeshes.try_emplace(it->first);
+      if (fresh) for (const usd::Mesh& m : r.meshes) {
+        std::vector<Vertex> vertices; vertices.reserve(m.vertices.size()); for (const usd::Vertex& v : m.vertices) vertices.push_back({ { v.position[0], v.position[1], v.position[2] }, v.normal[0] || v.normal[1] || v.normal[2] ? packNormal(v.normal) : 0, { v.uv[0], v.uv[1] }, v.color, 0 });
+        const uint32_t vertexCount = uint32_t(vertices.size()), indexCount = uint32_t(m.indices.size()); Mesh* gpu = g.renderer->createMesh(vertices, m.indices, { { 0, vertexCount, 0, indexCount } });
+        if (gpu) { auto* h = new remixapi_MeshHandle_T{ 0, gpu, { nullptr }, {}, {}, 0, 0 }; h->hash = uint64_t(m.material + 1) | (m.doubleSided ? 1ull << 32 : 0); made->second.push_back(h); }
+      }
+      for (remixapi_MeshHandle h : made->second) { DrawnInstance n = d; n.mesh = h; const int material = int(h->hash & 0xffffffffu) - 1; n.doubleSided = h->hash >> 32; if (material >= 0) { n.overrideMaterial = g.modMaterials[size_t(material)].get(); n.hasBlend = false; } else if (!n.overrideMaterial) n.overrideMaterial = d.mesh->materials.empty() ? nullptr : d.mesh->materials[0]; out.push_back(n); }
+    }
+    if (g.opt.replaceLights) for (const usd::Light& l : r.lights) {
+      if (lights.size() >= 256) break;
+      const auto& t = d.transform; auto turn = [&](const float* v, float* to) { for (int k = 0; k < 3; ++k) to[k] = t[k][0] * v[0] + t[k][1] * v[1] + t[k][2] * v[2]; return std::sqrt(to[0] * to[0] + to[1] * to[1] + to[2] * to[2]); };
+      GpuLight o{}; turn(l.position, o.posRadius); for (int k = 0; k < 3; ++k) o.posRadius[k] += t[k][3];
+      const float sx = turn(l.xAxis, o.xAxis), sy = turn(l.yAxis, o.yAxis); turn(l.direction, o.dir); normalize(o.xAxis); normalize(o.yAxis); normalize(o.dir); std::memcpy(o.shapeDir, o.dir, 12); o.shapeDir[3] = l.coneCosine; o.dir[3] = l.coneSoftness;
+      std::memcpy(o.radianceType, l.radiance, 12); o.radianceType[3] = l.shape == usd::Light::Sphere ? 0.0f : l.shape == usd::Light::Rect ? 1.0f : 2.0f;
+      if (l.shape == usd::Light::Sphere) o.posRadius[3] = std::max(l.size[0] * sx, 1e-5f); else { const float half = l.shape == usd::Light::Rect ? 0.5f : 1.0f; o.xAxis[3] = l.size[0] * sx * half; o.yAxis[3] = l.size[1] * sy * half; }
+      lights.push_back(o);
+    }
+  }
+  g.drawn.swap(out);
+}
+
+void captureState(uint32_t state, const std::string& text) { std::lock_guard<std::mutex> l(g.captureLock); g.capture.state = state; std::snprintf(g.capture.text, sizeof(g.capture.text), "%s", text.c_str()); }
+
+// Copies what the game drew this frame, and writes it on another thread.
+void takeCapture() {
+  g.captureWanted = false; if (g.capturing.joinable()) g.capturing.join();
+  const auto folders = dataFolders(); if (folders.empty()) { captureState(3, "No folder is set to save to."); return; }
+  auto c = std::make_shared<usd::Capture>(); c->zUp = g.opt.zUp; c->metersPerUnit = std::strtod(std::to_string(0.01 / double(std::max(g.opt.sceneScale, 1e-6f))).c_str(), nullptr); c->game = g.game; invertAffine(&g.view[0][0], c->cameraToWorld);
+  if (g.proj[2][3] > 0) for (int k = 8; k < 11; ++k) c->cameraToWorld[k] = -c->cameraToWorld[k]; // USD's cameras look along -Z
+  c->fieldOfView = 2 * std::atan(std::fabs(1 / g.proj[1][1])); c->aspect = std::fabs(g.proj[1][1] / g.proj[0][0]); static const remixapi_MaterialHandle_T kPlain;
+  for (const DrawnInstance& d : g.drawn) {
+    if (!d.mesh->gpu->ready) continue;
+    const remixapi_MaterialHandle_T* m = d.overrideMaterial ? d.overrideMaterial : !d.mesh->materials.empty() && alive(d.mesh->materials[0]) ? d.mesh->materials[0] : &kPlain; const uint64_t look = m->albedoTex ? m->albedoTex : m->hash;
+    if (tagged("rtx.ignoreTextures", m->albedoTex) || tagged("rtx.uiTextures", m->albedoTex)) continue;
+    if (auto [l, fresh] = c->looks.try_emplace(look); fresh) {
+      std::memcpy(l->second.color, m->albedo, 16); for (int k = 0; k < 3; ++k) l->second.color[k] *= std::pow(std::max(m->tint[k], 0.0f), 2.2f); l->second.roughness = m->roughness; l->second.metal = m->metallic; l->second.smooth = m->filterMode != 0; l->second.repeatU = m->wrapU == 1; l->second.repeatV = m->wrapV == 1; l->second.holes = d.hasBlend && (d.blend.alphaTestEnabled || d.blend.alphaBlendEnabled);
+      if (auto t = g.textures.find(m->albedoTex); t != g.textures.end()) { usd::Image i; if (g.renderer->readTexture(*t->second->gpu, i.width, i.height, i.rgba)) { c->textures[look] = std::move(i); l->second.texture = look; } }
+    }
+    auto [s, fresh] = c->meshes.try_emplace(d.mesh->name);
+    if (fresh) {
+      s->second.look = look; s->second.doubleSided = d.doubleSided; std::vector<Vertex> vertices; std::vector<uint32_t> indices; if (!g.renderer->readMesh(*d.mesh->gpu, vertices, indices)) { c->meshes.erase(s); continue; }
+      for (const SurfaceRange& r : d.mesh->gpu->surfaces) {
+        usd::Mesh part; for (uint32_t v = r.firstVertex; v < r.firstVertex + r.vertexCount; ++v) { const Vertex& x = vertices[v]; usd::Vertex o{}; std::memcpy(o.position, x.pos, 12); for (int k = 0; k < 3; ++k) o.normal[k] = float(int8_t(x.normal >> (8 * k))) / 127; o.uv[0] = x.uv[0]; o.uv[1] = x.uv[1]; o.color = x.color; part.vertices.push_back(o); }
+        part.indices.assign(indices.begin() + r.firstIndex, indices.begin() + r.firstIndex + r.indexCount); s->second.parts.push_back(std::move(part));
+      }
+    }
+    usd::Capture::Item i; i.mesh = d.mesh->name; i.look = look; std::memcpy(i.transform, d.transform, sizeof(i.transform)); i.sky = (d.category & REMIXAPI_INSTANCE_CATEGORY_BIT_SKY) || tagged("rtx.skyBoxTextures", m->albedoTex); c->items.push_back(i);
+  }
+  for (auto& [h, l] : g.lights) {
+    const GpuLight& x = l->light; usd::Capture::Lamp o; o.distant = l->distant; std::memcpy(o.light.radiance, x.radianceType, 12); std::memcpy(o.light.position, x.posRadius, 12); std::memcpy(o.light.direction, x.dir, 12); std::memcpy(o.light.xAxis, x.xAxis, 12); std::memcpy(o.light.yAxis, x.yAxis, 12);
+    o.light.shape = x.radianceType[3] == 1 ? usd::Light::Rect : x.radianceType[3] == 2 ? usd::Light::Disk : usd::Light::Sphere; o.light.size[0] = x.radianceType[3] == 0 ? x.posRadius[3] : x.radianceType[3] == 1 ? x.xAxis[3] * 2 : x.xAxis[3]; o.light.size[1] = x.radianceType[3] == 1 ? x.yAxis[3] * 2 : x.yAxis[3]; c->lights.push_back(o);
+  }
+  { std::lock_guard<std::mutex> l(g.captureLock); g.capture.state = 1; g.capture.meshes = uint32_t(c->meshes.size()); g.capture.materials = uint32_t(c->looks.size()); g.capture.textures = uint32_t(c->textures.size()); g.capture.instances = uint32_t(c->items.size()); std::snprintf(g.capture.folder, sizeof(g.capture.folder), "%s/rtx-remix/captures", folders[0].c_str()); }
+  if (c->items.empty()) { captureState(3, "The game drew no 3D scene in this frame."); return; }
+  const std::string to = folders[0] + "/rtx-remix/captures";
+  g.capturing = std::thread([c, to] { std::string error; const std::string path = usd::writeCapture(to, *c, error); captureState(path.empty() ? 3 : 2, path.empty() ? error : path.substr(path.find_last_of('/') + 1)); logf("capture: %s", path.empty() ? error.c_str() : path.c_str()); });
+}
+
 // Lowers the traced resolution until a frame takes no longer than asked for. A change of size starts the light over, so changes are rare.
 float adaptResolution(float wanted) {
   const Options& o = g.opt; const float ms = g.renderer->gpuMs();
@@ -506,6 +628,10 @@ remixapi_ErrorCode renderFrame() {
   if (!g.haveCamera || !o.enableRaytracing) return OK;
 
   const auto now = std::chrono::steady_clock::now(); const float elapsed = g.lastFrame.time_since_epoch().count() ? std::chrono::duration<float>(now - g.lastFrame).count() : 0.0f; g.lastFrame = now;
+  if (g.captureWanted) takeCapture();
+  if (o.replacements && !g.modsAsked && !g.dataFolders.empty()) loadMods();
+  const auto found = o.replacements ? g.mods.found() : nullptr; std::vector<GpuLight> modLights; int textureBudget = 4;
+  if (found && (o.replaceMeshes || o.replaceLights) && !found->meshes.empty()) replaceMeshes(*found, modLights);
   FrameInput in{}; GpuFrame& f = in.frame;
   const float scale = adaptResolution(std::clamp(o.resolutionScale, 0.1f, 1.0f)); g.stats.tracedWidth = uint32_t(std::lround(g.outWidth * scale)); g.stats.tracedHeight = uint32_t(std::lround(g.outHeight * scale));
   in.width = std::max(16u, uint32_t(std::lround(g.outWidth * scale))); in.height = std::max(16u, uint32_t(std::lround(g.outHeight * scale)));
@@ -546,7 +672,7 @@ remixapi_ErrorCode renderFrame() {
   g.havePrev = true; g.cameraCut = false;
 
   for (auto& [h, l] : g.lights) if (!l->distant) in.lights.push_back(l->light);
-  size_t added = 0;
+  size_t added = modLights.size(); in.lights.insert(in.lights.end(), modLights.begin(), modLights.end());
   if (const auto& marked = g.textureSets["rtx.lightConverter"]; !marked.empty() && o.effectLight > 0) { // the desktop's "Add Light to Textures": a small ball of light in the middle of the object
     for (const DrawnInstance& d : g.drawn) {
       const remixapi_MaterialHandle_T* m = d.overrideMaterial ? d.overrideMaterial : !d.mesh->materials.empty() && alive(d.mesh->materials[0]) ? d.mesh->materials[0] : nullptr;
@@ -581,12 +707,15 @@ remixapi_ErrorCode renderFrame() {
       const uint64_t tex = m->albedoTex; sky |= tagged("rtx.skyBoxTextures", tex); decal |= tagged("rtx.decalTextures", tex);
       eyeOnly |= tagged("rtx.particleTextures", tex) || tagged("rtx.beamTextures", tex) || tagged("rtx.lightConverter", tex); player |= tagged("rtx.playerModelTextures", tex) || tagged("rtx.playerModelBodyTextures", tex);
       const bool unlit = (d.category & REMIXAPI_INSTANCE_CATEGORY_BIT_WORLD_UI) || tagged("rtx.worldSpaceUiTextures", tex) || tagged("rtx.worldSpaceUiBackgroundTextures", tex);
+      int mod = m->mod; if (mod < 0 && found && o.replaceMaterials) if (auto r = found->materials.find(tex ? tex : m->hash); r != found->materials.end()) mod = r->second;
+      const usd::Material* replaced = mod >= 0 && found && size_t(mod) < found->all.size() ? &found->all[size_t(mod)] : nullptr; if (replaced && replaced->ignore) { drop = true; break; }
       // VkCompareOp: 0 never, 4 greater, 6 greater or equal, 7 always.
       int test = m->alphaTestType, blend = m->blendType; uint32_t ref = m->alphaRef;
       if (m->useDrawCallAlpha && d.hasBlend) {
         test = d.blend.alphaTestEnabled ? int(d.blend.alphaTestCompareOp) : 7; ref = d.blend.alphaTestReferenceValue; blend = -1;
         if (d.blend.alphaBlendEnabled) blend = d.blend.dstColorBlendFactor == VK_BLEND_FACTOR_ONE ? 6 : d.blend.dstColorBlendFactor == VK_BLEND_FACTOR_ZERO ? -1 : 0;
       }
+      if (replaced && replaced->ownAlpha) { test = replaced->alphaTest; ref = uint32_t(replaced->alphaReference); blend = replaced->blend ? 0 : -1; }
       if (test == 0) { drop = true; break; }
       uint32_t mode = blend == 6 || blend == 1 ? kAlphaAdditive : blend >= 0 ? kAlphaBlend : (test == 4 || test == 6) ? kAlphaTest : kAlphaOpaque;
       if (mode == kAlphaBlend && (d.category & REMIXAPI_INSTANCE_CATEGORY_BIT_ALPHA_BLEND_TO_CUTOUT)) { mode = kAlphaTest; ref = 128; }
@@ -595,9 +724,10 @@ remixapi_ErrorCode renderFrame() {
       bool baked = o.ignoreBakedVertexColor || tagged("rtx.ignoreBakedLightingTextures", m->albedoTex) || (d.category & REMIXAPI_INSTANCE_CATEGORY_BIT_IGNORE_BAKED_LIGHTING) || (d.hasBlend && d.blend.isVertexColorBakedLighting);
       auto [it, fresh] = materialIds.try_emplace({ m, mode | (unlit ? uint32_t(kMatUnlit) : 0u) | (tagged("rtx.glowTextures", tex) ? uint32_t(kMatGlow) : 0u), ref, baked }, uint32_t(in.materials.size()));
       if (fresh) {
+        remixapi_MaterialHandle_T changed; if (replaced) { changed = *m; applyMod(changed, *replaced, textureBudget); m = &changed; }
         GpuMaterial gm{}; std::memcpy(gm.albedo, m->albedo, 16); std::memcpy(gm.tint, m->tint, 12); std::memcpy(gm.emissive, m->emissive, 12); gm.emissive[3] = m->emissiveIntensity;
         gm.roughness = m->roughness; gm.metallic = m->metallic; gm.alphaRef = (float(ref) + (test == 4 ? 0.5f : 0.0f)) / 255.0f; gm.vertexColor = baked ? 0 : std::clamp(o.vertexColorStrength, 0.0f, 1.0f);
-        bool linear = false; gm.texAlbedo = slotOf(m->albedoTex, &linear); gm.texEmissive = slotOf(m->emissiveTex); gm.texRoughness = slotOf(m->roughnessTex); gm.texMetallic = slotOf(m->metallicTex);
+        bool linear = false; gm.texAlbedo = slotOf(m->albedoTex, &linear); gm.texEmissive = slotOf(m->emissiveTex); gm.texRoughness = slotOf(m->roughnessTex); gm.texMetallic = slotOf(m->metallicTex); gm.texNormal = slotOf(m->normalTex);
         gm.flags = std::get<1>(it->first) | (m->wrapU == 1 ? 0u : uint32_t(kMatClampU)) | (m->wrapV == 1 ? 0u : uint32_t(kMatClampV)) | (linear ? uint32_t(kMatAlbedoLinear) : 0u) | (m->filterMode == 0 ? uint32_t(kMatNearest) : 0u);
         const float deg = 0.0174532925f, c = std::cos(m->uvRotation * deg), sn = std::sin(m->uvRotation * deg), scroll = m->scrollRate * seconds;
         const float r0[4] = { c * m->uvScale[0], -sn * m->uvScale[1], std::fmod(m->uvOffset[0] + scroll * std::cos(m->scrollAngle * deg), 1024.0f), 0 };
@@ -757,6 +887,21 @@ remixapi_ErrorCode REMIXAPI_CALL remixapi_mobile_GetStats(remixapi_MobileStats* 
   if (g.renderer) { s->pendingBlasBuilds = g.renderer->pendingBuilds(); s->deviceMemoryBytes = g.renderer->memoryBytes(); s->gpuMilliseconds = g.renderer->gpuMs(); s->rayTracingHardware = g.renderer->hardware();
     const SkyStatus sky = g.renderer->skyStatus(); s->skyState = uint32_t(sky.state); s->skyShadersDone = sky.done; s->skyShaders = sky.total; std::snprintf(s->skyProblem, sizeof(s->skyProblem), "%s", sky.reason.c_str()); }
   std::memcpy(out, s, size);
+  return OK;
+}
+
+} // extern "C"
+namespace rpm { void markPosedMesh(remixapi_MeshHandle h) { markPosed(h); } }
+extern "C" {
+remixapi_ErrorCode REMIXAPI_CALL remixapi_mobile_Capture() {
+  Lock l(g.lock); if (!g.renderer) return NOT_STARTED; { std::lock_guard<std::mutex> c(g.captureLock); if (g.capture.state == 1) return REMIXAPI_ERROR_CODE_ALREADY_EXISTS; g.capture = {}; g.capture.state = 1; } g.captureWanted = true; return OK;
+}
+remixapi_ErrorCode REMIXAPI_CALL remixapi_mobile_GetCapture(remixapi_MobileCapture* c) { if (!c || c->structSize != sizeof(*c)) return BAD_ARGS; std::lock_guard<std::mutex> l(g.captureLock); *c = g.capture; c->structSize = sizeof(*c); return OK; }
+remixapi_ErrorCode REMIXAPI_CALL remixapi_mobile_GetMods(remixapi_MobileMods* m) {
+  if (!m || m->structSize != sizeof(*m)) return BAD_ARGS;
+  Lock l(g.lock); *m = {}; m->structSize = sizeof(*m); m->loading = g.mods.loading(); const auto f = g.mods.found(); if (!f) return OK;
+  m->mods = uint32_t(f->mods); m->materials = uint32_t(f->materials.size()); m->meshes = uint32_t(f->meshes.size()); m->textures = uint32_t(g.modTextures.size()); m->problems = uint32_t(f->problems.size());
+  std::string names; for (const std::string& n : f->names) names += (names.empty() ? "" : ", ") + n; std::snprintf(m->names, sizeof(m->names), "%s", names.c_str()); std::snprintf(m->firstProblem, sizeof(m->firstProblem), "%s", f->problems.empty() ? "" : f->problems[0].c_str());
   return OK;
 }
 
