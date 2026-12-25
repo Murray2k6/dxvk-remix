@@ -1,20 +1,27 @@
 import time, os, sys
 sys.path.insert(0, os.path.dirname(__file__)); from phone import *
-APP, GAME = 'remixplus.mobile.app', 'net.minetest.minetest'
-DATA = f'/sdcard/Android/data/{GAME}/files/Minetest'
+APP, FIRST = 'remixplus.mobile.app', 'net.minetest.minetest'; COPY = FIRST + '.remixplus'; GAME = FIRST
 def world():
+    DATA = f'/sdcard/Android/data/{GAME}/files/Minetest'
     sh(f'mkdir -p {DATA}/games {DATA}/worlds'); print(adb('push', 'minetest_game', f'{DATA}/games/minetest_game')[-120:], adb('push', 'world', f'{DATA}/worlds/world')[-120:], adb('push', 'minetest.conf', f'{DATA}/minetest.conf')[-120:]); sh(f'chmod -R 777 /sdcard/Android/data/{GAME}')
 print(adb('install', '-g', 'luanti.apk')); print(adb('install', '-g', 'app.apk'))
 print(sh(f'pm grant {APP} android.permission.WRITE_SECURE_SETTINGS; appops set {APP} REQUEST_INSTALL_PACKAGES allow'))
 def at(x, y): sh(f'input tap {int(x / 900 * 1170)} {int(y / 415 * 540)}')
 world(); sh(f'monkey -p {GAME} -c android.intent.category.LAUNCHER 1'); time.sleep(35); at(641, 317); time.sleep(70); shot('untouched-game'); sh(f'input swipe 700 270 450 330 900'); time.sleep(4); shot('untouched-turned'); sh(f'am force-stop {GAME}')
-adb('logcat', '-c'); sh(f'am start -n {APP}/.MainActivity'); time.sleep(20); shot('app'); print(log())
-tap('Luanti.*|.*Minetest.*') or sys.exit(1); shot('sheet'); tap('I understand.*'); tap('Install Remix Plus'); time.sleep(12); shot('installing')
-tap('OK|Uninstall', 40, True); time.sleep(8); shot('after-uninstall'); tap('Install|Continue', 40, True); time.sleep(15); shot('installed'); print(sh(f'pm path {GAME}'))
+sh(f'mkdir -p /sdcard/Android/obb/{FIRST}; echo data > /sdcard/Android/obb/{FIRST}/main.1.{FIRST}.obb; chmod -R 777 /sdcard/Android/obb/{FIRST}'); adb('logcat', '-c'); sh(f'am start -n {APP}/.MainActivity'); time.sleep(20); shot('app'); print(log())
+def find(text):                                                  # scrolls the sheet until the button is there
+    for _ in range(5):
+        if tap(text, 5): return True
+        sh('input swipe 585 420 585 180 500'); time.sleep(1)
+    return False
+tap('How to use'); time.sleep(2); shot('how-to-use'); tap('Games')
+tap('Luanti.*|.*Minetest.*') or sys.exit(1); shot('sheet'); find('Install a copy') or sys.exit(1); time.sleep(12); shot('installing')
+tap('Install|Continue', 40, True); time.sleep(20); shot('installed'); print('BOTH', sh(f'pm path {FIRST}; pm path {COPY}; find /sdcard/Android/obb -type f; ls /sdcard/Android/data/{FIRST}/files/Minetest/worlds'))
+GAME = COPY
 world(); adb('logcat', '-c')
 uid = sh(f'stat -c %u /data/data/{GAME}').strip()
 sh(f'printf "rtx.resolutionScale = 0.4\\nrtx.pathMaxBounces = 1\\nmobile.logDraws = True\\n" > /data/data/{GAME}/remix_mobile.conf; chown {uid}:{uid} /data/data/{GAME}/remix_mobile.conf; restorecon /data/data/{GAME}/remix_mobile.conf')
-tap('Luanti.*|.*Minetest.*'); tap('Play with Remix Plus')
+tap('Luanti Remix.*'); shot('copy-sheet'); find('Play with Remix Plus')
 def at(x, y): sh(f'input tap {int(x / 900 * 1170)} {int(y / 415 * 540)}')
 time.sleep(40); shot('menu'); at(641, 317); print('tapped Play Game', flush=True)
 time.sleep(75); shot('world')
@@ -34,7 +41,7 @@ for f in glob.glob('captures/textures/*.dds'):
 os.makedirs('mod', exist_ok=True); open('mod/mod.usda', 'w').write('#usda 1.0\nover "RootNode"\n{\n    over "Looks"\n    {\n' + ''.join(f'        over "mat_{g}"\n        {{\n            over "Shader"\n            {{\n                color3f inputs:diffuse_color_constant = (0.9, 0.6, 0.2)\n                float inputs:metallic_constant = 1\n                float inputs:reflection_roughness_constant = 0.3\n            }}\n        }}\n' for g in green) + '    }\n}\n'); print('MOD', len(green), 'green textures')
 report = sh(f'cat /data/data/{APP}/shared_prefs/reports.xml'); [print('REPORT', l) for l in report.replace('&#10;', '\n').split('\n')]
 text = log('RemixMobile|AndroidRuntime|F/DEBUG|F/libc|ANR in'); k = text.find('F/DEBUG'); print(text[:3000]); print('CRASH', text[k:k + 5000] if k >= 0 else 'none')
-sh(f'am start -n {APP}/.MainActivity'); time.sleep(8); tap('Luanti.*|.*Minetest.*'); shot('app-report')
+sh(f'am start -n {APP}/.MainActivity'); time.sleep(8); tap('Luanti Remix.*'); shot('app-report')
 
 sh(f'am force-stop {GAME}; mkdir -p /sdcard/Android/media/{GAME}/rtx-remix/mods'); print(adb('push', 'mod', f'/sdcard/Android/media/{GAME}/rtx-remix/mods/gold')[-120:]); sh(f'chmod -R 777 /sdcard/Android/media/{GAME}')
-tap('Play with Remix Plus') or (tap('Luanti.*|.*Minetest.*'), tap('Play with Remix Plus')); time.sleep(40); at(641, 317); time.sleep(75); shot('world-with-mod'); at(887, 165); time.sleep(5); px(936, 165); time.sleep(4); shot('mods-page-with-mod'); print('LAST', log('RemixMobile|AndroidRuntime|F/DEBUG|F/libc|ANR in')[-1500:])
+find('Play with Remix Plus') or (tap('Luanti Remix.*'), find('Play with Remix Plus')); time.sleep(40); at(641, 317); time.sleep(75); shot('world-with-mod'); at(887, 165); time.sleep(5); px(936, 165); time.sleep(4); shot('mods-page-with-mod'); print('LAST', log('RemixMobile|AndroidRuntime|F/DEBUG|F/libc|ANR in')[-1500:])
