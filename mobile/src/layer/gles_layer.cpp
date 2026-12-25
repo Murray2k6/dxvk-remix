@@ -270,6 +270,11 @@ bool decompose(const float* c, float* view, float* proj) {
   proj[10] = (c[2] * view[2] + c[6] * view[6] + c[10] * view[10]) / (k * k); proj[14] = c[14] - proj[10] * view[14]; // depth is linear in view z
   return true;
 }
+// Whether a triangle runs the other way round on the screen than in the space that this matrix starts from, seen right-handed.
+// Left-handed engines such as Unity have it so for everything, and any engine for a mirrored object.
+bool isMirrored(const float* m) {
+  return m[0] * (m[5] * m[11] - m[7] * m[9]) - m[4] * (m[1] * m[11] - m[3] * m[9]) + m[8] * (m[1] * m[7] - m[3] * m[5]) > 0;
+}
 // Rotation and uniform scale only. A decomposed product passes when the object is not stretched, so its projection is right.
 bool isRigid(const float* m, float* scale = nullptr) {
   float l[3], d[3]; for (int i = 0; i < 3; ++i) { l[i] = 0; d[i] = 0; const int j = (i + 1) % 3; for (int k = 0; k < 3; ++k) { l[i] += m[i * 4 + k] * m[i * 4 + k]; d[i] += m[i * 4 + k] * m[j * 4 + k]; } }
@@ -649,13 +654,14 @@ bool pickCamera(float* view, float* proj, float* viewProj, bool& cut) {
 }
 
 // Puts an object that was drawn with another projection where it belongs in front of the scene's camera.
+// The game draws these over everything, so they also move towards the camera by the factor closer. On the screen that changes nothing.
 // Clip space already says where each point shows on the screen and, in w, how far it is, so the draw's own camera does not matter.
-bool handTransform(const Record& r, const float* viewProj, const float* view, const float* proj, float* world) {
+bool handTransform(const Record& r, const float* viewProj, const float* view, const float* proj, float closer, float* world) {
   if (r.hasViewProj && nearlyEqual(viewProj, r.viewProj)) return false;
   double back[16];
   if (!invert(view, back) || proj[0] == 0 || proj[5] == 0 || proj[11] == 0 || r.clip[3] * r.clip[3] + r.clip[7] * r.clip[7] + r.clip[11] * r.clip[11] < 1e-24f) return false;
   for (int i = 0; i < 4; ++i) {
-    const float* c = r.clip + i * 4; const double z = c[3] / proj[11], eye[4] = { (c[0] - proj[8] * z) / proj[0], (c[1] - proj[9] * z) / proj[5], z, i == 3 ? 1.0 : 0.0 };
+    const float* c = r.clip + i * 4; const double z = closer * c[3] / proj[11], eye[4] = { (closer * c[0] - proj[8] * z) / proj[0], (closer * c[1] - proj[9] * z) / proj[5], z, i == 3 ? 1.0 : 0.0 };
     for (int j = 0; j < 4; ++j) { double sum = 0; for (int k = 0; k < 4; ++k) sum += eye[k] * back[k * 4 + j]; world[i * 4 + j] = float(sum); }
   }
   return true;
@@ -672,9 +678,13 @@ void submitScene(Context& c) {
 
   std::unordered_set<uint64_t> seen; std::vector<remixapi_MeshHandle> temporary; GLint copyRead = 0;
   if (!g_captures.empty()) GLR(glGetIntegerv)(GL_COPY_READ_BUFFER_BINDING, &copyRead);
+  // The scene has nothing in front of its near plane, so held items go to twice that distance. They share one factor to stay together.
+  const float nearPlane = std::fabs(proj[14] / (proj[10] + proj[11])); float deepest = 0;
+  for (const Record& r : g_records) if (r.front && !(r.hasViewProj && nearlyEqual(viewProj, r.viewProj))) deepest = std::max(deepest, std::fabs(r.clip[15]));
+  const float closer = std::isfinite(nearPlane) && nearPlane > 0 && deepest > 2 * nearPlane ? 2 * nearPlane / deepest : 1.0f;
   for (Record& r : g_records) {
     float world[16]; remixapi_MeshHandle mesh = nullptr; const bool sameCamera = r.hasViewProj && nearlyEqual(viewProj, r.viewProj);
-    const bool hand = r.front && r.capture < 0 && handTransform(r, viewProj, view, proj, world); // drawn over the scene, often with a field of view of its own
+    const bool hand = r.front && r.capture < 0 && handTransform(r, viewProj, view, proj, closer, world); // drawn over the scene, often with a field of view of its own
     if (!hand && r.hasViewProj && !sameCamera) { ++g_stats.otherCamera; became(r, kOtherCamera); continue; }
     if (r.capture >= 0) {
       Capture& cap = g_captures[size_t(r.capture)]; next_glBindBuffer(GL_COPY_READ_BUFFER, cap.buffer);
@@ -951,11 +961,13 @@ bool onDraw(const DrawCall& d) {
     r.sampling = allTextures()[r.texture].sampling; const GLint unit = p.units[p.sampler];
     if (const GLuint s = unit >= 0 && unit < GLint(kUnits) ? c.sampler[unit] : 0) if (auto o = c.objects->samplers.find(s); o != c.objects->samplers.end()) r.sampling = o->second;
   }
-  const bool flip = (c.frontFace == GL_CW) != (c.cull && c.cullFace == GL_FRONT); const Vao& vao = c.vaos[c.vao];
+  // Android decides the front of a triangle on the screen, and a ray in the mesh's own space.
+  const bool clockwise = (c.frontFace == GL_CW) != (c.cull && c.cullFace == GL_FRONT), flip = clockwise != isMirrored(r.clip); const Vao& vao = c.vaos[c.vao];
 
   if (p.skinned && p.capture) {
     Capture cap; uint32_t first = 0;
-    if (!readGeometry(c, p, d, flip, cap.vertices, cap.indices, first)) { ++g_stats.noShadow; left(kNoData); return true; }
+    const bool flipPosed = clockwise != isMirrored(r.hasViewProj ? r.viewProj : r.clip); // the posed vertices come back in world space
+    if (!readGeometry(c, p, d, flipPosed, cap.vertices, cap.indices, first)) { ++g_stats.noShadow; left(kNoData); return true; }
     cap.count = uint32_t(cap.vertices.size());
     if (captureSkinned(c, first, cap.count, cap.buffer)) { r.capture = int(g_captures.size()); r.triangles = uint32_t(cap.indices.size() / 3); g_captures.push_back(std::move(cap)); g_records.push_back(r); return !g_config.skipRaster; }
   }
