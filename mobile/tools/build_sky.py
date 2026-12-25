@@ -19,6 +19,12 @@ import zlib
 
 NIGHT_SKY = ('stars.bin', 'milkyway.bin', 'starlight_low.bin', 'moon.bin')
 ENTRY = struct.Struct('<48sIII')
+# Runs NUMOS's build_shaders.py. The released Slang compilers do not know -zero-initialize, which is in the desktop's own build of Slang.
+BUILD = '''import sys
+sys.path.insert(0, sys.argv.pop(1))
+import build_shaders
+build_shaders.FLAGS.remove('-zero-initialize')
+sys.exit(build_shaders.main())'''
 
 
 def main():
@@ -38,7 +44,7 @@ def main():
     files = []
     for name, extra in (('numos', []), ('sky', ['--src', str(a.shaders)])):
         spirv = a.out / (name + '_spirv')
-        build = [sys.executable, '-B', str(tools / 'build_shaders.py'), '--slangc', str(a.slangc), '--jobs', str(a.jobs), '--out', str(spirv)]
+        build = [sys.executable, '-B', '-c', BUILD, str(tools), '--slangc', str(a.slangc), '--jobs', str(a.jobs), '--out', str(spirv)]
         r = subprocess.run(build + extra, capture_output=True, text=True)
         if r.returncode:
             sys.exit(r.stdout[-6000:] + r.stderr[-3000:])
