@@ -21,6 +21,20 @@ time.sleep(75); shot('world')
 def look(dx, dy): sh(f'input swipe 700 270 {700 + dx} {270 + dy} 900'); time.sleep(7)
 at(887, 165); time.sleep(5); shot('menu-open'); at(807, 31); time.sleep(4); at(870, 31); time.sleep(5); shot('plain'); look(-250, 60); shot('plain-turned')
 at(887, 165); time.sleep(5); at(807, 31); time.sleep(4); at(870, 31); time.sleep(8); shot('traced-turned'); look(250, -60); shot('traced')
+# The Mods page: export, look at the prompt, and find the files where it says.
+def px(x, y): sh(f'input tap {x} {y}')
+at(887, 165); time.sleep(5); px(936, 165); time.sleep(4); shot('mods-page'); px(936, 350); time.sleep(20); shot('export-prompt'); print('EXPORT', sh(f'find /sdcard/Android/media/{GAME} -name "capture_*"; find /sdcard/Android/media/{GAME} -type f | wc -l'))
+print(adb('pull', f'/sdcard/Android/media/{GAME}/rtx-remix/captures', 'captures')[-200:])
+# A mod that paints everything green in gold, made from that capture.
+import glob, struct
+green = []
+for f in glob.glob('captures/textures/*.dds'):
+    b = open(f, 'rb').read(); px_ = b[128:]; n = max(len(px_) // 4, 1); c = [sum(px_[k::4]) / n for k in range(3)]
+    if c[1] > c[0] * 1.3 and c[1] > c[2] * 1.15: green.append(os.path.basename(f)[:-4])
+os.makedirs('mod', exist_ok=True); open('mod/mod.usda', 'w').write('#usda 1.0\nover "RootNode"\n{\n    over "Looks"\n    {\n' + ''.join(f'        over "mat_{g}"\n        {{\n            over "Shader"\n            {{\n                color3f inputs:diffuse_color_constant = (0.9, 0.6, 0.2)\n                float inputs:metallic_constant = 1\n                float inputs:reflection_roughness_constant = 0.3\n            }}\n        }}\n' for g in green) + '    }\n}\n'); print('MOD', len(green), 'green textures')
 report = sh(f'cat /data/data/{APP}/shared_prefs/reports.xml'); [print('REPORT', l) for l in report.replace('&#10;', '\n').split('\n')]
 text = log('RemixMobile|AndroidRuntime|F/DEBUG|F/libc|ANR in'); k = text.find('F/DEBUG'); print(text[:3000]); print('CRASH', text[k:k + 5000] if k >= 0 else 'none')
 sh(f'am start -n {APP}/.MainActivity'); time.sleep(8); tap('Luanti.*|.*Minetest.*'); shot('app-report')
+
+sh(f'am force-stop {GAME}; mkdir -p /sdcard/Android/media/{GAME}/rtx-remix/mods'); print(adb('push', 'mod', f'/sdcard/Android/media/{GAME}/rtx-remix/mods/gold')[-120:]); sh(f'chmod -R 777 /sdcard/Android/media/{GAME}')
+tap('Play with Remix Plus') or (tap('Luanti.*|.*Minetest.*'), tap('Play with Remix Plus')); time.sleep(40); at(641, 317); time.sleep(75); shot('world-with-mod'); at(887, 165); time.sleep(5); px(936, 165); time.sleep(4); shot('mods-page-with-mod'); print('LAST', log('RemixMobile|AndroidRuntime|F/DEBUG|F/libc|ANR in')[-1500:])
