@@ -95,7 +95,8 @@ function refresh() {
 function draw() {
   const out = [el('h1', 'Remix Plus Mobile')], games = state.games || [];
   if (state.gpuLacks == null) out.push(el('p.dim', 'Checking this phone…'));
-  else if (state.gpuLacks) out.push(el('p.bad', `This phone cannot ray trace. ${state.gpu || 'Its GPU'} lacks ${state.gpuLacks}. Games would look the same as before.`));
+  else if (state.gpuLacks) out.push(el('p.bad', `This phone cannot run Remix Plus. ${state.gpu || 'Its GPU'} lacks ${state.gpuLacks}. Games would look the same as before.`));
+  else if (state.software) out.push(el('p.dim', `${state.gpu} has no ray tracing hardware, so Remix Plus traces the rays in software. That is slow: expect a coarse picture and few frames per second.`));
   else out.push(el('p.dim', `${state.gpu} can ray trace.`));
   out.push(buttons(!state.gpuLacks && button('Choose an APK file', () => act('pick'), false, waiting()), button('See which devices work', () => act('devices'))));
 
@@ -123,7 +124,7 @@ function draw() {
     out.push(...list.map(row));
   };
   group('With Remix Plus', 'installed');
-  if (state.gpuLacks) group('For a phone that can ray trace', 'ready', 'No known anti-cheat was found in these, but this phone cannot show Remix Plus.');
+  if (state.gpuLacks) group('For another phone', 'ready', 'No known anti-cheat was found in these, but this phone cannot show Remix Plus.');
   else group('Can get Remix Plus', 'ready', 'No known anti-cheat was found in these. Tap one to install.');
   group('Blocked: anti-cheat or tamper protection', 'blocked', 'Changing these could get your account banned, so they cannot be selected.', g => !playOnly(g));
   group('Do not open when changed', 'blocked', 'Google Play protects these. A changed copy stops at "Get this game from Play", and installing it would delete your saves for nothing.', playOnly);
@@ -134,7 +135,7 @@ function draw() {
   }
   if (state.scanning) out.push(el('p.dim', games.length ? 'Still looking for games…' : 'Looking for games…', { style: 'margin-top:24px' }));
   else if (!games.length) out.push(el('p.dim', 'No games were found on this phone.', { style: 'margin-top:24px' }));
-  if (!state.scanning) out.push(buttons(button('Look again', () => act('scan'))));
+  if (!state.scanning) out.push(buttons(button('Look again', () => act('scan')), button('Licences', licences)));
   main.replaceChildren(...out);
 }
 
@@ -185,7 +186,7 @@ function openGame(p, update) {
   } else if (g.status === 'unsupported') {
     out.push(el('p', g.reason, { style: 'margin-top:14px' }), buttons(button('Close', close)));
   } else if (g.status === 'ready' && state.gpuLacks) {
-    out.push(el('p', 'This phone cannot ray trace, so the game would look the same. Installing would only delete its saves.', { style: 'margin-top:14px' }), buttons(button('See which devices work', () => act('devices')), button('Close', close)));
+    out.push(el('p', 'This phone cannot run Remix Plus, so the game would look the same. Installing would only delete its saves.', { style: 'margin-top:14px' }), buttons(button('See which devices work', () => act('devices')), button('Close', close)));
   } else if (g.status === 'installed') {
     const blocked = g.findings.length > 0, run = lastRun(g);
     if (blocked) out.push(el('p.bad', `${g.findings.map(f => f.product).join(' and ')} stops changed copies, so this game cannot run with Remix Plus. Put the original back.`, { style: 'margin-top:14px' }));
@@ -232,6 +233,11 @@ function openPicked() {
   }
   sheet.replaceChildren(...out);
   document.body.classList.add('open');
+}
+
+function licences() {
+  sheet.replaceChildren(el('h2', 'Licences', { id: 'sheet-title' }), el('iframe', null, { src: 'licenses.txt', style: 'width:100%;height:60vh;margin-top:14px;border:0;background:#fff;border-radius:8px' }), buttons(button('Close', close)));
+  shown = null; document.body.classList.add('open');
 }
 
 function askRestore(g) {

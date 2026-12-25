@@ -38,6 +38,7 @@ extern "C" {
 #endif
 
 /* What the GPU can do. Fill structSize before the call. Valid before Startup. */
+/* GetCaps and GetStats also accept the structSize of an older header, and then leave the newer fields out. */
 typedef struct remixapi_MobileCaps {
   uint32_t structSize;
   uint32_t mobileVersion;        /* REMIXAPI_MOBILE_VERSION of the library */
@@ -47,7 +48,8 @@ typedef struct remixapi_MobileCaps {
   remixapi_Bool supported;       /* 1 when Startup can succeed */
   uint32_t maxTextures;          /* textures that can be live at once */
   char     deviceName[256];
-  char     missing[256];         /* why supported is 0, otherwise empty */
+  char     missing[256];         /* why supported is 0, or which ray tracing feature the software tracer stands in for */
+  remixapi_Bool rayTracingHardware; /* 0: rays are traced in compute shaders, which is slower */
 } remixapi_MobileCaps;
 
 /* The newest finished frame: RGBA8, sRGB-encoded, top row first. Valid until the next Present or Shutdown. */
@@ -72,6 +74,12 @@ typedef struct remixapi_MobileStats {
   uint64_t deviceMemoryBytes;
   float    gpuMilliseconds;      /* newest finished frame, 0 without timestamps */
   float    cpuMilliseconds;      /* time inside the last Present, the wait for the GPU included */
+  uint32_t rayTracingHardware;   /* 0: rays are traced in compute shaders */
+  uint32_t skyState;             /* the Numos sky. 0 off, 1 preparing its shaders, 2 drawing, 3 not possible on this GPU */
+  uint32_t skyShadersDone;       /* while preparing */
+  uint32_t skyShaders;
+  uint32_t tracedWidth, tracedHeight; /* the size that rays are traced at now; mobile.autoResolution can lower it */
+  char     skyProblem[160];      /* why skyState is 3, otherwise empty */
 } remixapi_MobileStats;
 
 typedef remixapi_ErrorCode (REMIXAPI_PTR* PFN_remixapi_mobile_GetCaps)(remixapi_MobileCaps* out_caps);

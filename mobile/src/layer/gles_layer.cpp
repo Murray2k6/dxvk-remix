@@ -1,5 +1,7 @@
 // The OpenGL ES wrapper: watches a game's GLES calls, rebuilds its 3D scene through the Remix API and draws the path-traced
 // frame under the game's UI. The game's own calls always go through, so an unsupported draw or GPU leaves the game as it was.
+#define XXH_INLINE_ALL
+#include "../../../src/util/xxHash/xxhash.h"
 #include "gles_layer.h"
 #include "remix_mobile.h"
 #include "shader_reader.h"
@@ -30,7 +32,7 @@
 #include <GLES3/gl32.h>
 #include <GLES2/gl2ext.h>
 
-constexpr const char* kWrapperVersion = "0.4";
+constexpr const char* kWrapperVersion = "0.5";
 namespace rpm { void logf(const char* fmt, ...) __attribute__((format(printf, 1, 2))); }
 using rpm::logf;
 
@@ -112,7 +114,8 @@ struct Program {
   int position = -1, texcoord = -1, normal = -1, color = -1, layer = -1; std::vector<GLuint> shaders;
   // The game's own source, and what it says. Without it, for example after glProgramBinary, the names have to do.
   std::string vertexSource, fragmentSource, readProblem; std::shared_ptr<rpm::ShaderReader> reader; bool opened = false;
-  rpm::ShaderFacts facts; uint64_t factsKey = 0; std::map<uint64_t, rpm::ShaderFacts> readBefore; std::map<std::string, int> attributes; std::unordered_map<std::string, int> uniformByName; int uvAt[2] = { 0, 1 };
+  uint64_t mark = 0;                                                  // names the program in the texture lists, for draws without a texture
+  rpm::ShaderFacts facts; uint64_t factsKey = 0; std::map<uint64_t, rpm::ShaderFacts> readBefore; std::map<std::string, int> attributes; std::unordered_map<std::string, int> uniformByName; int uvAt[2] = { 0, 1 }; uint64_t askAgain = 0; int asked = 0;
   Program() { std::fill(std::begin(role), std::end(role), -1); }
 };
 // Buffers, textures and programs belong to a context and those that share with it. Another context uses the same numbers for its own.
@@ -135,7 +138,7 @@ struct SceneMesh { remixapi_MeshHandle handle = nullptr; uint64_t used = 0; uint
 struct Capture { GLuint buffer; uint32_t count; std::vector<remixapi_HardcodedVertex> vertices; std::vector<uint32_t> indices; };
 struct Record {
   uint64_t mesh = 0; float clip[16], world[16], viewProj[16], view[16], proj[16], modelView[16]; bool hasWorld = false, hasViewProj = false, hasViewAndProj = false, hasModelView = false;
-  uint32_t triangles = 0, layer = 0; GLuint texture = 0, program = 0; Sampling sampling; float tint[4], uv[6], alphaRef = 0.5f; bool additive = false, blend = false, cutout = false, doubleSided = false, sky = false, front = false; GLenum src = GL_ONE, dst = GL_ZERO; int capture = -1;
+  uint64_t mark = 0; uint32_t triangles = 0, layer = 0; GLuint texture = 0, program = 0; Sampling sampling; float tint[4], uv[6], alphaRef = 0.5f; bool additive = false, blend = false, cutout = false, doubleSided = false, sky = false, front = false; GLenum src = GL_ONE, dst = GL_ZERO; int capture = -1;
 };
 
 struct Config {
@@ -151,6 +154,7 @@ std::unordered_map<EGLContext, Context> g_contexts; thread_local Context* t_ctx 
 std::unordered_map<uint64_t, SceneMesh> g_meshes; std::unordered_map<uint64_t, std::pair<remixapi_TextureHandle, uint64_t>> g_remixTextures; std::unordered_map<uint64_t, std::pair<remixapi_MaterialHandle, uint64_t>> g_materials;
 std::vector<Record> g_records; std::vector<Capture> g_captures; std::unordered_set<uint64_t> g_wanted; // texture | layer << 32
 struct Thumbnail { GLuint texture = 0; uint32_t width = 0, height = 0; }; std::unordered_map<uint64_t, Thumbnail> g_thumbnails;
+struct Untextured { uint64_t frame = 0; uint32_t color = 0; }; std::unordered_map<uint64_t, Untextured> g_untextured; // by the program's mark
 uint32_t g_texturesFailed = 0; uint64_t g_untexturedTriangles = 0, g_texturedTriangles = 0;
 Config g_config; Stats g_stats; remixapi_Interface g_remix{}; enum { kUntried, kRunning, kOff } g_state = kUntried;
 // The contexts that draw the 3D scene, and when they last finished a frame. Until one does, the menu goes to the largest window.
@@ -239,6 +243,7 @@ bool startRuntime() {
   if (e != REMIXAPI_ERROR_CODE_SUCCESS && e != REMIXAPI_ERROR_CODE_ALREADY_EXISTS) { remixapi_MobileCaps caps{}; caps.structSize = sizeof(caps); remixapi_mobile_GetCaps(&caps);
     g_problem = std::string("Ray tracing cannot run on this phone, so the game looks as usual. ") + (caps.deviceName[0] ? caps.deviceName : "The GPU") + " lacks " + caps.missing + ".";
     logf("ray tracing is off, the game renders as usual: %s lacks %s (error 0x%X)", caps.deviceName, caps.missing, unsigned(e)); return false; }
+  g_remix.SetConfigVariable("mobile.cacheFolder", g_config.folder.c_str()); // the sky takes a while to prepare the first time
   for (auto& [k, v] : g_config.runtime) if (g_remix.SetConfigVariable(k.c_str(), v.c_str()) != REMIXAPI_ERROR_CODE_SUCCESS) logf("setting ignored: %s = %s", k.c_str(), v.c_str());
   g_state = kRunning;
   return true;
@@ -430,16 +435,22 @@ bool uniformValue(GLuint id, const Program& p, const std::string& path, float* o
 void understand(GLuint id, Program& p) {
   if (!p.opened) {
     p.opened = true; p.reader = rpm::ShaderReader::open(p.vertexSource, p.fragmentSource, &p.readProblem);
+    if (g_config.dumpTextures) for (auto [text, end] : { std::pair{ &p.vertexSource, "vert" }, { &p.fragmentSource, "frag" } }) {
+      std::string dir = g_config.folder + "remix_shaders"; mkdir(dir.c_str(), 0755); if (FILE* f = std::fopen((dir + "/" + std::to_string(id) + "." + end).c_str(), "wb")) { std::fwrite(text->data(), 1, text->size(), f); std::fclose(f); }
+    }
     if (!p.reader && g_config.logDraws) logf("program %u: its shader was not read: %s", id, p.readProblem.c_str());
   }
   if (!p.reader) return;
+  // In fog or darkness the vertex color shows nothing, so ask again a little later.
+  if (p.factsKey && !p.facts.visible && p.asked < 20 && g_frame >= p.askAgain) { ++p.asked; p.askAgain = g_frame + 30; p.readBefore.clear(); p.factsKey = 1; }
   uint64_t key = 0x72656164ull; for (const std::string& u : p.facts.uniforms) { float v[16] = {}; uniformValue(id, p, u, v, 16); key = hashBytes(v, sizeof(v), key); }
   if (key == p.factsKey) return;
   if (auto it = p.readBefore.find(key); it != p.readBefore.end()) { p.facts = it->second; p.factsKey = key; return; }
   auto baseName = [](const std::string& n) { return n.substr(0, n.find('[')); };
   try {
     const bool first = !p.factsKey; const std::string preferred = p.sampler >= 0 ? baseName(p.uniforms[size_t(p.sampler)].name) : "";
-    rpm::ShaderFacts f = p.reader->read([&](const std::string& n, float* out, int count) { return uniformValue(id, p, n, out, count); }, preferred, [&](const std::string& n) {
+    std::string color; for (auto& [name, loc] : p.attributes) if (loc == p.color) color = name;
+    rpm::ShaderFacts f = p.reader->read([&](const std::string& n, float* out, int count) { return uniformValue(id, p, n, out, count); }, preferred, color, [&](const std::string& n) {
       if (std::find(g_config.albedoSamplers.begin(), g_config.albedoSamplers.end(), n) != g_config.albedoSamplers.end()) return 100000;
       return has(simplify(n), { "light", "shadow", "lm" }) ? -200 : has(simplify(n), { "mask", "detail", "crack", "noise", "lut" }) ? -100 : 0; });
     if (first) for (int s : p.samplers) if (f.sampled && baseName(p.uniforms[size_t(s)].name) == f.sampler) { p.sampler = s; p.arraySampler = p.uniforms[size_t(s)].type == GL_SAMPLER_2D_ARRAY; }
@@ -447,6 +458,7 @@ void understand(GLuint id, Program& p) {
     if (first) {
       char b[200]; std::snprintf(b, sizeof(b), "; read: color %s%s", f.sampled ? f.sampler.c_str() : "not found", !f.sampled ? "" : f.mapped ? "" : ", coordinates by name"); p.about += b;
       if (f.mapped) { std::snprintf(b, sizeof(b), " at %s (%.3g %.3g %.3g / %.3g %.3g %.3g)", f.attribute.c_str(), double(f.uv[0]), double(f.uv[1]), double(f.uv[2]), double(f.uv[3]), double(f.uv[4]), double(f.uv[5])); p.about += b; }
+      if (!color.empty() && !(f.vertexColor && f.vertexAlpha)) p.about += !f.vertexColor ? ", vertex color is no color" : p.facts.bakedLight || f.bakedLight ? ", vertex color holds light" : ", vertex alpha is no opacity";
       if (f.cutoutKnown && f.cutout) { std::snprintf(b, sizeof(b), ", alpha below %.2f is cut", double(f.alphaRef)); p.about += b; }
       if (g_config.logDraws) logf("program %u%s", id, p.about.c_str());
     }
@@ -554,7 +566,7 @@ bool readGeometry(const Context& c, const Program& p, const DrawCall& d, bool fl
     if (src[2].data) { decode(*src[2].a, src[2].data + at * src[2].stride, f); v.texcoord[0] = f[p.uvAt[0]]; v.texcoord[1] = f[p.uvAt[1]]; if (layers && src[2].a->size >= 3) (*layers)[i] = uint32_t(std::max(0.0f, f[2] + 0.5f)); }
     if (src[4].data) { decode(*src[4].a, src[4].data + at * src[4].stride, f); (*layers)[i] = uint32_t(std::max(0.0f, f[0])); }
     v.color = 0xffffffff;
-    if (src[3].data) { decode(*src[3].a, src[3].data + at * src[3].stride, f); auto b = [](float x) { return uint32_t(std::lround(std::clamp(x, 0.0f, 1.0f) * 255)); }; v.color = b(f[3]) << 24 | b(f[0]) << 16 | b(f[1]) << 8 | b(f[2]); }
+    if (src[3].data) { decode(*src[3].a, src[3].data + at * src[3].stride, f); auto b = [](float x) { return uint32_t(std::lround(std::clamp(x, 0.0f, 1.0f) * 255)); }; if (!p.facts.vertexColor) f[0] = f[1] = f[2] = 1; if (!p.facts.vertexAlpha) f[3] = 1; if (const float top = std::max({ f[0], f[1], f[2] }); p.facts.bakedLight && top > 0) for (int k = 0; k < 3; ++k) f[k] /= top; v.color = b(f[3]) << 24 | b(f[0]) << 16 | b(f[1]) << 8 | b(f[2]); }
   }
   for (uint32_t& i : indices) i -= lowest;
   if (flip) for (size_t i = 0; i < indices.size(); i += 3) std::swap(indices[i + 1], indices[i + 2]);
@@ -852,7 +864,8 @@ void submitScene(Context& c) {
     if (r.texture) texture = textureFor(r.texture, r.layer);
     (texture ? g_texturedTriangles : g_untexturedTriangles) += r.triangles;
     if (r.sky && !texture) continue;                                  // cube-mapped sky: the runtime's own sky stands in
-    remixapi_InstanceInfoMaterialOverrideEXT material{}; material.sType = REMIXAPI_STRUCT_TYPE_INSTANCE_INFO_MATERIAL_OVERRIDE_EXT; material.material = materialFor(r, texture);
+    if (!texture) { uint32_t color = 0xff000000u; for (int k = 0; k < 3; ++k) color |= uint32_t(std::lround(std::clamp(r.tint[k], 0.0f, 1.0f) * 255)) << (8 * k); g_untextured[r.mark] = { g_frame, color }; }
+    remixapi_InstanceInfoMaterialOverrideEXT material{}; material.sType = REMIXAPI_STRUCT_TYPE_INSTANCE_INFO_MATERIAL_OVERRIDE_EXT; material.material = materialFor(r, texture ? texture : r.mark);
     remixapi_InstanceInfoBlendEXT blend{}; blend.sType = REMIXAPI_STRUCT_TYPE_INSTANCE_INFO_BLEND_EXT; blend.pNext = &material; blend.alphaTestEnabled = r.cutout && !r.blend; blend.alphaTestReferenceValue = uint32_t(std::clamp(std::lround(r.alphaRef * 255), 1l, 255l)); blend.alphaTestCompareOp = 6;
     blend.alphaBlendEnabled = r.blend; blend.srcColorBlendFactor = vkBlendFactor(r.src); blend.dstColorBlendFactor = vkBlendFactor(r.dst);
     remixapi_InstanceInfo inst{}; inst.sType = REMIXAPI_STRUCT_TYPE_INSTANCE_INFO; inst.pNext = &blend; inst.mesh = mesh; inst.doubleSided = r.doubleSided; inst.categoryFlags = r.sky ? REMIXAPI_INSTANCE_CATEGORY_BIT_SKY : 0;
@@ -915,7 +928,7 @@ struct MenuHost final : rpm_menu::Host {
     if (k == "rtx.enableRaytracing") { g_config.rayTracing = isOn(v); g_cutNext = true; }
     if (k == "rtx.uiTextures") { g_config.uiTextures.clear(); for (auto& h : split(v)) g_config.uiTextures.insert(std::strtoull(h.c_str(), nullptr, 16)); }
   }
-  void set(const char* key, const std::string& v) override { std::string old; if (!get(key, old) || old == v) return; if (!std::strcmp(key, "mobile.menuButton")) { apply(key, v); write({ { key, "" } }); return; } before.emplace(key, old); apply(key, v); std::string now; if (get(key, now) && before[key] == now) before.erase(key); }
+  void set(const char* key, const std::string& v) override { std::string old; if (!std::strcmp(key, "mobile.lightningStrike")) { apply(key, v); return; } if (!get(key, old) || old == v) return; if (!std::strcmp(key, "mobile.menuButton")) { apply(key, v); write({ { key, "" } }); return; } before.emplace(key, old); apply(key, v); std::string now; if (get(key, now) && before[key] == now) before.erase(key); }
   bool dirty() override { return !before.empty(); }
   void undo() override { auto old = std::move(before); before.clear(); for (auto& [k, v] : old) apply(k, v); }
   // Rewrites only the lines that changed, so the file keeps its comments and order.
@@ -944,6 +957,13 @@ struct MenuHost final : rpm_menu::Host {
       set(setName(t), v);
     }
   }
+  bool in(const char* set, uint64_t hash) override { std::string v; if (get(set, v)) for (auto& h : split(v)) if (std::strtoull(h.c_str(), nullptr, 16) == hash) return true; return false; }
+  void put(const char* key, uint64_t hash, bool on) override {
+    std::string v, old; if (!get(key, old)) return; char b[24];
+    for (auto& h : split(old)) if (const uint64_t other = std::strtoull(h.c_str(), nullptr, 16); other != hash) { std::snprintf(b, sizeof(b), "0x%016llX", static_cast<unsigned long long>(other)); v += (v.empty() ? "" : ", ") + std::string(b); }
+    if (on) { std::snprintf(b, sizeof(b), "0x%016llX", static_cast<unsigned long long>(hash)); v += (v.empty() ? "" : ", ") + std::string(b); }
+    set(key, v);
+  }
   bool tagged(uint64_t hash) { for (auto t : { rpm_menu::kUi, rpm_menu::kSky, rpm_menu::kIgnore }) for (uint64_t h : hashes(t)) if (h == hash) return true; return false; }
   std::vector<rpm_menu::TextureItem> textures() override {
     std::unordered_map<uint64_t, rpm_menu::Tag> tags; for (auto t : { rpm_menu::kUi, rpm_menu::kSky, rpm_menu::kIgnore }) for (uint64_t h : hashes(t)) tags[h] = t;
@@ -952,6 +972,7 @@ struct MenuHost final : rpm_menu::Host {
       auto sent = g_remixTextures.find(hash); auto tag = tags.find(hash); if (tag == tags.end() && (sent == g_remixTextures.end() || sent->second.second + 120 < g_frame)) continue;
       seen.insert(hash); out.push_back({ hash, t.texture, t.width, t.height, tag == tags.end() ? rpm_menu::kWorld : tag->second });
     }
+    for (auto& [mark, u] : g_untextured) { auto tag = tags.find(mark); if (tag == tags.end() && u.frame + 120 < g_frame) continue; if (seen.insert(mark).second) out.push_back({ mark, 0, 0, 0, tag == tags.end() ? rpm_menu::kWorld : tag->second, u.color }); }
     for (auto& [id, t] : allTextures()) if (t.target == GL_TEXTURE_2D && t.width) if (auto tag = tags.find(t.layers[0].hash); tag != tags.end() && seen.insert(tag->first).second) out.push_back({ tag->first, id, t.width, t.height, tag->second });
     std::sort(out.begin(), out.end(), [](auto& a, auto& b) { return a.width * a.height != b.width * b.height ? a.width * a.height > b.width * b.height : a.hash < b.hash; }); // a stable order, so nothing moves under the finger
     return out;
@@ -959,6 +980,7 @@ struct MenuHost final : rpm_menu::Host {
   rpm_menu::Stats stats() override {
     remixapi_MobileStats s{}; s.structSize = sizeof(s); remixapi_mobile_GetStats(&s); static const std::string gpu = [] { remixapi_MobileCaps c{}; c.structSize = sizeof(c); remixapi_mobile_GetCaps(&c); return std::string(c.deviceName); }();
     rpm_menu::Stats o; o.gpu = gpu; o.gpuMs = s.gpuMilliseconds; o.waitMs = s.cpuMilliseconds; o.memoryMb = float(double(s.deviceMemoryBytes) / 1048576); o.traced = g_traced; o.meshes = s.meshes; o.textures = s.textures;
+    o.width = s.tracedWidth; o.height = s.tracedHeight; o.hardware = s.rayTracingHardware != 0; o.sky = int(s.skyState); o.skyDone = s.skyShadersDone; o.skyTotal = s.skyShaders; o.skyProblem = s.skyProblem; o.missing = g_untexturedTriangles && !g_texturedTriangles ? "No texture was read from this game yet." : ""; o.failed = g_texturesFailed;
     o.instanced = g_lastFrame.instanced; o.otherCamera = g_lastFrame.otherCamera; o.noData = g_lastFrame.noShadow + g_lastFrame.noPosition + g_lastFrame.notTriangles; o.noMatrix = g_lastFrame.unresolved; return o;
   }
   std::string problem() override { return g_state == kRunning ? "" : g_state == kUntried ? "Waiting for the game to draw." : g_problem.empty() ? "Ray tracing is switched off in remix_mobile.conf (mobile.enable)." : g_problem; }
@@ -1039,7 +1061,9 @@ std::string reportText() {
   if (!g_glName.empty()) line("OpenGL: %s", g_glName.c_str());
   if (g_state == kRunning) {
     remixapi_MobileStats s{}; s.structSize = sizeof(s); remixapi_mobile_GetStats(&s); remixapi_MobileCaps caps{}; caps.structSize = sizeof(caps); remixapi_mobile_GetCaps(&caps);
-    line("Vulkan: %s", caps.deviceName); line("picture: %d x %d, ray tracing %.1f ms, %.0f MB, %u meshes, %u textures", g_surfaceW, g_surfaceH, double(s.gpuMilliseconds), double(s.deviceMemoryBytes) / 1048576, s.meshes, s.textures);
+    line("Vulkan: %s%s%s", caps.deviceName, caps.rayTracingHardware ? "" : ", software ray tracing: no ", caps.rayTracingHardware ? "" : caps.missing); line("picture: %d x %d, ray tracing %.1f ms, %.0f MB, %u meshes, %u textures", g_surfaceW, g_surfaceH, double(s.gpuMilliseconds), double(s.deviceMemoryBytes) / 1048576, s.meshes, s.textures);
+    line("traced at %u x %u; sky: %s%s", s.tracedWidth, s.tracedHeight, s.skyState == 0 ? "simple" : s.skyState == 1 ? "Numos, preparing" : s.skyState == 2 ? "Numos" : "simple, because Numos needs ", s.skyProblem);
+    line("triangles with a texture: %llu, without: %llu; textures that failed: %u", static_cast<unsigned long long>(g_texturedTriangles), static_cast<unsigned long long>(g_untexturedTriangles), g_texturesFailed);
     line("last frame: %u objects traced; left out: %u other camera, %u instanced, %u not triangles, %u no position, %u no vertex data, %u no camera", g_traced, g_lastFrame.otherCamera, g_lastFrame.instanced, g_lastFrame.notTriangles, g_lastFrame.noPosition, g_lastFrame.noShadow, g_lastFrame.unresolved);
   }
   std::vector<std::pair<uint64_t, const Program*>> busy;
@@ -1081,7 +1105,12 @@ bool onDraw(const DrawCall& d) {
   auto textureAt = [&](int sampler) -> GLuint { auto u = p.units.find(sampler); return u != p.units.end() && u->second >= 0 && u->second < GLint(kUnits) ? (p.uniforms[size_t(sampler)].type == GL_SAMPLER_2D_ARRAY ? c.texArray : c.tex2D)[u->second] : 0; };
   auto left = [&](Outcome o) { p.outcomes[o] += uint64_t(d.count) / 3 * uint64_t(std::max(d.instances, 1)); };
   Record r; r.program = c.program; r.texture = p.sampler >= 0 ? textureAt(p.sampler) : 0;
-  auto tex = allTextures().find(r.texture); const bool uiTagged = tex != allTextures().end() && tex->second.layers[0].hash && g_config.uiTextures.count(tex->second.layers[0].hash);
+  auto tex = allTextures().find(r.texture); 
+  if (!p.mark) {
+    p.mark = hashBytes(p.fragmentSource.data(), p.fragmentSource.size(), hashBytes(p.vertexSource.data(), p.vertexSource.size(), hashBytes(p.about.data(), p.about.size(), 0x756e74657874ull))) | 1;
+    if (g_config.logDraws) logf("program %u: its objects without a texture are 0x%016llX", c.program, static_cast<unsigned long long>(p.mark));
+  }
+  const bool uiTagged = tex != allTextures().end() ? tex->second.layers[0].hash && g_config.uiTextures.count(tex->second.layers[0].hash) : g_config.uiTextures.count(p.mark) != 0;
   const bool perspective = !uiTagged && readMatrices(p, r) && !(!c.depthTest && c.blend);
   if (!perspective) {
     left(kFlat);
@@ -1097,7 +1126,7 @@ bool onDraw(const DrawCall& d) {
   if (d.instances > 1) { ++g_stats.instanced; left(kInstanced); return true; }
   if (p.position < 0) { ++g_stats.noPosition; left(kNoPosition); return true; }
 
-  understand(c.program, p); r.texture = p.sampler >= 0 ? textureAt(p.sampler) : 0;
+  understand(c.program, p); r.texture = p.sampler >= 0 ? textureAt(p.sampler) : 0; r.mark = p.mark;
   r.blend = c.blend && !(c.src == GL_ONE && c.dst == GL_ZERO); r.src = c.src; r.dst = c.dst; r.cutout = p.facts.cutoutKnown ? p.facts.cutout : p.cutout; r.alphaRef = p.facts.cutout ? p.facts.alphaRef : 0.5f; r.doubleSided = !c.cull; r.sky = g_config.autoSky && !c.depthMask && !r.blend;
   if (r.blend && c.dst == GL_ZERO) r.blend = false;
   r.front = c.front && c.clearedFbo == c.drawFbo;
@@ -1105,7 +1134,7 @@ bool onDraw(const DrawCall& d) {
   std::memcpy(r.tint, one, 16); if (p.tint >= 0) { int n = p.uniforms[p.tint].type == GL_FLOAT_VEC3 ? 3 : 4; readFloats(p, p.tint, n, r.tint); }
   float st[4] = { 1, 1, 0, 0 }; if (p.st >= 0) readFloats(p, p.st, 4, st);
   const float named[6] = { st[0], 0, st[2], 0, st[1], st[3] }; std::memcpy(r.uv, p.facts.mapped ? p.facts.uv : named, sizeof(r.uv));
-  if (p.color >= 0 && g_config.vertexColors && !vaoColorOn(c, p)) { const float* k = c.current[p.color]; if (k[0] + k[1] + k[2] > 0) for (int i = 0; i < 4; ++i) r.tint[i] *= k[i]; } // a constant color attribute is a tint
+  if (p.color >= 0 && g_config.vertexColors && !vaoColorOn(c, p)) { const float* k = c.current[p.color]; if (k[0] + k[1] + k[2] > 0) for (int i = 0; i < 4; ++i) if (i < 3 ? p.facts.vertexColor : p.facts.vertexAlpha) r.tint[i] *= k[i]; } // a constant color attribute is a tint
   if (r.texture) { // a sampler object overrules the texture's own settings
     r.sampling = allTextures()[r.texture].sampling; const GLint unit = p.units[p.sampler];
     if (const GLuint s = unit >= 0 && unit < GLint(kUnits) ? c.sampler[unit] : 0) if (auto o = c.objects->samplers.find(s); o != c.objects->samplers.end()) r.sampling = o->second;
@@ -1125,7 +1154,7 @@ bool onDraw(const DrawCall& d) {
   uint64_t key = hashValue(d.mode, flip); bool client = d.indexType && !vao.elements;
   const int64_t range[4] = { d.count, d.first, int64_t(d.indexType), d.baseVertex }; key = hashBytes(range, sizeof(range), key);
   if (d.indexType && vao.elements) { const uint64_t e[3] = { vao.elements, buffers()[vao.elements].version, reinterpret_cast<uint64_t>(d.indices) }; key = hashBytes(e, sizeof(e), key); }
-  const bool layered = p.arraySampler && r.texture; key = hashBytes(p.uvAt, sizeof(p.uvAt), key);
+  const bool layered = p.arraySampler && r.texture; const int meaning[5] = { p.uvAt[0], p.uvAt[1], p.facts.vertexColor, p.facts.vertexAlpha, p.facts.bakedLight }; key = hashBytes(meaning, sizeof(meaning), key);
   for (int loc : { p.position, p.normal, p.texcoord, p.color, layered ? p.layer : -1 }) {
     if (loc < 0) { key = hashValue(loc, key); continue; }
     const Attrib& a = vao.a[loc]; client |= a.on && !a.buffer;
@@ -1275,17 +1304,43 @@ size_t pixelBytes(GLenum f, GLenum t) {
   int n = 4; switch (f) { case GL_RED: case GL_ALPHA: case GL_LUMINANCE: case GL_DEPTH_COMPONENT: n = 1; break; case GL_RG: case GL_LUMINANCE_ALPHA: n = 2; break; case GL_RGB: n = 3; break; default: break; }
   switch (t) { case GL_UNSIGNED_SHORT_5_6_5: case GL_UNSIGNED_SHORT_4_4_4_4: case GL_UNSIGNED_SHORT_5_5_5_1: return 2; case GL_UNSIGNED_INT_2_10_10_10_REV: case GL_UNSIGNED_INT_10F_11F_11F_REV: case GL_UNSIGNED_INT_5_9_9_9_REV: case GL_UNSIGNED_INT_24_8: return 4; default: return size_t(n) * typeSize(t); }
 }
-// The hash comes from the uploaded bytes, so a texture keeps its hash across runs and can be tagged in the config file.
-void touchTexture(GLenum target, GLint level, uint64_t region, const void* p, size_t size, GLint firstLayer = 0, GLsizei count = 1) {
-  Context& c = ctx(); TextureObj* t = level == 0 ? currentTexture(target) : nullptr; if (!t || !size || count < 1 || firstLayer < 0) return;
-  if (GLuint unpack = c.version >= 3 ? c.bound[GL_PIXEL_UNPACK_BUFFER] : 0) { auto& b = buffers()[unpack]; size_t at = reinterpret_cast<size_t>(p); if (at + size > b.data.size()) { t->renderedFrame = std::max<uint64_t>(g_frame, 1); return; } p = b.data.data() + at; }
-  else if (!p) return;
-  const size_t each = size / size_t(count); t->renderedFrame = 0;
-  for (GLsizei i = 0; i < count && size_t(firstLayer + i) < t->layers.size(); ++i) { auto& l = t->layers[size_t(firstLayer + i)]; l.hash = hashBytes(static_cast<const uint8_t*>(p) + size_t(i) * each, each, hashValue(region, l.hash)); l.failed = false; }
+// How one upload lies in the game's memory.
+struct Upload { GLint x = 0, y = 0; GLsizei w = 0, h = 0, layers = 1; GLenum format = 0, type = 0; size_t row = 0, line = 0, skip = 0, bytes = 0; }; // format 0: compressed blocks
+Upload pixelUpload(GLint x, GLint y, GLsizei w, GLsizei h, GLenum f, GLenum ty, GLsizei layers = 1) {
+  Upload u; u.x = x; u.y = y; u.w = w; u.h = h; u.layers = layers; u.format = f; u.type = ty; if (w < 1 || h < 1 || layers < 1) return u;
+  GLint align = 4, row = 0, rows = 0, skipRows = 0, skipPixels = 0, skipLayers = 0; auto get = GLR(glGetIntegerv); get(GL_UNPACK_ALIGNMENT, &align);
+  if (ctx().version >= 3) { get(GL_UNPACK_ROW_LENGTH, &row); get(GL_UNPACK_SKIP_ROWS, &skipRows); get(GL_UNPACK_SKIP_PIXELS, &skipPixels); if (layers > 1) { get(GL_UNPACK_IMAGE_HEIGHT, &rows); get(GL_UNPACK_SKIP_IMAGES, &skipLayers); } }
+  if (rows > h || skipLayers) return u;                               // rare, and the layers would not be where they are expected
+  const size_t pixel = pixelBytes(f, ty); u.row = size_t(w) * pixel; u.line = (size_t(row > 0 ? row : w) * pixel + size_t(align) - 1) / size_t(align) * size_t(align);
+  u.skip = size_t(skipRows) * u.line + size_t(skipPixels) * pixel; u.bytes = u.skip + u.line * (size_t(h) * size_t(layers) - 1) + u.row; return u;
 }
-size_t uploadBytes(GLsizei w, GLsizei h, GLenum f, GLenum ty) {
-  GLint align = 4, row = 0; GLR(glGetIntegerv)(GL_UNPACK_ALIGNMENT, &align); if (ctx().version >= 3) GLR(glGetIntegerv)(GL_UNPACK_ROW_LENGTH, &row);
-  size_t bpp = pixelBytes(f, ty), line = size_t(row > 0 ? row : w) * bpp; line = (line + size_t(align) - 1) / size_t(align) * size_t(align); return h > 0 ? line * size_t(h - 1) + size_t(w) * bpp : 0;
+Upload blockUpload(GLint x, GLint y, GLsizei w, GLsizei h, GLsizei size, GLsizei layers = 1) { Upload u; u.x = x; u.y = y; u.w = w; u.h = h; u.layers = layers; u.bytes = size_t(std::max(size, 0)); return u; }
+
+// Remix names a texture by the XXH3 hash of its largest level, as Direct3D 9 has it in memory: rows in steps of four bytes, blue first.
+// The same picture gets the same name here, so that a list of textures can be shared with the desktop.
+uint64_t textureName(const Upload& u, const uint8_t* p, uint64_t seed) {
+  if (!u.format) return XXH3_64bits_withSeed(p, u.bytes / size_t(u.layers), seed);
+  const bool bytes = u.type == GL_UNSIGNED_BYTE, rgba = bytes && (u.format == GL_RGBA || u.format == GL_RGBA_INTEGER), rgb = bytes && u.format == GL_RGB, s4444 = u.type == GL_UNSIGNED_SHORT_4_4_4_4, s5551 = u.type == GL_UNSIGNED_SHORT_5_5_5_1;
+  const size_t row = rgb ? size_t(u.w) * 4 : u.row, line = (row + 3) & ~size_t(3); std::vector<uint8_t> out(line * size_t(u.h), 0);
+  for (size_t y = 0; y < size_t(u.h); ++y) {
+    const uint8_t* from = p + y * u.line; uint8_t* to = out.data() + y * line;
+    if (rgba) for (size_t x = 0; x < row; x += 4) { to[x] = from[x + 2]; to[x + 1] = from[x + 1]; to[x + 2] = from[x]; to[x + 3] = from[x + 3]; }
+    else if (rgb) for (size_t x = 0; x < size_t(u.w); ++x) { to[x * 4] = from[x * 3 + 2]; to[x * 4 + 1] = from[x * 3 + 1]; to[x * 4 + 2] = from[x * 3]; to[x * 4 + 3] = 255; }
+    else if (s4444 || s5551) for (size_t x = 0; x < row; x += 2) { uint16_t v; std::memcpy(&v, from + x, 2); const int n = s5551 ? 1 : 4; v = uint16_t(v >> n | v << (16 - n)); std::memcpy(to + x, &v, 2); } // alpha comes first there
+    else std::memcpy(to, from, row);
+  }
+  return XXH3_64bits_withSeed(out.data(), out.size(), seed);
+}
+// A texture that arrives in pieces is named by all of them, in their order.
+void touchTexture(GLenum target, GLint level, const void* p, const Upload& u, GLint firstLayer = 0) {
+  Context& c = ctx(); TextureObj* t = level == 0 ? currentTexture(target) : nullptr; if (!t || !u.bytes || u.layers < 1 || firstLayer < 0) return;
+  if (GLuint unpack = c.version >= 3 ? c.bound[GL_PIXEL_UNPACK_BUFFER] : 0) { auto& b = buffers()[unpack]; size_t at = reinterpret_cast<size_t>(p); if (at + u.bytes > b.data.size()) { t->renderedFrame = std::max<uint64_t>(g_frame, 1); return; } p = b.data.data() + at; }
+  else if (!p) return;
+  const size_t each = u.format ? u.line * size_t(u.h) : u.bytes / size_t(u.layers); const bool whole = !u.x && !u.y && uint32_t(u.w) == t->width && uint32_t(u.h) == t->height; t->renderedFrame = 0;
+  for (GLsizei i = 0; i < u.layers && size_t(firstLayer + i) < t->layers.size(); ++i) {
+    auto& l = t->layers[size_t(firstLayer + i)]; const GLint at[4] = { u.x, u.y, u.w, u.h };
+    l.hash = textureName(u, static_cast<const uint8_t*>(p) + u.skip + size_t(i) * each, whole ? 0 : hashBytes(at, sizeof(at), l.hash)); l.failed = false;
+  }
 }
 void defineTexture(GLenum target, GLint level, GLenum internal, GLsizei w, GLsizei h, GLsizei layers = 1) {
   TextureObj* t = level == 0 ? currentTexture(target) : nullptr; if (!t) return;
@@ -1293,22 +1348,16 @@ void defineTexture(GLenum target, GLint level, GLenum internal, GLsizei w, GLsiz
 }
 // The game filled the texture on the GPU, so there are no bytes to name it by.
 void filledOnGpu(GLuint id) { if (auto t = allTextures().find(id); id && t != allTextures().end()) t->second.renderedFrame = std::max<uint64_t>(g_frame, 1); }
-uint64_t region(GLint x, GLint y, GLsizei w, GLsizei h) { return uint64_t(uint16_t(x)) | uint64_t(uint16_t(y)) << 16 | uint64_t(uint16_t(w)) << 32 | uint64_t(uint16_t(h)) << 48; }
-void hook_glTexImage2D(GLenum t, GLint l, GLint i, GLsizei w, GLsizei h, GLint b, GLenum f, GLenum ty, const void* p) { next_glTexImage2D(t, l, i, w, h, b, f, ty, p); Lock k(g_lock); defineTexture(t, l, GLenum(i), w, h); touchTexture(t, l, region(0, 0, w, h), p, uploadBytes(w, h, f, ty)); }
-void hook_glTexSubImage2D(GLenum t, GLint l, GLint x, GLint y, GLsizei w, GLsizei h, GLenum f, GLenum ty, const void* p) { next_glTexSubImage2D(t, l, x, y, w, h, f, ty, p); Lock k(g_lock); touchTexture(t, l, region(x, y, w, h), p, uploadBytes(w, h, f, ty)); }
+void hook_glTexImage2D(GLenum t, GLint l, GLint i, GLsizei w, GLsizei h, GLint b, GLenum f, GLenum ty, const void* p) { next_glTexImage2D(t, l, i, w, h, b, f, ty, p); Lock k(g_lock); defineTexture(t, l, GLenum(i), w, h); touchTexture(t, l, p, pixelUpload(0, 0, w, h, f, ty)); }
+void hook_glTexSubImage2D(GLenum t, GLint l, GLint x, GLint y, GLsizei w, GLsizei h, GLenum f, GLenum ty, const void* p) { next_glTexSubImage2D(t, l, x, y, w, h, f, ty, p); Lock k(g_lock); touchTexture(t, l, p, pixelUpload(x, y, w, h, f, ty)); }
 void hook_glTexStorage2D(GLenum t, GLsizei l, GLenum i, GLsizei w, GLsizei h) { next_glTexStorage2D(t, l, i, w, h); Lock k(g_lock); defineTexture(t, 0, i, w, h); }
-void hook_glCompressedTexImage2D(GLenum t, GLint l, GLenum i, GLsizei w, GLsizei h, GLint b, GLsizei s, const void* p) { next_glCompressedTexImage2D(t, l, i, w, h, b, s, p); Lock k(g_lock); defineTexture(t, l, i, w, h); touchTexture(t, l, region(0, 0, w, h), p, size_t(s)); }
-void hook_glCompressedTexSubImage2D(GLenum t, GLint l, GLint x, GLint y, GLsizei w, GLsizei h, GLenum f, GLsizei s, const void* p) { next_glCompressedTexSubImage2D(t, l, x, y, w, h, f, s, p); Lock k(g_lock); touchTexture(t, l, region(x, y, w, h), p, size_t(s)); }
-size_t uploadBytes3D(GLsizei w, GLsizei h, GLsizei d, GLenum f, GLenum ty) {
-  GLint align = 4, row = 0, rows = 0; GLR(glGetIntegerv)(GL_UNPACK_ALIGNMENT, &align); GLR(glGetIntegerv)(GL_UNPACK_ROW_LENGTH, &row); GLR(glGetIntegerv)(GL_UNPACK_IMAGE_HEIGHT, &rows);
-  if (rows > h) return 0; // rows between the layers are rare, and the layers would not be where they are expected
-  size_t line = size_t(row > 0 ? row : w) * pixelBytes(f, ty); line = (line + size_t(align) - 1) / size_t(align) * size_t(align); return d == 1 ? uploadBytes(w, h, f, ty) : line * size_t(h) * size_t(d);
-}
-void hook_glTexImage3D(GLenum t, GLint l, GLint i, GLsizei w, GLsizei h, GLsizei d, GLint b, GLenum f, GLenum ty, const void* p) { next_glTexImage3D(t, l, i, w, h, d, b, f, ty, p); Lock k(g_lock); if (t != GL_TEXTURE_2D_ARRAY) return; defineTexture(t, l, GLenum(i), w, h, d); touchTexture(t, l, region(0, 0, w, h), p, uploadBytes3D(w, h, d, f, ty), 0, d); }
-void hook_glTexSubImage3D(GLenum t, GLint l, GLint x, GLint y, GLint z, GLsizei w, GLsizei h, GLsizei d, GLenum f, GLenum ty, const void* p) { next_glTexSubImage3D(t, l, x, y, z, w, h, d, f, ty, p); Lock k(g_lock); if (t == GL_TEXTURE_2D_ARRAY) touchTexture(t, l, region(x, y, w, h), p, uploadBytes3D(w, h, d, f, ty), z, d); }
+void hook_glCompressedTexImage2D(GLenum t, GLint l, GLenum i, GLsizei w, GLsizei h, GLint b, GLsizei s, const void* p) { next_glCompressedTexImage2D(t, l, i, w, h, b, s, p); Lock k(g_lock); defineTexture(t, l, i, w, h); touchTexture(t, l, p, blockUpload(0, 0, w, h, s)); }
+void hook_glCompressedTexSubImage2D(GLenum t, GLint l, GLint x, GLint y, GLsizei w, GLsizei h, GLenum f, GLsizei s, const void* p) { next_glCompressedTexSubImage2D(t, l, x, y, w, h, f, s, p); Lock k(g_lock); touchTexture(t, l, p, blockUpload(x, y, w, h, s)); }
+void hook_glTexImage3D(GLenum t, GLint l, GLint i, GLsizei w, GLsizei h, GLsizei d, GLint b, GLenum f, GLenum ty, const void* p) { next_glTexImage3D(t, l, i, w, h, d, b, f, ty, p); Lock k(g_lock); if (t != GL_TEXTURE_2D_ARRAY) return; defineTexture(t, l, GLenum(i), w, h, d); touchTexture(t, l, p, pixelUpload(0, 0, w, h, f, ty, d)); }
+void hook_glTexSubImage3D(GLenum t, GLint l, GLint x, GLint y, GLint z, GLsizei w, GLsizei h, GLsizei d, GLenum f, GLenum ty, const void* p) { next_glTexSubImage3D(t, l, x, y, z, w, h, d, f, ty, p); Lock k(g_lock); if (t == GL_TEXTURE_2D_ARRAY) touchTexture(t, l, p, pixelUpload(x, y, w, h, f, ty, d), z); }
 void hook_glTexStorage3D(GLenum t, GLsizei l, GLenum i, GLsizei w, GLsizei h, GLsizei d) { next_glTexStorage3D(t, l, i, w, h, d); Lock k(g_lock); if (t == GL_TEXTURE_2D_ARRAY) defineTexture(t, 0, i, w, h, d); }
-void hook_glCompressedTexImage3D(GLenum t, GLint l, GLenum i, GLsizei w, GLsizei h, GLsizei d, GLint b, GLsizei s, const void* p) { next_glCompressedTexImage3D(t, l, i, w, h, d, b, s, p); Lock k(g_lock); if (t != GL_TEXTURE_2D_ARRAY) return; defineTexture(t, l, i, w, h, d); touchTexture(t, l, region(0, 0, w, h), p, size_t(s), 0, d); }
-void hook_glCompressedTexSubImage3D(GLenum t, GLint l, GLint x, GLint y, GLint z, GLsizei w, GLsizei h, GLsizei d, GLenum f, GLsizei s, const void* p) { next_glCompressedTexSubImage3D(t, l, x, y, z, w, h, d, f, s, p); Lock k(g_lock); if (t == GL_TEXTURE_2D_ARRAY) touchTexture(t, l, region(x, y, w, h), p, size_t(s), z, d); }
+void hook_glCompressedTexImage3D(GLenum t, GLint l, GLenum i, GLsizei w, GLsizei h, GLsizei d, GLint b, GLsizei s, const void* p) { next_glCompressedTexImage3D(t, l, i, w, h, d, b, s, p); Lock k(g_lock); if (t != GL_TEXTURE_2D_ARRAY) return; defineTexture(t, l, i, w, h, d); touchTexture(t, l, p, blockUpload(0, 0, w, h, s, d)); }
+void hook_glCompressedTexSubImage3D(GLenum t, GLint l, GLint x, GLint y, GLint z, GLsizei w, GLsizei h, GLsizei d, GLenum f, GLsizei s, const void* p) { next_glCompressedTexSubImage3D(t, l, x, y, z, w, h, d, f, s, p); Lock k(g_lock); if (t == GL_TEXTURE_2D_ARRAY) touchTexture(t, l, p, blockUpload(x, y, w, h, s, d), z); }
 void hook_glCopyTexImage2D(GLenum t, GLint l, GLenum i, GLint x, GLint y, GLsizei w, GLsizei h, GLint b) { next_glCopyTexImage2D(t, l, i, x, y, w, h, b); Lock k(g_lock); defineTexture(t, l, i, w, h); if (GLuint* id = l == 0 ? boundTexture(t) : nullptr) filledOnGpu(*id); }
 void hook_glCopyTexSubImage2D(GLenum t, GLint l, GLint xo, GLint yo, GLint x, GLint y, GLsizei w, GLsizei h) { next_glCopyTexSubImage2D(t, l, xo, yo, x, y, w, h); Lock k(g_lock); if (GLuint* id = l == 0 ? boundTexture(t) : nullptr) filledOnGpu(*id); }
 void hook_glCopyImageSubData(GLuint s, GLenum st, GLint sl, GLint sx, GLint sy, GLint sz, GLuint n, GLenum nt, GLint nl, GLint nx, GLint ny, GLint nz, GLsizei w, GLsizei h, GLsizei d) { next_glCopyImageSubData(s, st, sl, sx, sy, sz, n, nt, nl, nx, ny, nz, w, h, d); Lock k(g_lock); if (nl == 0 && nt != GL_RENDERBUFFER) filledOnGpu(n); }

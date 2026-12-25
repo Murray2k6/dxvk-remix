@@ -30,6 +30,7 @@ code is under two licenses, and each file's header says which applies:
 - **Remix Plus Mobile** (`mobile/`): its own code, plus Dear ImGui 1.91.9b, unmodified (MIT,
   `mobile/third_party/imgui/LICENSE.txt`), and a subset of the Roboto Medium font (Apache License 2.0,
   `mobile/third_party/Roboto-LICENSE.txt`). Both are in `ThirdPartyLicenses.txt`.
+  It also builds in NUMOS with its night sky data and xxHash, both unmodified. The app shows all notices under "Licences".
 
 What that means for releases:
 
@@ -159,7 +160,8 @@ No code from these projects is copied. The ideas are reimplemented here.
 - **Auto-exposure meter** (`auto_exposure_halo_meter.comp.slang`,
   `auto_exposure_halo_resolve.comp.slang`): by TheGreatHmmmmm, ported from their halocedlaart
   Halo CE path-tracer addon's `composite.hlsl`. MIT: Copyright (c) 2026 TheGreatHmmmmm. The addon
-  builds on Prism, so Prism's notice is included too.
+  builds on Prism, so Prism's notice is included too. Remix Plus Mobile has the same meter
+  (`mobile/src/runtime/shaders/compose.comp`, `mobile/src/runtime/remix_api.cpp`).
 
 ### HDR output
 

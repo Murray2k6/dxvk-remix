@@ -16,6 +16,9 @@ struct ShaderFacts {
   float uv[6] = { 1, 0, 0, 0, 1, 0 };    // u = uv[0] * s + uv[1] * t + uv[2], and v from the other three
   bool cutoutKnown = false, cutout = false;
   float alphaRef = 0.5f;                 // alpha below this is cut away
+  bool vertexColor = true, vertexAlpha = true;   // the vertex color tints the picture, and its alpha is opacity. Games also keep other things there.
+  bool bakedLight = false;               // the vertex alpha makes the picture brighter or darker, so the color holds light and not paint
+  bool visible = true;                   // false: fog or darkness hid the texture, so what is said about the vertex color is a guess
   std::vector<std::string> uniforms;     // what the answer depends on. It has to be asked again when one of them changes.
 };
 
@@ -28,7 +31,8 @@ public:
   ~ShaderReader();
 
   // preferred: the sampler that its name speaks for, kept unless the shader shows that it is not a color. nameScore ranks the others.
-  ShaderFacts read(const Uniforms& uniforms, const std::string& preferred, const std::function<int(const std::string&)>& nameScore) const;
+  // color: the attribute that holds the vertex color, or empty.
+  ShaderFacts read(const Uniforms& uniforms, const std::string& preferred, const std::string& color, const std::function<int(const std::string&)>& nameScore) const;
 
 private:
   ShaderReader();

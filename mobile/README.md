@@ -3,19 +3,20 @@
 Path tracing for Android games through the Remix Plus API. It lives in this folder and builds on its own; the desktop runtime does not change. One library,
 `libRemixPlusMobile.so`, does the work, and an app installs it into games:
 
-- **The runtime** implements the Remix Plus C API on Vulkan ray query, with its own path tracer and denoiser. API reference: [docs/MobileApi.md](docs/MobileApi.md).
+- **The runtime** implements the Remix Plus C API on Vulkan, with its own path tracer, denoiser and the Numos sky of Remix Plus. GPUs without ray tracing hardware trace the rays in compute shaders. API reference: [docs/MobileApi.md](docs/MobileApi.md).
 - **The wrapper** is an Android OpenGL ES layer. It watches a game's draw calls, rebuilds the 3D scene through that API, and draws the traced picture under the game's UI.
 
 - **The app** (`app/`) finds the games on the phone, blocks those with anti-cheat, and puts the wrapper into one you choose.
 
 ![The same program without and with the wrapper](docs/compare.png)
 
-Status: 0.4, a test build. One game has run with ray tracing on a phone with a Snapdragon 8 Gen 3, and its picture had errors that later versions address. The fixes have not been confirmed on a phone. The wrapper was tested on Linux, where Mesa drew the games and a software Vulkan driver traced them, through the same layer entry points Android calls.
+Status: 0.5, a test build. One game has run with ray tracing on a phone with a Snapdragon 8 Gen 3, and its picture had errors that later versions address. The fixes have not been confirmed on a phone. The wrapper was tested on Linux, where Mesa drew the games and a software Vulkan driver traced them, through the same layer entry points Android calls.
 
 ## What it needs
 
-- A phone GPU with `VK_KHR_ray_query`, for example Adreno 740, Immortalis-G715, Xclipse 920. [Which devices work](docs/Compatibility.md) has a list, and the app opens it too. Without it the game renders as usual and the log says why.
-- Android 13 or later is the safe choice. The layer interface exists since Android 10, but the Vulkan loader has to offer version 1.2.
+- A phone with Vulkan. GPUs with ray tracing hardware (`VK_KHR_ray_query`: Adreno 740, Immortalis-G715, Xclipse 920 and newer) are much faster. All others trace in software, at a resolution that is lowered until it runs. [Which devices work](docs/Compatibility.md) has a list, and the app opens it too.
+- For the Numos sky: Vulkan 1.2 and a GPU that can write enough image formats. Others keep the simple sky, and the menu says what is missing.
+- Android 13 or later is the safe choice. The layer interface exists since Android 10. Ray tracing hardware and the Numos sky need Vulkan 1.2, which older versions may not offer.
 - A game that renders with OpenGL ES 2 or 3. **Vulkan games are not covered.** Many Unity and Unreal games use Vulkan; a build of your own can be switched to GLES.
 - A game that lets Android load the wrapper. The app takes care of that by installing a changed copy. A debuggable build of your own works without a change, see "Without the app".
 
@@ -41,7 +42,7 @@ After an update of the app, games that already have Remix Plus show **Update**. 
 
 **Play-protected games.** Games with Google Play's automatic protection only open as the original from the Play Store. The app lists them in a group of their own and leaves them alone.
 
-**What it blocks.** Nothing can be installed on a phone that cannot ray trace. Apps that stream games or run PC games are not offered. A game cannot be selected when its files or its name match a known anti-cheat or tamper protection product (`AntiCheat.java`), or when its files cannot be read. The check knows products by the files they ship. It can miss a new one, so it is not a guarantee.
+**What it blocks.** Nothing can be installed on a phone without a working Vulkan driver. Apps that stream games or run PC games are not offered. A game cannot be selected when its files or its name match a known anti-cheat or tamper protection product (`AntiCheat.java`), or when its files cannot be read. The check knows products by the files they ship. It can miss a new one, so it is not a guarantee.
 
 **What can go wrong.** Games that check their own signature, Play licensing or Play Integrity may refuse to start. Purchases may stop working. The Play Store no longer updates the copy. Unity games are asked to use OpenGL when started from the app. Games that only have Vulkan look the same as before.
 
@@ -52,9 +53,10 @@ Tap the tab on the screen edge to slide the Remix menu in. Drag the tab to move 
 ![The touch menu](docs/menu.png)
 
 - **Ray tracing switch:** compare with the plain game at any time.
-- **Quality:** Fast, Balanced and High presets, resolution, bounces, rays, noise filter.
-- **Light:** exposure, sun, sky and glow.
-- **Textures:** tap a texture and mark it as World, UI, Sky or Ignore, like texture tagging on the desktop.
+- **Quality:** Fast, Balanced and High presets, resolution, bounces, rays, noise filter, bloom, lens effects, materials, view distance and debug views.
+- **Light:** exposure, auto exposure, glow.
+- **Sky:** a simple sky, or Numos with the desktop's tabs: weather presets, sun and time of day, clouds, haze, night, and every Numos setting.
+- **Textures:** tap a texture and mark it as World, UI, Sky or Ignore. More categories holds the other marks of the desktop that a phone can use. Objects without a texture are in the list too, as a plain tile.
 - **Stats:** frame rate, ray tracing time, and which draws were left out and why.
 
 **Undo** and **Save** appear once something changed. Save writes to `remix_mobile.conf` on the phone and keeps your comments.

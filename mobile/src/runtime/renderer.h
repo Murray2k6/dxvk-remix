@@ -4,10 +4,14 @@
 #include <cstdint>
 #include <functional>
 #include <map>
+#include <memory>
 #include <string>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 #include <vulkan/vulkan.h>
+#include "bvh.h"
+#include "numos_sky.h"
 
 namespace rpm {
 
@@ -30,6 +34,11 @@ struct Mesh {
   VkAccelerationStructureKHR blas = VK_NULL_HANDLE;
   VkDeviceAddress blasAddress = 0;
   uint32_t triangles = 0;
+  bool ready = false;                    // rays can hit it
+  // Where the shader finds the vertices and indices: addresses and bytes with ray tracing hardware, words of the scene buffer without.
+  uint64_t vertexBase = 0, indexBase = 0; uint32_t vertexStep = 32, indexStep = 4;
+  std::vector<Vertex> softVertices; std::vector<uint32_t> softIndices;   // until the tree is built
+  uint32_t nodesAt = 0, trianglesAt = 0, words = 0, root = Tree::kNone; Box bounds;
 };
 
 struct Texture {
@@ -37,6 +46,7 @@ struct Texture {
   VkFormat format = VK_FORMAT_UNDEFINED;
   uint32_t width = 0, height = 0, mips = 1, slot = 0;
   bool linear = false;                   // the format decodes sRGB, or the data is linear
+  uint32_t texelsAt = 0, texelWords = 0; bool srgb = false;  // without ray tracing hardware
 };
 
 struct GpuSurface  { uint32_t vertices[2], indices[2], material, flags, pad[2]; float prev[3][4]; };
@@ -46,12 +56,16 @@ struct GpuFrame {
   float camToWorld[16], prevViewProj[16], projXY[4], camera[4], skyZenith[4], skyHorizon[4], params[4];
   uint32_t size[4], counts[4];
   float worldUp[4];
+  float skySun[4], skyMoon[4];           // towards the light; the fourth of skySun scales positions to the cloud shadow map
+  float meter[4];                        // auto exposure: weight of the middle, sky brightness that starts and ends to count, weight of the sky
+  float lens[4], glow[4], surface[4], surface2[4]; uint32_t modes[4];   // see common.glsl
+  uint32_t tables[4], soft[4];           // without ray tracing hardware: where things begin in the scene buffer
 };
 static_assert(sizeof(GpuSurface) == 80 && sizeof(GpuMaterial) == 128 && sizeof(GpuLight) == 96, "std430 layouts");
 
 enum : uint32_t { kNoTexture = 0xffffffffu, kAlphaOpaque = 0, kAlphaTest = 1, kAlphaBlend = 2, kAlphaAdditive = 3,
-                  kMatClampU = 4, kMatClampV = 8, kMatAlbedoLinear = 16, kMatNearest = 32,
-                  kMaskWorld = 1, kMaskSky = 2, kMaskAdditive = 4, kFlagHasSky = 1, kFlagHasAdditive = 2, kFlagReset = 4 };
+                  kMatClampU = 4, kMatClampV = 8, kMatAlbedoLinear = 16, kMatNearest = 32, kMatUnlit = 64, kMatGlow = 128,
+                  kMaskWorld = 1, kMaskSky = 2, kMaskAdditive = 4, kMaskEye = 16 /* what the eye's own rays look for */, kMaskNumos = 8 /* what every NUMOS ray looks for */, kFlagHasSky = 1, kFlagHasAdditive = 2, kFlagReset = 4, kFlagNumos = 8, kModeDirect = 1, kModeIndirect = 2, kModeRoulette = 4, kModeWhite = 8 };
 
 struct InstanceInput {
   Mesh* mesh; uint32_t firstSurface; float transform[3][4]; uint32_t mask; bool opaque, doubleSided;
@@ -61,9 +75,16 @@ struct FrameInput {
   std::vector<GpuSurface> surfaces; std::vector<GpuMaterial> materials; std::vector<GpuLight> lights; std::vector<InstanceInput> instances;
   uint32_t width, height, denoisePasses;
   bool sync;
+  bool numos = false; SkyInput sky;      // the sky's camera, settings and weather
+  float exposure = 1;                    // the picture is multiplied by this
+  int fallbackLight = -1;                // index of a distant light to leave out when the sky has a sun of its own
 };
 
-struct DeviceInfo { bool supported = false; std::string name, missing; uint32_t apiVersion = 0, vendorId = 0, deviceId = 0, maxTextures = 0; };
+// What the newest finished frame measured for auto exposure, in units of the scene's light.
+struct Meter { bool valid = false; float mean = 0, coverage = 0; };
+
+// hardware: the GPU has ray queries. Otherwise the box trees of bvh.h are walked in a compute shader, which any Vulkan GPU can do.
+struct DeviceInfo { bool supported = false, hardware = false, images = false; std::string name, missing; uint32_t apiVersion = 0, vendorId = 0, deviceId = 0, maxTextures = 0; };
 
 class Renderer {
 public:
@@ -71,6 +92,7 @@ public:
   bool init(std::string& error);
   void shutdown();
   bool lost() const { return m_lost; }
+  bool hardware() const { return !m_soft; }
 
   Mesh* createMesh(const std::vector<Vertex>& vertices, const std::vector<uint32_t>& indices, std::vector<SurfaceRange> surfaces);
   void destroyMesh(Mesh* mesh);
@@ -80,6 +102,8 @@ public:
   bool formatSupported(VkFormat format) const;
 
   void waitIdle() { finishFrame(); }
+  SkyStatus skyStatus() const { return m_sky ? m_sky->status() : SkyStatus(); }
+  const Meter& meter() const { return m_meter; }
   void buildMeshes(uint32_t triangleBudget);           // starts the frame: picks the meshes to build this time
   bool render(FrameInput& input);
 
@@ -115,6 +139,11 @@ private:
   void recordUploads();
   bool recordBlasBuilds();
   bool recordTlas(const FrameInput& input);
+  bool beginSky(FrameInput& input);
+  // Without ray tracing hardware, two large buffers hold the whole scene. These hand out parts of them, in words. ~0u when it is full.
+  struct Arena { Buffer buffer; std::vector<std::pair<uint32_t, uint32_t>> free; uint32_t words = 0; };
+  uint32_t take(Arena& a, uint32_t words); void give(Arena& a, uint32_t at, uint32_t words); uint32_t* wordsOf(Arena& a) { return static_cast<uint32_t*>(a.buffer.map); }
+  void buildTrees(uint32_t triangleBudget); Texture* createTexels(uint32_t w, uint32_t h, VkFormat format, const uint8_t* data); bool fillTables(FrameInput& input);
   void barrier(VkPipelineStageFlags src, VkAccessFlags srcAccess, VkPipelineStageFlags dst, VkAccessFlags dstAccess);
 
   VkInstance m_instance = VK_NULL_HANDLE; VkPhysicalDevice m_phys = VK_NULL_HANDLE; VkDevice m_dev = VK_NULL_HANDLE;
@@ -131,9 +160,11 @@ private:
   VkCommandPool m_cmdPool = VK_NULL_HANDLE; VkCommandBuffer m_cmd = VK_NULL_HANDLE; VkFence m_fence = VK_NULL_HANDLE; VkQueryPool m_queries = VK_NULL_HANDLE;
   VkDescriptorSetLayout m_setLayout = VK_NULL_HANDLE; VkPipelineLayout m_layout = VK_NULL_HANDLE; VkDescriptorPool m_descPool = VK_NULL_HANDLE; VkDescriptorSet m_sets[2]{};
   VkSampler m_samplers[8]{};
-  VkPipeline m_trace = VK_NULL_HANDLE, m_temporal = VK_NULL_HANDLE, m_compose[2]{}; std::array<VkPipeline, 5> m_atrous{};
+  VkPipeline m_trace = VK_NULL_HANDLE, m_temporal = VK_NULL_HANDLE, m_compose[2]{}, m_bloom[4]{}; std::array<VkPipeline, 5> m_atrous{};
 
+  bool m_soft = false, m_images = true; Arena m_scene, m_texels; uint32_t m_tablesAt = 0, m_tablesWords = 0; Buffer m_screen; std::vector<uint32_t> m_textureTable; bool m_full = false;
   uint32_t m_width = 0, m_height = 0;
+  std::unique_ptr<NumosSky> m_sky; Image m_environment, m_cloudShadow; float m_radianceScale = 1, m_pendingScale = 1; Meter m_meter;
   Image m_light, m_albedo, m_base, m_normal[2], m_motion, m_history[2], m_ping, m_pong; bool m_imagesNew = false;
   Buffer m_output[2], m_frameBuf, m_surfaceBuf, m_materialBuf, m_lightBuf, m_instanceBuf, m_scratch, m_tlasBuf;
   VkAccelerationStructureKHR m_tlas = VK_NULL_HANDLE; VkDeviceSize m_tlasSize = 0;

@@ -11,6 +11,7 @@
  * REMIX_DEMO_MIRRORED=1 stores the same scene with z the other way round, as left-handed engines do. The picture stays the same. */
 #define _GNU_SOURCE
 #include <EGL/egl.h>
+#include <dlfcn.h>
 #include <GLES3/gl32.h>
 #include <math.h>
 #include <pthread.h>
@@ -120,6 +121,19 @@ static void set(const Shader* s, Mat world, Mat vp, float tile, float r, float g
   else { glUniform4fv(s->world, 4, world.m); glUniform4fv(s->vp, 4, vp.m); }
 }
 
+/* REMIX_DEMO_TOUCH="FRAME down|up|move|tap X Y; FRAME save FILE.ppm; ..." touches the wrapper's menu, and saves the picture with the menu on it. */
+static void swap(EGLDisplay d, EGLSurface surf, int frame) {
+  typedef int (*Touch)(unsigned, float, float); static Touch touch; if (!touch) touch = (Touch)dlsym(RTLD_DEFAULT, "remixapi_mobile_MenuTouch");
+  const char* script = getenv("REMIX_DEMO_TOUCH"); char pic[256] = "";
+  for (const char* c = script; c && *c; c = strchr(c, ';') ? strchr(c, ';') + 1 : "") {
+    int at; char what[8], file[256]; float x, y; if (sscanf(c, "%d %7s", &at, what) != 2) continue;
+    if (!strcmp(what, "save")) { if (at == frame && sscanf(c, "%*d %*s %255[^;]", file) == 1) strcpy(pic, file); continue; }
+    if (!touch || sscanf(c, "%*d %*s %f %f", &x, &y) != 2) continue;
+    if (!strcmp(what, "tap")) { if (at == frame) touch(0, x, y); if (at + 1 == frame) touch(1, x, y); }
+    else if (at == frame) touch(!strcmp(what, "down") ? 0u : !strcmp(what, "up") ? 1u : 2u, x, y);
+  }
+  eglSwapBuffers(d, surf); if (pic[0]) save(pic);
+}
 static int unityScene(int frames, const char* out, EGLDisplay d, EGLSurface surf) {
   V v[24]; unsigned short idx[36]; int count = cubeMesh(v, idx);
   GLuint vao, vb, ib; glGenVertexArrays(1, &vao); glBindVertexArray(vao); glGenBuffers(1, &vb); glBindBuffer(GL_ARRAY_BUFFER, vb); glBufferData(GL_ARRAY_BUFFER, sizeof v, v, GL_STATIC_DRAW); glGenBuffers(1, &ib); glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, ib); glBufferData(GL_ELEMENT_ARRAY_BUFFER, sizeof idx, idx, GL_STATIC_DRAW);
@@ -163,7 +177,7 @@ static int unityScene(int frames, const char* out, EGLDisplay d, EGLSurface surf
     glBindFramebuffer(GL_FRAMEBUFFER, 0); glDisable(GL_DEPTH_TEST); glDisable(GL_CULL_FACE); glUseProgram(post); glBindTexture(GL_TEXTURE_2D, color); glBindVertexArray(emptyVao); glDrawArrays(GL_TRIANGLES, 0, 3); glEnable(GL_DEPTH_TEST);
     glBindVertexArray(0); ui(); glEnable(GL_CULL_FACE); GLenum e = firstError(); if (e && !err) { err = e; printf("GL error 0x%X in frame %d\n", e, f); }
     if (f == frames - 1) save(out);
-    eglSwapBuffers(d, surf);
+    swap(d, surf, f);
   }
   return err != 0;
 }
@@ -223,7 +237,7 @@ static int texturesScene(int frames, const char* out, EGLDisplay d, EGLSurface s
       Mat m = mul(vp, b < 0 ? mul(translate(0, -.55f, 0), scale(14, .1f, 8)) : mul(translate((b - 3) * 1.25f, 0, 0), mul(rotateY(.5f), scale(.8f, .8f, .8f)))); glUniformMatrix4fv(glGetUniformLocation(prog[k], "mWorldViewProj"), 1, GL_FALSE, m.m); glDrawElements(GL_TRIANGLES, count, GL_UNSIGNED_SHORT, (void*)0); if (b == 5) glBindSampler(0, 0);
     }
     glBindVertexArray(0); glActiveTexture(GL_TEXTURE0); glBindBuffer(GL_ARRAY_BUFFER, 0); glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0); ui(); GLenum e = firstError(); if (e && !err) { err = e; printf("GL error 0x%X in frame %d\n", e, f); }
-    if (f == frames - 1) save(out); eglSwapBuffers(d, surf);
+    if (f == frames - 1) save(out); swap(d, surf, f);
   }
   return err != 0;
 }
@@ -251,7 +265,7 @@ static int mvpScene(int frames, const char* out, EGLDisplay d, EGLSurface surf) 
     }
     ui(); GLenum e = firstError(); if (e && !err) { err = e; printf("GL error 0x%X in frame %d\n", e, f); }
     if (f == frames - 1) save(out);
-    eglSwapBuffers(d, surf);
+    swap(d, surf, f);
   }
   return err != 0;
 }

@@ -22,7 +22,9 @@ for abi in arm64-v8a armeabi-v7a; do
   mkdir "$t/apk/lib/$abi"
   cp "$libraries/$abi/libRemixPlusMobile.so" "$t/apk/lib/$abi/"
 done
-aapt package -f -M AndroidManifest.xml -S res -A assets -I "$jar" -F "$t/raw.apk" "$t/apk"
+cp -r assets "$t/assets"
+cat ../../ThirdPartyLicenses.txt ../../LICENSE-MIT > "$t/assets/licenses.txt"
+aapt package -f -M AndroidManifest.xml -S res -A "$t/assets" -I "$jar" -F "$t/raw.apk" "$t/apk"
 zipalign -f 4 "$t/raw.apk" "$t/aligned.apk"
 if [ ! -f "$key" ]; then
   keytool -genkeypair -keystore "$key" -storetype PKCS12 -storepass "$password" -alias remix -keyalg RSA -keysize 3072 -dname "CN=Remix Plus Mobile" -validity 10000

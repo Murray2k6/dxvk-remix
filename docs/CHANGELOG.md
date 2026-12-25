@@ -30,6 +30,13 @@ Entry format:
 
 ## 2026-12-25
 
+### Remix Plus Mobile 0.5: Numos, phones without ray tracing hardware, and the rest of the menu
+The mobile runtime draws the Numos sky, with the desktop's Sky, Clouds, Haze, Night and Weather tabs in the touch menu. GPUs without ray tracing hardware, or without Vulkan 1.2, now trace the same picture in compute shaders. The runtime also gained the desktop's bloom, lens effects, material scales, view distance, debug views, path options and halo auto exposure. Textures are named by Remix's own hash, so that a list of tagged textures means the same on both. **Tags that were saved with 0.4 have to be set again.** Objects without a texture can be tagged too.
+- Options (mobile only): added `rtx.skyMode` (default 0, the simple sky), `mobile.autoResolution` (default 1: lowers the traced size on GPUs without ray tracing hardware, where the fixed size would not run), `mobile.autoResolutionMs`. These desktop options now work: `rtx.atmosphere.*`, `rtx.weather.*`, `rtx.sceneScale`, `rtx.autoExposure.*`, `rtx.bloom.*`, `rtx.postfx.*`, `rtx.opaqueMaterial.*`, `rtx.viewDistance.*`, `rtx.debugView.debugViewIdx`, `rtx.enableDirectLighting`, `rtx.enableSecondaryBounces`, `rtx.enableRussianRoulette`, `rtx.pathMinBounces`, `rtx.effectLight*`, and 11 more texture lists. `rtx.autoExposure.enabled` is on, as on the desktop.
+- API (mobile only): `remixapi_MobileCaps` and `remixapi_MobileStats` have new fields at the end. The old sizes are still accepted.
+- Commits: the commit that adds this entry.
+- Docs: [mobile/README.md](../mobile/README.md), [mobile/docs/MobileApi.md](../mobile/docs/MobileApi.md)
+
 ### Remix Plus Mobile: the wrapper reads the game's own shaders
 The wrapper used to go by the names of a shader's inputs, so a game that flips, turns or scales its texture coordinates in the shader was traced with wrong textures, and solid objects vanished when their shader only mentioned `discard` in code that is switched off. It now parses the game's vertex and fragment shaders and runs them on the CPU with the values the game has set. This finds the texture that gives the color, the way from vertex to texture coordinate, and the alpha at which a pixel is really cut away. Names are the fallback when a game hands over no source.
 - Options: none.

@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstring>
 #include <memory>
+#include <utility>
 #include <mutex>
 #include <set>
 #include <unordered_set>
@@ -30,9 +31,21 @@ namespace {
 struct Options {
   bool enableRaytracing = true, zUp = false, ignoreBakedVertexColor = false, syncPresent = false;
   int pathMaxBounces = 1, fallbackLightMode = 1, samplesPerPixel = 1, denoisePasses = 4, maxHistory = 32, blasTriangles = 250000;
+  int autoResolution = 1; float autoResolutionMs = 50;   // 0 never, 1 on GPUs without ray tracing hardware, 2 always
   float resolutionScale = 0.5f, fallbackLightAngle = 5, skyBrightness = 1, emissiveIntensity = 1, exposureBias = 0, exposure = 0.5f, vertexColorStrength = 0.6f;
   float fallbackLightDirection[3] = { -0.2f, -1, 0.4f }, fallbackLightRadiance[3] = { 1.6f, 1.8f, 2 };
   float skyZenith[3] = { 0.20f, 0.35f, 0.65f }, skyHorizon[3] = { 0.55f, 0.62f, 0.70f };
+  // The Remix Plus sky. Most phone engines count in meters, which is a scene scale of 0.01.
+  int skyMode = 0; float sceneScale = 0.01f, weatherSeconds = 10; std::string weather; numos::Settings sky;
+  // Auto exposure, the meter of Remix Plus.
+  bool autoExposure = true; float meterTarget = 0.2f, meterSpeed = 2, meterMiddle = 0.75f, meterMinEv = -16, meterMaxEv = 4, meterSkyWeight = 1, meterSkyLow = 0.01f, meterSkyHigh = 0.1f, meterCoverage = 0.05f;
+  float nightStops = 0, nightEv = 0, dayEv = 12;
+  // The rest of the desktop's rendering menu that a phone can do.
+  bool directLight = true, bounces = true, roulette = true, whiteMaterial = false, bloom = false, postFx = false, vignette = true, aberration = true;
+  int minBounces = 1, bloomSteps = 5, debugView = 0, viewDistanceMode = 0;
+  float rouletteMax = 0.9f, fireflies = 20, bloomStrength = 1, bloomThreshold = 0.25f, vignetteStrength = 0.6f, vignetteRadius = 0.8f, vignetteSoftness = 0.2f, aberrationAmount = 0.02f, aberrationMiddle = 0.975f, viewDistance = 500;
+  float effectLight = 1, effectLightRadius = 5, effectLightColor[3] = { 1, 1, 1 };   // for the textures in rtx.lightConverter
+  float albedoScale = 1, albedoBias = 0, roughnessScale = 1, roughnessBias = 0, metallicScale = 1, metallicBias = 0;
 };
 
 struct DrawnInstance { remixapi_MeshHandle mesh; float transform[3][4]; float previous[3][4]; uint32_t category; bool doubleSided; remixapi_MaterialHandle overrideMaterial; bool hasBlend; remixapi_InstanceInfoBlendEXT blend; };
@@ -40,7 +53,8 @@ struct DrawnInstance { remixapi_MeshHandle mesh; float transform[3][4]; float pr
 struct State {
   std::mutex lock;
   std::unique_ptr<Renderer> renderer;
-  Options opt;
+  Options opt; bool lightning = false;
+  float adapted = 1; bool metered = false; std::chrono::steady_clock::time_point lastFrame{};
   std::map<std::string, std::unordered_set<uint64_t>> textureSets;
   std::map<std::string, std::string> gameValues;                       // survives Shutdown
   std::unordered_map<uint64_t, remixapi_TextureHandle> textures;
@@ -57,7 +71,7 @@ struct State {
   uint64_t frame = 1;
   remixapi_UIState ui = REMIXAPI_UI_STATE_NONE;
   PFN_remixapi_BridgeCallback beginScene = nullptr, endScene = nullptr, present = nullptr;
-  remixapi_MobileStats stats{};
+  remixapi_MobileStats stats{}; float autoScale = 1, slowness = 0; int sinceResize = 0;
 } g;
 
 using Lock = std::lock_guard<std::mutex>;
@@ -128,10 +142,11 @@ uint32_t packNormal(const float n[3]) {
 // ---------------------------------------------------------------- options
 
 bool parseHash(const char* s, uint64_t& out) { char* end; out = std::strtoull(s, &end, 16); while (*end == ' ' || *end == '\t') ++end; return end != s && !*end && out; }
-bool isTextureSet(const std::string& key) { return key.compare(0, 4, "rtx.") == 0 && key.size() > 12 && key.compare(key.size() - 8, 8, "Textures") == 0; }
+bool isTextureSet(const std::string& key) { return key == "rtx.lightConverter" || (key.compare(0, 4, "rtx.") == 0 && key.size() > 12 && key.compare(key.size() - 8, 8, "Textures") == 0); }
 
 bool parse(const char* v, float& o) { char* e; float x = std::strtof(v, &e); if (e == v || !std::isfinite(x)) return false; o = x; return true; }
 bool parse(const char* v, int& o) { char* e; long x = std::strtol(v, &e, 10); if (e == v) return false; o = int(x); return true; }
+bool parse(const char* v, std::string& o) { o = v; return true; }
 bool parse(const char* v, bool& o) { std::string s(v); for (char& c : s) c = char(std::tolower(c)); if (s == "true" || s == "1") o = true; else if (s == "false" || s == "0") o = false; else return false; return true; }
 bool parse(const char* v, float (&o)[3]) { float t[3]; if (std::sscanf(v, "%f , %f , %f", &t[0], &t[1], &t[2]) != 3) return false; std::memcpy(o, t, sizeof(t)); return true; }
 
@@ -144,11 +159,28 @@ template <typename F> bool withOption(const std::string& key, F&& fn) {
   RPM_OPT("rtx.fallbackLightMode", fallbackLightMode) RPM_OPT("rtx.fallbackLightAngle", fallbackLightAngle) RPM_OPT("rtx.fallbackLightDirection", fallbackLightDirection)
   RPM_OPT("rtx.fallbackLightRadiance", fallbackLightRadiance) RPM_OPT("rtx.skyBrightness", skyBrightness) RPM_OPT("rtx.emissiveIntensity", emissiveIntensity)
   RPM_OPT("rtx.tonemap.exposureBias", exposureBias) RPM_OPT("mobile.samplesPerPixel", samplesPerPixel) RPM_OPT("mobile.denoisePasses", denoisePasses)
+  RPM_OPT("mobile.autoResolution", autoResolution) RPM_OPT("mobile.autoResolutionMs", autoResolutionMs)
   RPM_OPT("mobile.maxHistory", maxHistory) RPM_OPT("mobile.blasTrianglesPerFrame", blasTriangles) RPM_OPT("mobile.syncPresent", syncPresent)
+  RPM_OPT("rtx.skyMode", skyMode) RPM_OPT("rtx.sceneScale", sceneScale) RPM_OPT("rtx.weather.preset", weather) RPM_OPT("rtx.weather.transitionSeconds", weatherSeconds)
+  RPM_OPT("rtx.autoExposure.enabled", autoExposure) RPM_OPT("rtx.autoExposure.halo.target", meterTarget) RPM_OPT("rtx.autoExposure.halo.speed", meterSpeed)
+  RPM_OPT("rtx.autoExposure.halo.centreWeight", meterMiddle) RPM_OPT("rtx.autoExposure.halo.minEv", meterMinEv) RPM_OPT("rtx.autoExposure.halo.maxEv", meterMaxEv)
+  RPM_OPT("rtx.autoExposure.halo.skyWeightMax", meterSkyWeight) RPM_OPT("rtx.autoExposure.halo.skyLumLow", meterSkyLow) RPM_OPT("rtx.autoExposure.halo.skyLumHigh", meterSkyHigh)
+  RPM_OPT("rtx.autoExposure.halo.minCoverage", meterCoverage) RPM_OPT("rtx.autoExposure.halo.compensationNightStops", nightStops)
+  RPM_OPT("rtx.autoExposure.halo.compensationNightEv", nightEv) RPM_OPT("rtx.autoExposure.halo.compensationDayEv", dayEv)
+  RPM_OPT("rtx.enableDirectLighting", directLight) RPM_OPT("rtx.enableSecondaryBounces", bounces) RPM_OPT("rtx.enableRussianRoulette", roulette) RPM_OPT("rtx.pathMinBounces", minBounces)
+  RPM_OPT("rtx.russianRouletteMaxContinueProbability", rouletteMax) RPM_OPT("rtx.fireflyFilteringLuminanceThreshold", fireflies) RPM_OPT("rtx.useWhiteMaterialMode", whiteMaterial)
+  RPM_OPT("rtx.bloom.enable", bloom) RPM_OPT("rtx.bloom.burnIntensity", bloomStrength) RPM_OPT("rtx.bloom.luminanceThreshold", bloomThreshold) RPM_OPT("rtx.bloom.steps", bloomSteps)
+  RPM_OPT("rtx.postfx.enable", postFx) RPM_OPT("rtx.postfx.enableVignette", vignette) RPM_OPT("rtx.postfx.vignetteIntensity", vignetteStrength) RPM_OPT("rtx.postfx.vignetteRadius", vignetteRadius)
+  RPM_OPT("rtx.postfx.vignetteSoftness", vignetteSoftness) RPM_OPT("rtx.postfx.enableChromaticAberration", aberration) RPM_OPT("rtx.postfx.chromaticAberrationAmount", aberrationAmount)
+  RPM_OPT("rtx.postfx.chromaticCenterAttenuationAmount", aberrationMiddle) RPM_OPT("rtx.viewDistance.distanceMode", viewDistanceMode) RPM_OPT("rtx.viewDistance.distanceThreshold", viewDistance)
+  RPM_OPT("rtx.effectLightIntensity", effectLight) RPM_OPT("rtx.effectLightRadius", effectLightRadius) RPM_OPT("rtx.effectLightColor", effectLightColor)
+  RPM_OPT("rtx.debugView.debugViewIdx", debugView) RPM_OPT("rtx.opaqueMaterial.albedoScale", albedoScale) RPM_OPT("rtx.opaqueMaterial.albedoBias", albedoBias)
+  RPM_OPT("rtx.opaqueMaterial.roughnessScale", roughnessScale) RPM_OPT("rtx.opaqueMaterial.roughnessBias", roughnessBias) RPM_OPT("rtx.opaqueMaterial.metallicScale", metallicScale) RPM_OPT("rtx.opaqueMaterial.metallicBias", metallicBias)
   RPM_OPT("mobile.exposure", exposure) RPM_OPT("mobile.skyZenith", skyZenith) RPM_OPT("mobile.skyHorizon", skyHorizon)
 #undef RPM_OPT
   return false;
 }
+std::string text(const std::string& v) { return v; }
 std::string text(bool v) { return v ? "True" : "False"; }
 std::string text(int v) { return std::to_string(v); }
 std::string text(float v) { char b[32]; std::snprintf(b, sizeof(b), "%.6g", double(v)); return b; }
@@ -157,6 +189,10 @@ std::string text(const float (&v)[3]) { return text(v[0]) + ", " + text(v[1]) + 
 remixapi_ErrorCode setOption(const std::string& key, const char* v) {
   remixapi_ErrorCode result = OK;
   if (withOption(key, [&](auto& field) { if (!parse(v, field)) result = BAD_ARGS; })) return result;
+  // NUMOS owns the list of the sky's own settings.
+  if (const numos::SettingInfo* i = numos::findSetting(key); i && !numos::isDeprecated(*i)) return numos::setSetting(g.opt.sky, key, v) ? OK : BAD_ARGS;
+  if (key == "mobile.cacheFolder") { NumosSky::setCacheFile(*v ? std::string(v) + "remix_sky.cache" : std::string()); return OK; }
+  if (key == "mobile.lightningStrike") { g.lightning = true; return OK; }
   if (isTextureSet(key)) {
     std::unordered_set<uint64_t> set; std::string s(v); size_t at = 0;
     while (at <= s.size()) {
@@ -436,14 +472,42 @@ float historyLength(int longest) {
   return g.history;
 }
 
+// The exposure that brings the metered light to the target. It moves there at the same speed at any frame rate.
+float adaptExposure(float seconds) {
+  const Options& o = g.opt; const Meter& m = g.renderer->meter();
+  if (!o.autoExposure) { g.metered = false; return o.exposure; }
+  if (m.valid && m.coverage >= o.meterCoverage) {
+    // The scene's EV100 with the Numos sky's calibration, where a meter value of 1 is about EV 16.
+    const float ev = std::log2(std::max(m.mean, 1e-6f)) + 16, night = o.dayEv > o.nightEv ? std::clamp((o.dayEv - ev) / (o.dayEv - o.nightEv), 0.0f, 1.0f) : 0.0f;
+    const float wanted = std::clamp(o.meterTarget / std::max(m.mean, 1e-6f) * std::exp2(o.nightStops * night), std::exp2(o.meterMinEv), std::exp2(o.meterMaxEv));
+    g.adapted = g.metered ? g.adapted + (wanted - g.adapted) * (1 - std::exp(-std::min(seconds, 0.25f) * std::max(o.meterSpeed, 0.0f))) : wanted; g.metered = true;
+  }
+  return g.metered ? g.adapted : o.exposure;
+}
+
+// Lowers the traced resolution until a frame takes no longer than asked for. A change of size starts the light over, so changes are rare.
+float adaptResolution(float wanted) {
+  const Options& o = g.opt; const float ms = g.renderer->gpuMs();
+  if (o.syncPresent || o.autoResolution <= 0 || (o.autoResolution == 1 && g.renderer->hardware())) { g.autoScale = 1; return wanted; }
+  float now = std::min(g.autoScale, wanted); if (ms <= 0) return now;
+  g.slowness = g.sinceResize ? g.slowness + (ms - g.slowness) * 0.2f : ms;
+  if (++g.sinceResize < 12) return now;
+  const float target = std::max(o.autoResolutionMs, 1.0f);
+  if (g.slowness > target * 1.2f && now > 0.05f) now *= std::max(std::sqrt(target / g.slowness), 0.4f);
+  else if (g.slowness < target * 0.5f && now < wanted && g.sinceResize > 120) now *= 1.25f;
+  else return now;
+  g.sinceResize = 0; g.autoScale = std::clamp(now, 0.05f, 1.0f); return std::min(g.autoScale, wanted);
+}
+
 remixapi_ErrorCode renderFrame() {
   const Options& o = g.opt;
   g.renderer->waitIdle();
   g.renderer->buildMeshes(uint32_t(std::max(o.blasTriangles, 1)));
   if (!g.haveCamera || !o.enableRaytracing) return OK;
 
+  const auto now = std::chrono::steady_clock::now(); const float elapsed = g.lastFrame.time_since_epoch().count() ? std::chrono::duration<float>(now - g.lastFrame).count() : 0.0f; g.lastFrame = now;
   FrameInput in{}; GpuFrame& f = in.frame;
-  float scale = std::clamp(o.resolutionScale, 0.1f, 1.0f);
+  const float scale = adaptResolution(std::clamp(o.resolutionScale, 0.1f, 1.0f)); g.stats.tracedWidth = uint32_t(std::lround(g.outWidth * scale)); g.stats.tracedHeight = uint32_t(std::lround(g.outHeight * scale));
   in.width = std::max(16u, uint32_t(std::lround(g.outWidth * scale))); in.height = std::max(16u, uint32_t(std::lround(g.outHeight * scale)));
   in.denoisePasses = uint32_t(std::clamp(o.denoisePasses, 0, 5)); in.sync = o.syncPresent;
   if (!invertAffine(&g.view[0][0], f.camToWorld)) return BAD_ARGS;
@@ -454,18 +518,49 @@ remixapi_ErrorCode renderFrame() {
   f.camera[0] = g.proj[2][3] > 0 ? 1.0f : -1.0f; f.camera[1] = std::fabs(1.0f / g.proj[1][1]) / float(in.height);
   if (std::fabs(std::fabs(g.proj[2][3]) - 1) > 1e-4f) for (float& p : f.projXY) p /= std::fabs(g.proj[2][3]);
   for (int i = 0; i < 3; ++i) { f.skyZenith[i] = o.skyZenith[i] * o.skyBrightness; f.skyHorizon[i] = o.skyHorizon[i] * o.skyBrightness; }
-  f.params[0] = o.exposure * std::exp2(o.exposureBias); f.params[1] = o.skyBrightness; f.params[2] = historyLength(std::clamp(o.maxHistory, 1, 255)); f.params[3] = o.emissiveIntensity;
+  in.exposure = adaptExposure(elapsed) * std::exp2(o.exposureBias); f.params[1] = o.skyBrightness; f.params[2] = historyLength(std::clamp(o.maxHistory, 1, 255)); f.params[3] = o.emissiveIntensity;
   f.size[2] = uint32_t(std::clamp(o.pathMaxBounces, 0, 15)); f.size[3] = uint32_t(std::clamp(o.samplesPerPixel, 1, 64));
   f.worldUp[o.zUp ? 2 : 1] = 1;
+  f.meter[0] = std::clamp(o.meterMiddle, 0.0f, 1.0f); f.meter[1] = o.meterSkyLow; f.meter[2] = o.meterSkyHigh; f.meter[3] = std::max(o.meterSkyWeight, 0.0f);
+  auto four = [](float (&to)[4], float a, float b, float c, float d) { to[0] = a; to[1] = b; to[2] = c; to[3] = d; };
+  four(f.lens, o.postFx && o.aberration ? std::max(o.aberrationAmount, 0.0f) : 0.0f, o.aberrationMiddle, o.postFx && o.vignette ? std::max(o.vignetteStrength, 0.0f) : 0.0f, o.vignetteRadius);
+  four(f.glow, o.vignetteSoftness, o.bloom ? std::max(o.bloomStrength, 0.0f) : 0.0f, o.bloomThreshold, std::max(o.fireflies, 0.0f));
+  four(f.surface, o.roughnessScale, o.roughnessBias, o.metallicScale, o.metallicBias); four(f.surface2, o.albedoScale, o.albedoBias, o.viewDistanceMode ? std::max(o.viewDistance, 1e-3f) : 0.0f, std::clamp(o.rouletteMax, 0.0f, 1.0f));
+  f.modes[0] = (o.directLight ? kModeDirect : 0u) | (o.bounces ? kModeIndirect : 0u) | (o.roulette ? kModeRoulette : 0u) | (o.whiteMaterial ? kModeWhite : 0u);
+  f.modes[1] = uint32_t(std::max(o.debugView, 0)); f.modes[2] = uint32_t(std::clamp(o.minBounces, 0, 15)); f.modes[3] = in.height / 4 * uint32_t(1u << std::clamp(o.bloomSteps, 1, 8)) / 64 / 4 + 2;
+  in.numos = o.skyMode == 1;
+  if (in.numos) {
+    SkyInput& s = in.sky; s.rightHanded = f.camera[0] < 0; s.zUp = o.zUp; s.unitsPerMeter = 100 * std::max(o.sceneScale, 1e-6f); s.deltaSeconds = std::min(elapsed, 0.25f);
+    s.outputWidth = g.outWidth; s.outputHeight = g.outHeight; s.settings = o.sky; s.weather = o.weather; s.weatherSeconds = o.weatherSeconds; s.lightningStrike = std::exchange(g.lightning, false);
+    std::memcpy(s.view, g.view, sizeof(s.view));
+    // The game's own near and far plane say nothing about the sky.
+    const float zn = 0.1f * s.unitsPerMeter, zf = 1e5f * s.unitsPerMeter, side = f.camera[0]; std::memset(s.projection, 0, sizeof(s.projection));
+    s.projection[0] = f.projXY[0]; s.projection[5] = f.projXY[1]; s.projection[8] = f.projXY[2]; s.projection[9] = f.projXY[3]; s.projection[10] = side * zf / (zf - zn); s.projection[11] = side; s.projection[14] = -zn * zf / (zf - zn);
+    for (auto& [h, l] : g.lights) if (!l->distant && l->light.radianceType[3] < 0.5f) {
+      const GpuLight& a = l->light; numos::LocalLight b; b.position = { a.posRadius[0], a.posRadius[1], a.posRadius[2] }; b.radiance = { a.radianceType[0], a.radianceType[1], a.radianceType[2] }; b.radius = a.posRadius[3];
+      if (a.shapeDir[3] > -1) { b.shaped = true; b.shapingDirection = { a.shapeDir[0], a.shapeDir[1], a.shapeDir[2] }; b.cosConeAngle = a.shapeDir[3]; b.coneSoftness = a.dir[3]; }
+      s.lights.push_back(b);
+    }
+  }
   if (!g.havePrev || g.cameraCut) f.counts[3] |= kFlagReset;
   g.havePrev = true; g.cameraCut = false;
 
   for (auto& [h, l] : g.lights) if (!l->distant) in.lights.push_back(l->light);
+  size_t added = 0;
+  if (const auto& marked = g.textureSets["rtx.lightConverter"]; !marked.empty() && o.effectLight > 0) { // the desktop's "Add Light to Textures": a small ball of light in the middle of the object
+    for (const DrawnInstance& d : g.drawn) {
+      const remixapi_MaterialHandle_T* m = d.overrideMaterial ? d.overrideMaterial : !d.mesh->materials.empty() && alive(d.mesh->materials[0]) ? d.mesh->materials[0] : nullptr;
+      if (!m || !marked.count(m->albedoTex) || added >= 64) continue;
+      GpuLight l{}; l.shapeDir[3] = -2; const Box& b = d.mesh->gpu->bounds; const float middle[3] = { (b.lo[0] + b.hi[0]) / 2, (b.lo[1] + b.hi[1]) / 2, (b.lo[2] + b.hi[2]) / 2 };
+      for (int k = 0; k < 3; ++k) { l.posRadius[k] = d.transform[k][0] * middle[0] + d.transform[k][1] * middle[1] + d.transform[k][2] * middle[2] + d.transform[k][3]; l.radianceType[k] = o.effectLightColor[k] * o.effectLight * 200; }
+      l.posRadius[3] = std::max(o.effectLightRadius * o.sceneScale, 1e-4f); in.lights.push_back(l); ++added;
+    }
+  }
   f.counts[0] = uint32_t(in.lights.size());
   for (auto& [h, l] : g.lights) if (l->distant) in.lights.push_back(l->light);
-  if (o.fallbackLightMode == 2 || (o.fallbackLightMode == 1 && in.lights.empty())) {
+  if (o.fallbackLightMode == 2 || (o.fallbackLightMode == 1 && in.lights.size() == added)) {
     GpuLight l{}; std::memcpy(l.dir, o.fallbackLightDirection, 12); normalize(l.dir); l.dir[3] = std::cos(o.fallbackLightAngle * 0.00872664626f);
-    std::memcpy(l.radianceType, o.fallbackLightRadiance, 12); l.radianceType[3] = 3; in.lights.push_back(l);
+    std::memcpy(l.radianceType, o.fallbackLightRadiance, 12); l.radianceType[3] = 3; if (o.fallbackLightMode == 1) in.fallbackLight = int(in.lights.size()); in.lights.push_back(l);
   }
   f.counts[1] = uint32_t(in.lights.size()) - f.counts[0];
 
@@ -473,14 +568,19 @@ remixapi_ErrorCode renderFrame() {
   static const auto epoch = std::chrono::steady_clock::now();
   const float seconds = std::chrono::duration<float>(std::chrono::steady_clock::now() - epoch).count();
   std::map<std::tuple<const void*, uint32_t, uint32_t, bool>, uint32_t> materialIds;
-  const uint32_t skip = REMIXAPI_INSTANCE_CATEGORY_BIT_IGNORE | REMIXAPI_INSTANCE_CATEGORY_BIT_HIDDEN | REMIXAPI_INSTANCE_CATEGORY_BIT_WORLD_UI;
+  const uint32_t skip = REMIXAPI_INSTANCE_CATEGORY_BIT_IGNORE | REMIXAPI_INSTANCE_CATEGORY_BIT_HIDDEN;
   for (const DrawnInstance& d : g.drawn) {
-    if ((d.category & skip) || !d.mesh->gpu->blas) continue;
+    if ((d.category & skip) || !d.mesh->gpu->ready) continue;
     const uint32_t first = uint32_t(in.surfaces.size()); bool opaque = true, additive = false, sky = d.category & REMIXAPI_INSTANCE_CATEGORY_BIT_SKY, drop = false;
+    // Particles, beams and decals cast no shadow. The player's own model shows in reflections and shadows, and not to the eye.
+    bool eyeOnly = d.category & (REMIXAPI_INSTANCE_CATEGORY_BIT_PARTICLE | REMIXAPI_INSTANCE_CATEGORY_BIT_BEAM), player = d.category & (REMIXAPI_INSTANCE_CATEGORY_BIT_THIRD_PERSON_PLAYER_MODEL | REMIXAPI_INSTANCE_CATEGORY_BIT_THIRD_PERSON_PLAYER_BODY);
+    bool decal = d.category & (REMIXAPI_INSTANCE_CATEGORY_BIT_DECAL_STATIC | REMIXAPI_INSTANCE_CATEGORY_BIT_DECAL_DYNAMIC | REMIXAPI_INSTANCE_CATEGORY_BIT_DECAL_SINGLE_OFFSET);
     for (size_t s = 0; s < d.mesh->materials.size() && !drop; ++s) {
       const remixapi_MaterialHandle_T* m = d.overrideMaterial ? d.overrideMaterial : alive(d.mesh->materials[s]) ? d.mesh->materials[s] : &kDefault;
       if (tagged("rtx.ignoreTextures", m->albedoTex) || tagged("rtx.hideInstanceTextures", m->albedoTex) || tagged("rtx.uiTextures", m->albedoTex)) { drop = true; break; }
-      sky |= tagged("rtx.skyBoxTextures", m->albedoTex);
+      const uint64_t tex = m->albedoTex; sky |= tagged("rtx.skyBoxTextures", tex); decal |= tagged("rtx.decalTextures", tex);
+      eyeOnly |= tagged("rtx.particleTextures", tex) || tagged("rtx.beamTextures", tex) || tagged("rtx.lightConverter", tex); player |= tagged("rtx.playerModelTextures", tex) || tagged("rtx.playerModelBodyTextures", tex);
+      const bool unlit = (d.category & REMIXAPI_INSTANCE_CATEGORY_BIT_WORLD_UI) || tagged("rtx.worldSpaceUiTextures", tex) || tagged("rtx.worldSpaceUiBackgroundTextures", tex);
       // VkCompareOp: 0 never, 4 greater, 6 greater or equal, 7 always.
       int test = m->alphaTestType, blend = m->blendType; uint32_t ref = m->alphaRef;
       if (m->useDrawCallAlpha && d.hasBlend) {
@@ -490,29 +590,33 @@ remixapi_ErrorCode renderFrame() {
       if (test == 0) { drop = true; break; }
       uint32_t mode = blend == 6 || blend == 1 ? kAlphaAdditive : blend >= 0 ? kAlphaBlend : (test == 4 || test == 6) ? kAlphaTest : kAlphaOpaque;
       if (mode == kAlphaBlend && (d.category & REMIXAPI_INSTANCE_CATEGORY_BIT_ALPHA_BLEND_TO_CUTOUT)) { mode = kAlphaTest; ref = 128; }
-      if (d.category & REMIXAPI_INSTANCE_CATEGORY_BIT_IGNORE_ALPHA_CHANNEL) mode = kAlphaOpaque;
+      if ((d.category & REMIXAPI_INSTANCE_CATEGORY_BIT_IGNORE_ALPHA_CHANNEL) || tagged("rtx.ignoreAlphaOnTextures", m->albedoTex)) mode = kAlphaOpaque;
       opaque &= mode == kAlphaOpaque; additive |= mode == kAlphaAdditive;
-      bool baked = o.ignoreBakedVertexColor || (d.category & REMIXAPI_INSTANCE_CATEGORY_BIT_IGNORE_BAKED_LIGHTING) || (d.hasBlend && d.blend.isVertexColorBakedLighting);
-      auto [it, fresh] = materialIds.try_emplace({ m, mode, ref, baked }, uint32_t(in.materials.size()));
+      bool baked = o.ignoreBakedVertexColor || tagged("rtx.ignoreBakedLightingTextures", m->albedoTex) || (d.category & REMIXAPI_INSTANCE_CATEGORY_BIT_IGNORE_BAKED_LIGHTING) || (d.hasBlend && d.blend.isVertexColorBakedLighting);
+      auto [it, fresh] = materialIds.try_emplace({ m, mode | (unlit ? uint32_t(kMatUnlit) : 0u) | (tagged("rtx.glowTextures", tex) ? uint32_t(kMatGlow) : 0u), ref, baked }, uint32_t(in.materials.size()));
       if (fresh) {
         GpuMaterial gm{}; std::memcpy(gm.albedo, m->albedo, 16); std::memcpy(gm.tint, m->tint, 12); std::memcpy(gm.emissive, m->emissive, 12); gm.emissive[3] = m->emissiveIntensity;
         gm.roughness = m->roughness; gm.metallic = m->metallic; gm.alphaRef = (float(ref) + (test == 4 ? 0.5f : 0.0f)) / 255.0f; gm.vertexColor = baked ? 0 : std::clamp(o.vertexColorStrength, 0.0f, 1.0f);
         bool linear = false; gm.texAlbedo = slotOf(m->albedoTex, &linear); gm.texEmissive = slotOf(m->emissiveTex); gm.texRoughness = slotOf(m->roughnessTex); gm.texMetallic = slotOf(m->metallicTex);
-        gm.flags = mode | (m->wrapU == 1 ? 0u : uint32_t(kMatClampU)) | (m->wrapV == 1 ? 0u : uint32_t(kMatClampV)) | (linear ? uint32_t(kMatAlbedoLinear) : 0u) | (m->filterMode == 0 ? uint32_t(kMatNearest) : 0u);
+        gm.flags = std::get<1>(it->first) | (m->wrapU == 1 ? 0u : uint32_t(kMatClampU)) | (m->wrapV == 1 ? 0u : uint32_t(kMatClampV)) | (linear ? uint32_t(kMatAlbedoLinear) : 0u) | (m->filterMode == 0 ? uint32_t(kMatNearest) : 0u);
         const float deg = 0.0174532925f, c = std::cos(m->uvRotation * deg), sn = std::sin(m->uvRotation * deg), scroll = m->scrollRate * seconds;
         const float r0[4] = { c * m->uvScale[0], -sn * m->uvScale[1], std::fmod(m->uvOffset[0] + scroll * std::cos(m->scrollAngle * deg), 1024.0f), 0 };
         const float r1[4] = { sn * m->uvScale[0], c * m->uvScale[1], std::fmod(m->uvOffset[1] + scroll * std::sin(m->scrollAngle * deg), 1024.0f), 0 };
         std::memcpy(gm.uvRow0, r0, 16); std::memcpy(gm.uvRow1, r1, 16);
         in.materials.push_back(gm);
       }
-      const SurfaceRange& r = d.mesh->gpu->surfaces[s]; const Buffer& b = d.mesh->gpu->geometry;
-      uint64_t va = b.address + r.firstVertex * sizeof(Vertex), ia = b.address + d.mesh->gpu->indexOffset + r.firstIndex * 4ull;
+      const SurfaceRange& r = d.mesh->gpu->surfaces[s]; const Mesh& b = *d.mesh->gpu;
+      uint64_t va = b.vertexBase + uint64_t(r.firstVertex) * b.vertexStep, ia = b.indexBase + uint64_t(r.firstIndex) * b.indexStep;
       GpuSurface gs{}; gs.vertices[0] = uint32_t(va); gs.vertices[1] = uint32_t(va >> 32); gs.indices[0] = uint32_t(ia); gs.indices[1] = uint32_t(ia >> 32); gs.material = it->second;
       std::memcpy(gs.prev, d.previous, sizeof(gs.prev)); in.surfaces.push_back(gs);
     }
     if (drop) { in.surfaces.resize(first); continue; }
     InstanceInput i{}; i.mesh = d.mesh->gpu; i.firstSurface = first; std::memcpy(i.transform, d.transform, sizeof(i.transform));
-    i.mask = sky ? kMaskSky : additive ? kMaskAdditive : kMaskWorld; i.opaque = opaque; i.doubleSided = d.doubleSided || sky || additive;
+    i.mask = sky ? kMaskSky : additive ? kMaskAdditive : opaque ? kMaskWorld | kMaskNumos | kMaskEye : kMaskWorld | kMaskEye; i.opaque = opaque; i.doubleSided = d.doubleSided || sky || additive;
+    if (!sky && !additive) {
+      if (eyeOnly || decal) i.mask = kMaskEye; else if (player) i.mask &= ~uint32_t(kMaskEye);
+      if (decal) for (int row = 0; row < 3; ++row) { for (int k = 0; k < 4; ++k) i.transform[row][k] *= 0.999f; i.transform[row][3] += 0.001f * f.camToWorld[12 + row]; } // a little closer to the eye, so that it wins over the wall it lies on
+    }
     if (sky) f.counts[3] |= kFlagHasSky; else if (additive) f.counts[3] |= kFlagHasAdditive;
     in.instances.push_back(i);
   }
@@ -593,7 +697,8 @@ remixapi_ErrorCode REMIXAPI_CALL remixapi_QueryFormatSupport(uint32_t use, uint3
 remixapi_ErrorCode REMIXAPI_CALL remixapi_GetConfigValue(const char* key, char* value, uint32_t* size) {
   if (!key || !*key || !size) return BAD_ARGS;
   Lock l(g.lock); std::string out;
-  if (!withOption(key, [&](auto& field) { out = text(field); })) {
+  if (const numos::SettingInfo* i = numos::findSetting(key); i && !numos::isDeprecated(*i)) out = numos::formatSetting(g.opt.sky, *i);
+  else if (!withOption(key, [&](auto& field) { out = text(field); })) {
     if (!isTextureSet(key)) return FAIL;
     if (auto it = g.textureSets.find(key); it != g.textureSets.end()) { std::set<uint64_t> sorted(it->second.begin(), it->second.end()); for (uint64_t h : sorted) { char b[24]; std::snprintf(b, sizeof(b), "%s0x%016llX", out.empty() ? "" : ", ", static_cast<unsigned long long>(h)); out += b; } }
   }
@@ -631,10 +736,11 @@ REMIX_MOBILE_API remixapi_ErrorCode REMIXAPI_CALL remixapi_InitializeLibrary(con
 }
 
 remixapi_ErrorCode REMIXAPI_CALL remixapi_mobile_GetCaps(remixapi_MobileCaps* c) {
-  if (!c || c->structSize != sizeof(*c)) return BAD_ARGS;
-  DeviceInfo i = Renderer::probe();
-  *c = { sizeof(*c), REMIXAPI_MOBILE_VERSION, i.apiVersion, i.vendorId, i.deviceId, i.supported, i.maxTextures, {}, {} };
-  std::snprintf(c->deviceName, sizeof(c->deviceName), "%s", i.name.c_str()); std::snprintf(c->missing, sizeof(c->missing), "%s", i.missing.c_str());
+  const uint32_t size = c ? c->structSize : 0; if (size != sizeof(*c) && size != offsetof(remixapi_MobileCaps, rayTracingHardware)) return BAD_ARGS;
+  DeviceInfo i = Renderer::probe(); remixapi_MobileCaps all{};
+  all = { size, REMIXAPI_MOBILE_VERSION, i.apiVersion, i.vendorId, i.deviceId, i.supported, i.maxTextures, {}, {}, i.hardware };
+  std::snprintf(all.deviceName, sizeof(all.deviceName), "%s", i.name.c_str()); std::snprintf(all.missing, sizeof(all.missing), "%s", i.missing.c_str());
+  std::memcpy(c, &all, size);
   return OK;
 }
 remixapi_ErrorCode REMIXAPI_CALL remixapi_mobile_SetOutputSize(uint32_t w, uint32_t h) { if (!w || !h || w > 8192 || h > 8192) return BAD_ARGS; Lock l(g.lock); g.outWidth = w; g.outHeight = h; return OK; }
@@ -644,11 +750,13 @@ remixapi_ErrorCode REMIXAPI_CALL remixapi_mobile_GetFrame(remixapi_MobileFrame* 
   *f = { sizeof(*f), g.renderer->frameWidth(), g.renderer->frameHeight(), g.renderer->frameWidth() * 4, g.renderer->frameIndex(), g.renderer->framePixels() };
   return OK;
 }
-remixapi_ErrorCode REMIXAPI_CALL remixapi_mobile_GetStats(remixapi_MobileStats* s) {
-  if (!s || s->structSize != sizeof(*s)) return BAD_ARGS;
-  Lock l(g.lock); *s = g.stats; s->structSize = sizeof(*s);
+remixapi_ErrorCode REMIXAPI_CALL remixapi_mobile_GetStats(remixapi_MobileStats* out) {
+  const uint32_t size = out ? out->structSize : 0; if (size != sizeof(*out) && size != offsetof(remixapi_MobileStats, rayTracingHardware)) return BAD_ARGS;
+  Lock l(g.lock); remixapi_MobileStats all = g.stats, *s = &all; s->structSize = size;
   s->meshes = uint32_t(g.meshes.size()); s->materials = uint32_t(g.materials.size()); s->textures = uint32_t(g.textures.size()); s->lights = uint32_t(g.lights.size());
-  if (g.renderer) { s->pendingBlasBuilds = g.renderer->pendingBuilds(); s->deviceMemoryBytes = g.renderer->memoryBytes(); s->gpuMilliseconds = g.renderer->gpuMs(); }
+  if (g.renderer) { s->pendingBlasBuilds = g.renderer->pendingBuilds(); s->deviceMemoryBytes = g.renderer->memoryBytes(); s->gpuMilliseconds = g.renderer->gpuMs(); s->rayTracingHardware = g.renderer->hardware();
+    const SkyStatus sky = g.renderer->skyStatus(); s->skyState = uint32_t(sky.state); s->skyShadersDone = sky.done; s->skyShaders = sky.total; std::snprintf(s->skyProblem, sizeof(s->skyProblem), "%s", sky.reason.c_str()); }
+  std::memcpy(out, s, size);
   return OK;
 }
 

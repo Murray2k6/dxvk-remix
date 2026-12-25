@@ -1,10 +1,14 @@
 #include "menu.h"
 #include "imgui.h"
+#include "numos/settings.h"
+#include "numos/weather.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
+#include <map>
 #include <mutex>
 #include "roboto.inc"
 
@@ -21,6 +25,7 @@ float g_dp = 1; unsigned g_fontVersion = 0; ImFont *g_body = nullptr, *g_title =
 bool g_open = false, g_right = true, g_loaded = false; float g_slide = 0, g_tabY = 0.38f; int g_page = 0, g_lastUi = 0;
 struct { bool tab = false, tabMoved = false, panel = false; int axis = 0; ImVec2 start, pos; float scroll = 0, velocity = 0, time = 0; } g_touch; // axis: 0 a tap so far, 1 sideways, 2 up and down
 uint64_t g_picked = 0; std::string g_message; float g_messageTime = 0; const char* g_held = nullptr; float g_heldValue = 0; Host* g_host = nullptr;
+int g_dimmed = 0; std::vector<ImVec2> g_dimFrom; std::map<ImGuiID, bool> g_sections;
 
 ImVec2 operator+(ImVec2 a, ImVec2 b) { return { a.x + b.x, a.y + b.y }; }
 ImVec2 operator-(ImVec2 a, ImVec2 b) { return { a.x - b.x, a.y - b.y }; }
@@ -44,7 +49,7 @@ void centered(ImVec2 a, ImVec2 b, ImU32 color, const std::string& s) { ImVec2 t 
 
 struct Item { ImVec2 a, b; bool tapped, held; };
 Item item(const char* id, float width, float height) {
-  Item i; i.a = ImGui::GetCursorScreenPos(); i.b = i.a + ImVec2(width, height); i.tapped = ImGui::InvisibleButton(id, { width, height }) && g_touch.axis == 0; i.held = ImGui::IsItemActive() && g_touch.axis != 2;
+  Item i; i.a = ImGui::GetCursorScreenPos(); i.b = i.a + ImVec2(width, height); i.tapped = ImGui::InvisibleButton(id, { width, height }) && g_touch.axis == 0 && !g_dimmed; i.held = ImGui::IsItemActive() && g_touch.axis != 2 && !g_dimmed;
   return i;
 }
 float rowWidth() { return ImGui::GetContentRegionAvail().x; }
@@ -63,6 +68,24 @@ bool toggle(const char* text, bool on, float width = 0) {
   d->AddRectFilled({ x, y }, { x + w, y + h }, on ? kAccent : kLine, h / 2); d->AddCircleFilled({ on ? x + w - h / 2 : x + h / 2, y + h / 2 }, h / 2 - dp(3), on ? kOnAccent : kText);
   return i.tapped;
 }
+// Everything up to undim() looks faded and cannot be changed.
+void dim(bool on) { g_dimFrom.push_back(on ? ImGui::GetCursorScreenPos() : ImVec2(-1, -1)); g_dimmed += on; }
+void undim() {
+  const ImVec2 from = g_dimFrom.back(); g_dimFrom.pop_back(); if (from.x < 0) return;
+  --g_dimmed; const ImVec2 to = ImGui::GetCursorScreenPos(); ImGui::GetWindowDrawList()->AddRectFilled(from, { from.x + rowWidth(), to.y }, (kPanel & 0x00ffffffu) | 0xa0000000u);
+}
+// A heading that folds its rows away. Call endSection() only when it returns true. With a color, that is shown on the right.
+bool section(const char* name, const float* color = nullptr) {
+  const int faded = g_dimmed; g_dimmed = 0; ImGui::PushID("section"); Item i = item(name, rowWidth(), dp(44)); ImGui::PopID(); g_dimmed = faded;
+  bool& open = g_sections[ImGui::GetID(name)]; if (i.tapped) open = !open;
+  auto* d = ImGui::GetWindowDrawList(); if (i.held) d->AddRectFilled(i.a, i.b, kPressed, dp(8));
+  const float y = (i.a.y + i.b.y) / 2, k = dp(4), x = i.a.x + dp(7); const ImVec2 arrow[3] = { open ? ImVec2(x - k, y - k * 0.5f) : ImVec2(x - k * 0.5f, y - k), open ? ImVec2(x, y + k * 0.5f) : ImVec2(x + k * 0.5f, y), open ? ImVec2(x + k, y - k * 0.5f) : ImVec2(x - k * 0.5f, y + k) };
+  d->AddPolyline(arrow, 3, kAccent, 0, dp(2)); label({ i.a.x + dp(22), y - g_body->FontSize / 2 }, open ? kAccent : kText, name);
+  if (color) { const float high = std::max({ 1.0f, color[0], color[1], color[2] }); d->AddRectFilled({ i.b.x - dp(46), y - dp(11) }, { i.b.x, y + dp(11) }, ImGui::ColorConvertFloat4ToU32({ color[0] / high, color[1] / high, color[2] / high, 1 }), dp(6)); }
+  if (open) ImGui::PushID(name);
+  return open;
+}
+void endSection() { ImGui::PopID(); gap(4); ImVec2 a = ImGui::GetCursorScreenPos(); ImGui::GetWindowDrawList()->AddLine(a, a + ImVec2(rowWidth(), 0), kLine); gap(4); }
 // Returns the tapped index or -1.
 int segments(const char* id, const char* const* names, int count, int selected) {
   ImVec2 a = ImGui::GetCursorScreenPos(); const float w = rowWidth(), h = dp(46); auto* d = ImGui::GetWindowDrawList(); int tapped = -1;
@@ -88,15 +111,47 @@ bool slider(const char* text, const std::string& shown, float low, float high, f
   d->AddRectFilled({ x0, y - dp(2) }, { x1, y + dp(2) }, kLine, dp(2)); d->AddRectFilled({ x0, y - dp(2) }, { x, y + dp(2) }, kAccent, dp(2)); d->AddCircleFilled({ x, y }, dragging ? r + dp(3) : r, kAccent);
   return changed;
 }
+// For ranges that span several sizes: the middle of the track is fine-grained near zero, or near the low end.
+bool wideSlider(const char* text, const std::string& shown, float low, float high, float step, float& value) {
+  if (high - low <= step * 400) return slider(text, shown, low, high, step, value);
+  auto bend = [&](float v) { return low < 0 && high > 0 ? std::cbrt(v / std::max(-low, high)) : std::cbrt((v - low) / (high - low)); };
+  auto back = [&](float t) { const float v = low < 0 && high > 0 ? t * t * t * std::max(-low, high) : low + t * t * t * (high - low); return std::clamp(v, low, high); };
+  float t = bend(value); if (!slider(text, shown, bend(low), bend(high), 0.002f, t)) return false;
+  float v = back(t); const float size = std::max(step, std::pow(10.0f, std::floor(std::log10(std::max(std::fabs(v), 1e-9f))) - 1)); value = std::clamp(std::round(v / size) * size, low, high);
+  return true;
+}
+// A row with the choice that is set. It unfolds to a list. Returns the tapped index or -1.
+int options(const char* text, const char* const* names, int count, int selected) {
+  ImGui::PushID("options"); bool& open = g_sections[ImGui::GetID(text)]; Item i = item(text, rowWidth(), dp(48)); if (i.tapped) open = !open;
+  auto* d = ImGui::GetWindowDrawList(); const float y = (i.a.y + i.b.y - g_body->FontSize) / 2; const std::string now = selected >= 0 ? names[selected] : "Other"; const ImVec2 size = measure(now);
+  if (i.held) d->AddRectFilled(i.a, i.b, kPressed, dp(8));
+  label({ i.a.x, y }, kText, text); d->AddRectFilled({ i.b.x - size.x - dp(20), i.a.y + dp(8) }, { i.b.x, i.b.y - dp(8) }, open ? kAccent : kRow, dp(8)); label({ i.b.x - size.x - dp(10), y }, open ? kOnAccent : kText, now);
+  int tapped = -1;
+  if (open) {
+    ImGui::PushID(text);
+    for (int k = 0; k < count; ++k) {
+      ImGui::PushID(k); Item o = item("o", rowWidth(), dp(42)); ImGui::PopID(); d->AddRectFilled(o.a, o.b - ImVec2(0, 1), kRow); if (o.held) d->AddRectFilled(o.a, o.b, kPressed);
+      label({ o.a.x + dp(16), (o.a.y + o.b.y - g_body->FontSize) / 2 }, k == selected ? kAccent : kText, names[k]); if (o.tapped) { tapped = k; open = false; }
+    }
+    ImGui::PopID();
+  }
+  ImGui::PopID(); return tapped;
+}
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wformat-nonliteral"
+void shownNumber(char* out, size_t size, const char* format, float v) { std::snprintf(out, size, format, double(v)); }
+#pragma GCC diagnostic pop
 float shownValue(const char* text, float value) { return g_held == text ? g_heldValue : value; }
 
 // ---------------------------------------------------------------- pages
 
 void qualityPage() {
   struct Preset { float scale; int bounces, samples, passes; }; static const Preset presets[3] = { { 0.35f, 0, 1, 4 }, { 0.5f, 1, 1, 4 }, { 0.75f, 2, 1, 5 } }; static const char* const names[3] = { "Fast", "Balanced", "High" };
+  auto value = [](const char* key, const char* name, const char* shown, float low, float high, float step) { float v = number(key); char text[48]; shownNumber(text, sizeof(text), shown, v); if (wideSlider(name, text, low, high, step, v)) set(key, step >= 1 ? std::round(v) : v); };
+  auto onOff = [](const char* key, const char* name) { const bool on = flag(key); if (toggle(name, on)) set(key, !on); return on; };
   float scale = number("rtx.resolutionScale"); float bounces = number("rtx.pathMaxBounces"), samples = number("mobile.samplesPerPixel"), passes = number("mobile.denoisePasses"), history = number("mobile.maxHistory");
   int now = -1; for (int k = 0; k < 3; ++k) if (std::fabs(presets[k].scale - scale) < 0.005f && presets[k].bounces == int(bounces) && presets[k].samples == int(samples) && presets[k].passes == int(passes)) now = k;
-  if (int k = segments("preset", names, 3, now); k >= 0) { set("rtx.resolutionScale", presets[k].scale); set("rtx.pathMaxBounces", presets[k].bounces); set("mobile.samplesPerPixel", presets[k].samples); set("mobile.denoisePasses", presets[k].passes); return; }
+  if (int k = segments("preset", names, 3, now); k >= 0) { set("rtx.resolutionScale", presets[k].scale); set("rtx.pathMaxBounces", presets[k].bounces); set("mobile.samplesPerPixel", presets[k].samples); set("mobile.denoisePasses", presets[k].passes); g_host->set("rtx.atmosphere.qualityLevel", std::to_string(2 - k)); return; }
   gap(6);
   if (slider("Resolution", format("%.0f%%", double(shownValue("Resolution", scale) * 100)), 0.1f, 1, 0.05f, scale, true)) set("rtx.resolutionScale", scale);
   if (slider("Light bounces", format("%.0f", double(bounces)), 0, 4, 1, bounces)) set("rtx.pathMaxBounces", int(bounces));
@@ -105,11 +160,40 @@ void qualityPage() {
   if (slider("Light smoothing", format("%.0f frames", double(history)), 1, 64, 1, history)) set("mobile.maxHistory", int(history));
   if (toggle("Skip the game's own 3D draw", flag("mobile.skipRaster"))) set("mobile.skipRaster", !flag("mobile.skipRaster"));
   note("Faster. Turn it off if effects or menus go missing.");
+  if (!g_host->stats().hardware) note("This phone has no ray tracing hardware, so its ordinary shader cores trace the rays. A low resolution helps the most.");
+  static const char* const automatic[3] = { "Never", "Without ray tracing hardware", "Always" }; const int lower = int(number("mobile.autoResolution"));
+  if (int k = options("Lower the resolution when slow", automatic, 3, lower); k >= 0) set("mobile.autoResolution", k);
+  if (lower) { float ms = number("mobile.autoResolutionMs"); if (slider("Longest ray tracing time", format("%.0f ms", double(ms)), 10, 200, 5, ms)) set("mobile.autoResolutionMs", ms); }
+  if (section("Path tracer")) {
+    onOff("rtx.enableDirectLighting", "Direct light"); onOff("rtx.enableSecondaryBounces", "Bounced light");
+    dim(!onOff("rtx.enableRussianRoulette", "End dim paths early")); value("rtx.pathMinBounces", "Bounces before that", "%.0f", 0, 4, 1); value("rtx.russianRouletteMaxContinueProbability", "Most likely to go on", "%.2f", 0.1f, 1, 0.01f); undim();
+    value("rtx.fireflyFilteringLuminanceThreshold", "Firefly limit", "%.0f", 1, 1000, 1); endSection();
+  }
+  if (section("Bloom")) {
+    dim(!onOff("rtx.bloom.enable", "Bloom")); value("rtx.bloom.burnIntensity", "Strength", "%.2f", 0, 5, 0.05f); value("rtx.bloom.luminanceThreshold", "Threshold", "%.2f", 0, 4, 0.01f); value("rtx.bloom.steps", "Reach", "%.0f", 1, 8, 1); undim(); endSection();
+  }
+  if (section("Lens effects")) {
+    dim(!onOff("rtx.postfx.enable", "Lens effects"));
+    onOff("rtx.postfx.enableVignette", "Dark corners"); value("rtx.postfx.vignetteIntensity", "Darkness", "%.2f", 0, 5, 0.05f); value("rtx.postfx.vignetteRadius", "Radius", "%.2f", 0, 1.4f, 0.01f); value("rtx.postfx.vignetteSoftness", "Softness", "%.2f", 0, 1, 0.01f);
+    onOff("rtx.postfx.enableChromaticAberration", "Color fringes"); value("rtx.postfx.chromaticAberrationAmount", "Fringe width", "%.3f", 0, 0.1f, 0.001f); value("rtx.postfx.chromaticCenterAttenuationAmount", "Sharp middle", "%.2f", 0, 1, 0.01f);
+    undim(); endSection();
+  }
+  if (section("Materials")) {
+    onOff("rtx.useWhiteMaterialMode", "White materials");
+    value("rtx.opaqueMaterial.albedoScale", "Color scale", "%.2f", 0, 2, 0.01f); value("rtx.opaqueMaterial.albedoBias", "Color offset", "%+.2f", -1, 1, 0.01f);
+    value("rtx.opaqueMaterial.roughnessScale", "Roughness scale", "%.2f", 0, 2, 0.01f); value("rtx.opaqueMaterial.roughnessBias", "Roughness offset", "%+.2f", -1, 1, 0.01f);
+    value("rtx.opaqueMaterial.metallicScale", "Metal scale", "%.2f", 0, 2, 0.01f); value("rtx.opaqueMaterial.metallicBias", "Metal offset", "%+.2f", -1, 1, 0.01f); endSection();
+  }
+  if (section("View distance")) {
+    const bool on = number("rtx.viewDistance.distanceMode") > 0; if (toggle("Leave out what is far away", on)) set("rtx.viewDistance.distanceMode", on ? 0 : 1);
+    dim(!on); value("rtx.viewDistance.distanceThreshold", "Distance", "%.0f", 1, 10000, 1); undim(); endSection();
+  }
+  static const int views[] = { 0, 23, 16, 14, 12, 18, 30, 271, 21, 100, 120 }; static const char* const viewNames[] = { "Off", "Colors", "Normals", "Triangles", "Texture coordinates", "Vertex colors", "Glow", "Distance", "Motion", "Light, unfiltered", "Light, filtered" };
+  int view = 0; for (int k = 0; k < 11; ++k) if (views[k] == int(number("rtx.debugView.debugViewIdx"))) view = k;
+  if (int k = options("Debug view", viewNames, 11, view); k >= 0) set("rtx.debugView.debugViewIdx", views[k]);
 }
 
-void lightPage() {
-  float exposure = number("rtx.tonemap.exposureBias"), sky = number("rtx.skyBrightness"), glow = number("rtx.emissiveIntensity"), colors = number("rtx.vertexColorStrength");
-  if (slider("Exposure", format("%+.1f", double(exposure)), -4, 4, 0.1f, exposure)) set("rtx.tonemap.exposureBias", std::fabs(exposure) < 0.05f ? 0.0f : exposure);
+void simpleSky() {
   static const char* const names[3] = { "No sun", "Auto", "Always" }; const int mode = int(number("rtx.fallbackLightMode"));
   gap(4); if (int k = segments("sun", names, 3, mode); k >= 0) set("rtx.fallbackLightMode", k); gap(4);
   float dir[3], radiance[3];
@@ -121,7 +205,22 @@ void lightPage() {
     float power = std::max({ radiance[0], radiance[1], radiance[2] }), before = power;
     if (slider("Sun strength", format("%.1f", double(power)), 0.1f, 10, 0.1f, power)) { for (float& c : radiance) c = before > 0 ? c * power / before : power; set("rtx.fallbackLightRadiance", radiance); }
   }
-  if (slider("Sky brightness", format("%.1f", double(sky)), 0, 5, 0.1f, sky)) set("rtx.skyBrightness", sky);
+  float sky = number("rtx.skyBrightness"); if (slider("Sky brightness", format("%.1f", double(sky)), 0, 5, 0.1f, sky)) set("rtx.skyBrightness", sky);
+}
+
+#include "sky_pages.inc"
+
+void lightPage() {
+  float exposure = number("rtx.tonemap.exposureBias"), glow = number("rtx.emissiveIntensity"), colors = number("rtx.vertexColorStrength");
+  if (slider("Exposure", format("%+.1f", double(exposure)), -4, 4, 0.1f, exposure)) set("rtx.tonemap.exposureBias", std::fabs(exposure) < 0.05f ? 0.0f : exposure);
+  const bool automatic = flag("rtx.autoExposure.enabled"); if (toggle("Auto exposure", automatic)) set("rtx.autoExposure.enabled", !automatic);
+  if (automatic && section("Auto exposure settings")) {
+    auto value = [](const char* key, const char* name, const char* shown, float low, float high, float step) { float v = number(key); char text[48]; shownNumber(text, sizeof(text), shown, v); if (wideSlider(name, text, low, high, step, v)) set(key, v); };
+    value("rtx.autoExposure.halo.target", "Target brightness", "%.2f", 0.02f, 1, 0.01f); value("rtx.autoExposure.halo.speed", "Speed", "%.1f", 0.1f, 10, 0.1f); value("rtx.autoExposure.halo.centreWeight", "Weight of the middle", "%.2f", 0, 1, 0.01f);
+    value("rtx.autoExposure.halo.minEv", "Darkest", "%+.1f EV", -16, 16, 0.1f); value("rtx.autoExposure.halo.maxEv", "Brightest", "%+.1f EV", -16, 16, 0.1f); value("rtx.autoExposure.halo.skyWeightMax", "Weight of the sky", "%.2f", 0, 1, 0.01f);
+    value("rtx.autoExposure.halo.minCoverage", "Smallest share", "%.2f", 0, 1, 0.01f); value("rtx.autoExposure.halo.compensationNightStops", "Night compensation", "%+.1f stops", -8, 8, 0.1f); endSection();
+  }
+  if (int(number("rtx.skyMode")) == 1 && g_host->stats().sky == 2) note("The Numos sky brings the sun, the moon and the sky light. They are on the Sky page.");
   if (slider("Glow strength", format("%.1f", double(glow)), 0, 10, 0.1f, glow)) set("rtx.emissiveIntensity", glow);
   if (slider("Vertex colors", format("%.0f%%", double(colors * 100)), 0, 1, 0.05f, colors)) set("rtx.vertexColorStrength", colors);
   if (toggle("Up is the Z axis", flag("rtx.zUp"))) set("rtx.zUp", !flag("rtx.zUp"));
@@ -133,13 +232,22 @@ void texturePage() {
   if (list.empty()) { note("No textures yet. They appear here once the game draws a 3D scene."); return; }
   auto picked = std::find_if(list.begin(), list.end(), [](const TextureItem& t) { return t.hash == g_picked; });
   if (picked == list.end()) { g_picked = 0; note("Tap a texture, then say what it is."); }
-  else { note(format("%016llX  %u\xC3\x97%u", static_cast<unsigned long long>(picked->hash), picked->width, picked->height)); gap(4); if (int k = segments("tag", names, 4, picked->tag); k >= 0) g_host->tag(picked->hash, Tag(k)); }
+  else { note(picked->glTexture ? format("%016llX  %u\xC3\x97%u", static_cast<unsigned long long>(picked->hash), picked->width, picked->height) : format("%016llX  objects without a texture", static_cast<unsigned long long>(picked->hash))); gap(4); if (int k = segments("tag", names, 4, picked->tag); k >= 0) g_host->tag(picked->hash, Tag(k));
+    static const std::pair<const char*, const char*> more[] = { { "rtx.worldSpaceUiTextures", "World Space UI Texture" }, { "rtx.particleTextures", "Particle Texture" }, { "rtx.beamTextures", "Beam Texture" }, { "rtx.decalTextures", "Decal Texture" },
+      { "rtx.glowTextures", "Glow Texture, bright parts emit" }, { "rtx.lightConverter", "Add Light to Textures" }, { "rtx.playerModelTextures", "Player Model Texture" }, { "rtx.playerModelBodyTextures", "Player Model Body Texture" },
+      { "rtx.hideInstanceTextures", "Hide Texture Instance" }, { "rtx.ignoreAlphaOnTextures", "Ignore Alpha Channel" }, { "rtx.ignoreBakedLightingTextures", "Ignore Baked Lighting" } };
+    int marks = 0; for (auto& [key, name] : more) marks += g_host->in(key, picked->hash);
+    if (section(marks ? "More categories (in use)" : "More categories")) {
+      for (auto& [key, name] : more) { const bool on = g_host->in(key, picked->hash); if (toggle(name, on)) g_host->put(key, picked->hash, !on); }
+      float power = number("rtx.effectLightIntensity"); if (wideSlider("Added light", format("%.2f", double(power)), 0, 100, 0.01f, power)) set("rtx.effectLightIntensity", power);
+      endSection();
+    } }
   gap(8);
   const float width = rowWidth(), space = dp(8); const int columns = std::max(2, int((width + space) / (dp(88) + space))); const float cell = std::floor((width - space * float(columns - 1)) / float(columns)); int n = 0; auto* d = ImGui::GetWindowDrawList();
   for (const TextureItem& t : list) {
     if (n++ % columns) ImGui::SameLine(0, space);
     ImGui::PushID(int(t.hash)); ImGui::PushID(int(t.hash >> 32)); Item i = item("t", cell, cell); ImGui::PopID(); ImGui::PopID();
-    d->AddRectFilled(i.a, i.b, kRow, dp(6)); d->AddImage(ImTextureID(t.glTexture), i.a + ImVec2(dp(3), dp(3)), i.b - ImVec2(dp(3), dp(3)), { 0, 1 }, { 1, 0 });
+    d->AddRectFilled(i.a, i.b, kRow, dp(6)); if (!t.glTexture) { d->AddRectFilled(i.a + ImVec2(dp(3), dp(3)), i.b - ImVec2(dp(3), dp(3)), t.color, dp(4)); } else d->AddImage(ImTextureID(t.glTexture), i.a + ImVec2(dp(3), dp(3)), i.b - ImVec2(dp(3), dp(3)), { 0, 1 }, { 1, 0 });
     if (t.tag != kWorld) { ImVec2 s = measure(names[t.tag]), a = { i.a.x + dp(3), i.b.y - s.y - dp(7) }; d->AddRectFilled(a, a + s + ImVec2(dp(10), dp(4)), kAccent, dp(4)); label(a + ImVec2(dp(5), dp(2)), kOnAccent, names[t.tag]); }
     if (t.hash == g_picked) d->AddRect(i.a, i.b, kAccent, dp(6), 0, dp(3));
     if (i.tapped) g_picked = t.hash;
@@ -150,14 +258,17 @@ void texturePage() {
 void statsPage() {
   Stats s = g_host->stats(); static float fps = 0; fps = fps > 0 ? fps + (ImGui::GetIO().DeltaTime > 0 ? (1 / ImGui::GetIO().DeltaTime - fps) * 0.05f : 0) : 60;
   auto line = [](const char* name, const std::string& value) { ImVec2 a = ImGui::GetCursorScreenPos(); const float w = rowWidth(); label({ a.x, a.y + dp(6) }, kDim, name); label({ a.x + w - measure(value).x, a.y + dp(6) }, kText, value); ImGui::Dummy({ w, dp(30) }); };
-  if (!s.gpu.empty()) note(s.gpu);
+  if (!s.gpu.empty()) note(s.gpu + (s.hardware ? "" : ", software ray tracing"));
   line("Frames per second", format("%.0f", double(fps))); line("Ray tracing time", format("%.1f ms", double(s.gpuMs))); line("Wait for the GPU", format("%.1f ms", double(s.waitMs))); line("Memory", format("%.0f MB", double(s.memoryMb)));
+  if (s.width) line("Traced at", format("%u\xC3\x97%u", s.width, s.height));
   line("Objects traced", std::to_string(s.traced)); line("Meshes", std::to_string(s.meshes)); line("Textures", std::to_string(s.textures));
   gap(6); if (s.instanced + s.otherCamera + s.noData + s.noMatrix) note("Left out of the last frame"); else note(s.traced ? "Every 3D draw of the last frame was traced." : "Nothing was traced in the last frame.");
   if (s.instanced) line("Instanced draws", std::to_string(s.instanced));
   if (s.otherCamera) line("Drawn with another camera", std::to_string(s.otherCamera));
   if (s.noData) line("Unreadable geometry", std::to_string(s.noData));
   if (s.noMatrix) line("No camera found", std::to_string(s.noMatrix));
+  if (s.failed) line("Textures that failed", std::to_string(s.failed));
+  if (!s.missing.empty()) note(s.missing);
   gap(6); if (toggle("Log shader names", flag("mobile.logDraws"))) set("mobile.logDraws", !flag("mobile.logDraws"));
 }
 
@@ -188,7 +299,7 @@ ImDrawData* frame(Host& host, int width, int height, float seconds) {
   if (!g_loaded) { g_loaded = true; std::string v; if (host.get("mobile.menuButton", v)) { g_right = v.compare(0, 4, "left") != 0; if (size_t c = v.find(','); c != std::string::npos) g_tabY = std::clamp(std::strtof(v.c_str() + c + 1, nullptr), 0.0f, 1.0f); } }
 
   // The Remix API can open and close the menu too.
-  if (int ui = host.uiState(); ui != g_lastUi) { g_open = ui != 0; if (ui == 2) g_page = 2; g_lastUi = ui; }
+  if (int ui = host.uiState(); ui != g_lastUi) { g_open = ui != 0; if (ui == 2) g_page = 3; g_lastUi = ui; }
   const bool shown = flag("mobile.menu");
 
   const float tabW = dp(24), tabH = dp(64), panelW = std::min(dp(340), W * 0.92f), insetL = display.left * W, insetR = display.right * W, insetT = display.top * H, insetB = display.bottom * H, fullW = std::min(W, panelW + (g_right ? insetR : insetL));
@@ -232,18 +343,19 @@ ImDrawData* frame(Host& host, int width, int height, float seconds) {
     label({ left + pad, y + (dp(48) - g_title->FontSize) / 2 }, kText, running ? "Ray tracing" : "Remix Plus", g_title);
     if (running) { place(panelW - dp(52) - dp(56) - dp(12), y); if (toggle("##on", flag("rtx.enableRaytracing"), dp(56))) set("rtx.enableRaytracing", !flag("rtx.enableRaytracing")); }
     place(panelW - dp(52), y); { Item i = item("close", dp(48), dp(48)); auto* d = ImGui::GetWindowDrawList(); const ImVec2 c = { (i.a.x + i.b.x) / 2, (i.a.y + i.b.y) / 2 }; const float r = dp(7); if (i.held) d->AddCircleFilled(c, dp(20), kPressed); d->AddLine(c - ImVec2(r, r), c + ImVec2(r, r), kText, dp(2)); d->AddLine({ c.x - r, c.y + r }, { c.x + r, c.y - r }, kText, dp(2)); if (i.tapped) close(); }
-    y += dp(52); static const char* const pages[4] = { "Quality", "Light", "Textures", "Stats" };
+    y += dp(52); static const char* const pages[5] = { "Quality", "Light", "Sky", "Textures", "Stats" };
     if (running) {
       ImGui::SetCursorScreenPos({ left + pad, y }); ImGui::BeginChild("top", { inner, dp(46) }, 0, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse | ImGuiWindowFlags_NoBackground);
-      if (int k = segments("pages", pages, 4, g_page); k >= 0) { g_page = k; g_touch.velocity = 0; }
+      if (int k = segments("pages", pages, 5, g_page); k >= 0) { g_page = k; g_touch.velocity = 0; }
       ImGui::EndChild(); y += dp(52);
-    } else g_page = 3;
+    } else g_page = 4;
     const bool dirty = host.dirty(), foot = running && (dirty || !g_message.empty()); const float footer = foot ? dp(68) : 0; // Undo and Save show up once there is something to save
     const float bodyH = std::max(dp(60), H - insetB - y - footer);
     ImGui::SetCursorScreenPos({ left + pad, y }); ImGui::PushID(g_page); ImGui::BeginChild("body", { inner, bodyH }, 0, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse | ImGuiWindowFlags_NoBackground); ImGui::PopID();
     if (g_touch.scroll != 0) ImGui::SetScrollY(std::clamp(ImGui::GetScrollY() + g_touch.scroll, 0.0f, ImGui::GetScrollMaxY()));
     if (!running) note(problem);
-    gap(4); if (running) switch (g_page) { case 0: qualityPage(); break; case 1: lightPage(); break; case 2: texturePage(); break; default: statsPage(); break; } gap(10);
+    g_dimmed = 0; g_dimFrom.clear();
+    gap(4); if (running) switch (g_page) { case 0: qualityPage(); break; case 1: lightPage(); break; case 2: skyPage(); break; case 3: texturePage(); break; default: statsPage(); break; } gap(10);
     const float maxScroll = ImGui::GetScrollMaxY(), at = ImGui::GetScrollY(); ImGui::EndChild();
     if (maxScroll > 1) { auto* d = ImGui::GetWindowDrawList(); const float h = std::max(dp(24), bodyH * bodyH / (bodyH + maxScroll)), t = y + (bodyH - h) * at / maxScroll, bx = left + panelW - dp(6); d->AddRectFilled({ bx, t }, { bx + dp(3), t + h }, kLine, dp(2)); }
     if (foot) {

@@ -2,7 +2,7 @@
 
 Last checked: December 25, 2026.
 
-Remix Plus Mobile needs a graphics chip (GPU) with hardware ray tracing. The lists follow the chip makers' specifications and other people's tests.
+Since version 0.5, Remix Plus Mobile runs on phones with and without ray tracing hardware. Without it, the ordinary shader cores trace the rays. That is slow, so the picture is traced at a low resolution. No phone has been measured with it yet. The lists below are about ray tracing hardware. They follow the chip makers' specifications and other people's tests.
 The app checks the phone it runs on, and its result counts more than this page.
 
 ## Seen running
@@ -44,7 +44,9 @@ Other phones with one of these chips should be the same:
 - Dimensity 9200, 9300, 9400. Arm says that every Immortalis GPU can ray trace [5].
 - Exynos 2200, 2400, 2400e
 
-## Will not work
+## Only in software
+
+These have no ray tracing hardware. They need version 0.5 or later, and will be slow. Weak chips such as the PowerVR GE8320 will show a very coarse picture.
 
 | Device | Chip | Why |
 |---|---|---|
@@ -52,7 +54,7 @@ Other phones with one of these chips should be the same:
 | Galaxy S22 series (US) and S23 FE (US) | Snapdragon 8 Gen 1 | Its GPU is older than Snapdragon's first with ray tracing. |
 | Galaxy A55, A56, A57 and Tab S10 FE | Exynos 1480, 1580, 1680 | No ray tracing hardware [7]. |
 | Phones with a Snapdragon 7+ Gen 3 | Snapdragon 7+ Gen 3 | Qualcomm left ray tracing out [8]. |
-| Phones with a PowerVR GE8320, such as the Galaxy A03s | Helio P22, P35, G35, G37 | Confirmed by this app: no Vulkan 1.2 and no ray tracing. |
+| Phones with a PowerVR GE8320, such as the Galaxy A03s | Helio P22, P35, G35, G37 | Confirmed by this app: no Vulkan 1.2 and no ray tracing, so no Numos sky either. |
 
 ## Not clear
 
@@ -70,7 +72,7 @@ The device is half of it. The game has to draw with OpenGL ES, and it has to acc
 
 ## Before you buy
 
-Install `RemixPlusMobile.apk` on the device, or buy where you can return it. The line under the app's title says whether the GPU has what is needed, and names what is missing.
+Install `RemixPlusMobile.apk` on the device, or buy where you can return it. The line under the app's title says whether the GPU has ray tracing hardware.
 
 ## Sources
 

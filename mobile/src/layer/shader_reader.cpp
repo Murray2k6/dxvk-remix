@@ -731,6 +731,9 @@ private:
 struct ShaderReader::Impl {
   Shader vertex, fragment;
 
+  // As a component, a dim gray, and the same with its alpha changed. Bright colors can run into the shader's upper limit.
+  static constexpr int kDim = 16;
+
   // Everything that one run of both shaders tells.
   struct Run { Value color; std::vector<Fetch> fetches; bool discarded = false, maybe = false; uint64_t discardDeps = 0; };
 
@@ -740,7 +743,7 @@ struct ShaderReader::Impl {
       Value a = v.zero(g.type); std::string s; for (char c : g.name) s += char(std::tolower(static_cast<unsigned char>(c)));
       const bool position = s.find("pos") != std::string::npos || s.find("vertex") != std::string::npos, color = s.find("color") != std::string::npos || s.find("colour") != std::string::npos, normal = s.find("normal") != std::string::npos;
       if (g.type.base == Type::Float && !g.type.array) { if (color) for (double& x : a.v) x = 1; else if (normal) { a.v[1] = 0.8; a.v[2] = 0.6; } else if (position) { a.v[0] = 0.31; a.v[1] = 0.23; a.v[2] = 0.17; } if (g.type.rows == 4 && !color) a.v[3] = position ? 1 : 0; }
-      if (g.name == attribute) a.v[component] += amount;
+      if (g.name == attribute && component >= kDim) { a.v[0] = a.v[1] = a.v[2] = 0.3; a.v[3] += component > kDim ? amount : 0; } else if (g.name == attribute) a.v[component] += amount;
       v.globals[g.name] = a;
     }
     v.run();
@@ -769,7 +772,7 @@ std::shared_ptr<ShaderReader> ShaderReader::open(const std::string& vertex, cons
   } catch (const std::exception& e) { if (problem) *problem = e.what(); return nullptr; }
 }
 
-ShaderFacts ShaderReader::read(const Uniforms& uniforms, const std::string& preferred, const std::function<int(const std::string&)>& nameScore) const {
+ShaderFacts ShaderReader::read(const Uniforms& uniforms, const std::string& preferred, const std::string& color, const std::function<int(const std::string&)>& nameScore) const {
   ShaderFacts out; std::vector<std::string> names; uint64_t deps = 0;
   const Impl::Run base = m->run(uniforms, names, "", 0, 0, nullptr);
 
@@ -821,6 +824,18 @@ ShaderFacts ShaderReader::read(const Uniforms& uniforms, const std::string& pref
     const bool none = dropped(0), full = dropped(1);
     out.cutoutKnown = sure; out.cutout = none && !full;
     if (out.cutout) { double lo = 0, hi = 1; for (int i = 0; i < 9; ++i) { const double mid = (lo + hi) / 2; (dropped(mid) ? lo : hi) = mid; } out.alphaRef = float((lo + hi) / 2); }
+  }
+  // Vertex colors carry light, wind or anything else as often as color, and their alpha is seldom opacity.
+  if (!color.empty()) {
+    auto differs = [](const Value& a, const Value& b, int from, int to) { for (int i = from; i < to; ++i) if ((a.lost | b.lost) >> i & 1 || std::fabs(a.v[i] - b.v[i]) > 1e-6) return true; return false; };
+    Sampled lit; lit.color[out.sampler] = { 0.5, 0.5, 0.5, 1 }; const Impl::Run full = m->run(uniforms, names, "", 0, 0, &lit);
+    // Fog or darkness can hide the surface at the moment of asking. When not even the texture shows, there is nothing to learn.
+    Sampled other; other.color[out.sampler] = { 0.3, 0.8, 0.6, 1 }; out.visible = differs(full.color, m->run(uniforms, names, "", 0, 0, &other).color, 0, 3); bool tints = !out.visible;
+    for (int c = 0; c < 3; ++c) { const Impl::Run less = m->run(uniforms, names, color, c, -0.9, &lit); tints |= differs(full.color, less.color, 0, 3); }
+    const Impl::Run faint = m->run(uniforms, names, color, 3, -0.9, &lit);
+    out.bakedLight = tints && !differs(full.color, faint.color, 3, 4) && !faint.discarded
+      && differs(m->run(uniforms, names, color, Impl::kDim, 0, &lit).color, m->run(uniforms, names, color, Impl::kDim + 1, -0.9, &lit).color, 0, 3);
+    out.vertexColor = tints; out.vertexAlpha = differs(full.color, faint.color, 3, 4) || faint.discarded != full.discarded || faint.maybe;
   }
   for (size_t i = 0; i < names.size(); ++i) if (deps & (1ull << std::min<size_t>(i, 63))) out.uniforms.push_back(names[i]);
   return out;

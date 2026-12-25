@@ -9,8 +9,9 @@ struct ImDrawData;
 namespace rpm_menu {
 
 enum Tag { kWorld, kUi, kSky, kIgnore };
-struct TextureItem { uint64_t hash; uint32_t glTexture, width, height; Tag tag; };
-struct Stats { std::string gpu; float gpuMs = 0, waitMs = 0, memoryMb = 0; uint32_t traced = 0, meshes = 0, textures = 0, instanced = 0, otherCamera = 0, noData = 0, noMatrix = 0; };
+struct TextureItem { uint64_t hash; uint32_t glTexture, width, height; Tag tag; uint32_t color = 0; };   // glTexture 0: an object without a texture, and its color
+struct Stats { std::string gpu; float gpuMs = 0, waitMs = 0, memoryMb = 0; uint32_t traced = 0, meshes = 0, textures = 0, instanced = 0, otherCamera = 0, noData = 0, noMatrix = 0, failed = 0;
+  uint32_t width = 0, height = 0; bool hardware = true; int sky = 0; uint32_t skyDone = 0, skyTotal = 0; std::string skyProblem, missing; };   // sky: remixapi_MobileStats::skyState
 
 // What the menu needs from the wrapper. Every call comes from frame().
 struct Host {
@@ -23,6 +24,8 @@ struct Host {
   virtual void undo() = 0;                                            // back to the last save
   virtual std::vector<TextureItem> textures() = 0;
   virtual void tag(uint64_t hash, Tag tag) = 0;
+  virtual bool in(const char* set, uint64_t hash) = 0;               // the runtime's other texture lists
+  virtual void put(const char* set, uint64_t hash, bool on) = 0;
   virtual Stats stats() = 0;
   virtual int uiState() = 0;                                          // remixapi_UIState
   virtual void setUiState(int state) = 0;

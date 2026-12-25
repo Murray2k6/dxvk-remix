@@ -61,7 +61,7 @@ public class FlowTest {
     Files.write(new File(site, "RemixPlusMobile.apk").toPath(), new byte[] { 1, 2, 3 }); pm.installer.last = null; app.updateApp(); settle(); check(pm.installer.last == null && state().getString("message").contains("damaged"), "a damaged download is not installed"); app.cancel();
 
     app.install("com.maze"); settle();
-    check(state().isNull("task") && opened().isEmpty() && state().getString("message").contains("ray trace") && !new File(app(), "originals/com.maze").exists(), "changes nothing on a phone that cannot ray trace");
+    check(state().isNull("task") && opened().isEmpty() && state().getString("message").contains("cannot run Remix Plus") && !new File(app(), "originals/com.maze").exists(), "changes nothing on a phone that cannot ray trace");
     app.devices(); check(opened().equals("android.intent.action.VIEW"), "opens the list of devices");
     screen.opened.clear(); Phone.graphics()[1] = "";
 
