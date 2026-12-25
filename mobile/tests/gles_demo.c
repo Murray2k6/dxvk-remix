@@ -1,8 +1,9 @@
 /* An ordinary OpenGL ES program that knows nothing about Remix. Run it alone, then with the preload wrapper, and compare.
- * usage: gles_demo unity|ubo|mvp FRAMES OUT.ppm
+ * usage: gles_demo unity|ubo|mvp|textures FRAMES OUT.ppm
  *   unity  ES 3: Unity's uniform names, texture tiling, shadow pass, post-processing pass, skinned mesh, cutout, additive glow, sky, UI
  *   ubo    the same scene with the matrices in a uniform buffer written through glMapBufferRange
  *   mvp    ES 2: one uMVPMatrix, client-side arrays, triangle strips, a 16-bit texture
+ *   textures  ES 3.1: seven boxes whose textures arrive in the ways that are easy to miss, such as array layers and drawing into a texture
  * REMIX_DEMO_WINDOW=NAME adds a second thread with that name. It draws a small window with a context of its own in the middle of each frame,
  * like Android's RenderThread or a web view, and its object names are the same numbers as the game's.
  * REMIX_DEMO_CLOUDS=1 adds a see-through cloud layer to the unity and ubo scenes.
@@ -10,7 +11,7 @@
  * REMIX_DEMO_MIRRORED=1 stores the same scene with z the other way round, as left-handed engines do. The picture stays the same. */
 #define _GNU_SOURCE
 #include <EGL/egl.h>
-#include <GLES3/gl3.h>
+#include <GLES3/gl32.h>
 #include <math.h>
 #include <pthread.h>
 #include <semaphore.h>
@@ -167,6 +168,58 @@ static int unityScene(int frames, const char* out, EGLDisplay d, EGLSurface surf
   return err != 0;
 }
 
+/* Seven boxes, each with a texture that arrives in another way. The traced picture has to show the same colors. */
+static GLuint colorTexture(unsigned r, unsigned g, unsigned b, int storage) {
+  unsigned char px[16 * 16 * 4]; for (int i = 0; i < 256; ++i) { int k = ((i / 8 + i / 128) & 1) ? 255 : 200; px[i * 4] = (unsigned char)(r * k / 255); px[i * 4 + 1] = (unsigned char)(g * k / 255); px[i * 4 + 2] = (unsigned char)(b * k / 255); px[i * 4 + 3] = 255; }
+  GLuint t; glGenTextures(1, &t); glBindTexture(GL_TEXTURE_2D, t);
+  if (storage) { glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, 16, 16); glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 16, 16, GL_RGBA, GL_UNSIGNED_BYTE, px); } else glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 16, 16, 0, GL_RGBA, GL_UNSIGNED_BYTE, px);
+  return t;
+}
+static int texturesScene(int frames, const char* out, EGLDisplay d, EGLSurface surf) {
+#define TEX_FS "precision highp float; precision highp int; uniform highp sampler2D texture1; out vec4 o; "
+  static const char *vs[4] = { VS_HEAD "in vec3 inVertexPosition; in vec2 inTexCoord0; in uint inVertexAux; uniform mat4 mWorldViewProj; out vec2 uv; flat out uint layer; void main() { gl_Position = mWorldViewProj * vec4(inVertexPosition, 1.0); uv = inTexCoord0; layer = inVertexAux; }",
+    VS_HEAD "in vec3 aPosition; in vec3 aTexCoord; uniform mat4 mWorldViewProj; out vec3 uv; void main() { gl_Position = mWorldViewProj * vec4(aPosition, 1.0); uv = aTexCoord; }",
+    "#version 310 es\nin vec3 a_vert; in vec2 a_st; uniform mat4 mWorldViewProj; out vec2 uv; void main() { gl_Position = mWorldViewProj * vec4(a_vert, 1.0); uv = a_st; }",
+    VS_HEAD "in vec3 vPosition; in vec2 aTex; uniform mat4 mWorldViewProj; out vec2 uv; void main() { gl_Position = mWorldViewProj * vec4(vPosition, 1.0); uv = aTex; }" };
+  static const char *fs[4] = { VS_HEAD TEX_FS "in vec2 uv; flat in uint layer; uniform highp sampler2DArray texture0; void main() { o = texture(texture0, vec3(uv, float(layer))) * (0.99 + 0.01 * texture(texture1, uv)); }",
+    VS_HEAD TEX_FS "in vec3 uv; uniform highp sampler2DArray tiles; void main() { o = texture(tiles, uv) * (0.99 + 0.01 * texture(texture1, uv.xy)); }",
+    "#version 310 es\n" TEX_FS "in vec2 uv; uniform sampler2D s_diffuse; void main() { o = texture(s_diffuse, uv) * (0.99 + 0.01 * texture(texture1, uv)); }",
+    VS_HEAD TEX_FS "in vec2 uv; void main() { o = texture(texture1, uv); }" };
+  static const char* names[4][3] = { { "inVertexPosition", "inTexCoord0", "inVertexAux" }, { "aPosition", "aTexCoord", "-" }, { "a_vert", "a_st", "-" }, { "vPosition", "aTex", "-" } };
+  V v[24]; unsigned short idx[36]; int count = cubeMesh(v, idx); struct { float p[3], uvw[3]; unsigned layer; } full[24]; for (int i = 0; i < 24; ++i) { memcpy(full[i].p, v[i].p, 12); full[i].uvw[0] = v[i].t[0]; full[i].uvw[1] = v[i].t[1]; full[i].uvw[2] = 3; full[i].layer = i / 4 == 2 ? 1 : 2; }
+  GLuint vb, ib, prog[4], vao[4]; glGenBuffers(1, &vb); glGenBuffers(1, &ib); glGenVertexArrays(4, vao); glBindBuffer(GL_ARRAY_BUFFER, vb); glBufferData(GL_ARRAY_BUFFER, sizeof full, full, GL_STATIC_DRAW);
+  for (int k = 0; k < 4; ++k) {
+    prog[k] = program(vs[k], fs[k]); glUseProgram(prog[k]); glUniform1i(glGetUniformLocation(prog[k], "texture1"), 0); glUniform1i(glGetUniformLocation(prog[k], "texture0"), 1); glUniform1i(glGetUniformLocation(prog[k], "tiles"), 1); glUniform1i(glGetUniformLocation(prog[k], "s_diffuse"), 1);
+    GLuint pos = (GLuint)glGetAttribLocation(prog[k], names[k][0]), uv = (GLuint)glGetAttribLocation(prog[k], names[k][1]); GLint layer = glGetAttribLocation(prog[k], names[k][2]);
+    glBindVertexArray(vao[k]); glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, ib); if (!k) glBufferData(GL_ELEMENT_ARRAY_BUFFER, sizeof idx, idx, GL_STATIC_DRAW); glEnableVertexAttribArray(pos); glEnableVertexAttribArray(uv);
+    if (k == 2) { glBindVertexBuffer(3, vb, 0, sizeof full[0]); glVertexAttribFormat(pos, 3, GL_FLOAT, GL_FALSE, 0); glVertexAttribFormat(uv, 2, GL_FLOAT, GL_FALSE, 12); glVertexAttribBinding(pos, 3); glVertexAttribBinding(uv, 3); }
+    else { glBindBuffer(GL_ARRAY_BUFFER, vb); glVertexAttribPointer(pos, 3, GL_FLOAT, GL_FALSE, sizeof full[0], (void*)0); glVertexAttribPointer(uv, k == 1 ? 3 : 2, GL_FLOAT, GL_FALSE, sizeof full[0], (void*)12); if (layer >= 0) { glEnableVertexAttribArray((GLuint)layer); glVertexAttribIPointer((GLuint)layer, 1, GL_UNSIGNED_INT, sizeof full[0], (void*)24); } }
+  }
+  static const unsigned char layers[4][3] = { { 255, 255, 255 }, { 230, 40, 40 }, { 40, 200, 60 }, { 50, 80, 235 } }; GLuint array; glGenTextures(1, &array); glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D_ARRAY, array); glTexStorage3D(GL_TEXTURE_2D_ARRAY, 1, GL_RGBA8, 16, 16, 4);
+  for (int l = 0; l < 4; ++l) { unsigned char px[1024]; for (int i = 0; i < 256; ++i) { memcpy(px + i * 4, layers[l], 3); px[i * 4 + 3] = 255; } glTexSubImage3D(GL_TEXTURE_2D_ARRAY, 0, 0, 0, l, 16, 16, 1, GL_RGBA, GL_UNSIGNED_BYTE, px); }
+  glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MIN_FILTER, GL_NEAREST); glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAG_FILTER, GL_NEAREST); glActiveTexture(GL_TEXTURE0);
+  GLuint white = colorTexture(255, 255, 255, 0); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+  GLuint yellow = colorTexture(240, 220, 40, 0); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+  GLuint moving = colorTexture(220, 50, 220, 0); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+  GLuint drawn = colorTexture(255, 255, 255, 1), fbo; glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST); glGenFramebuffers(1, &fbo); glBindFramebuffer(GL_FRAMEBUFFER, fbo); glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, drawn, 0); glBindFramebuffer(GL_FRAMEBUFFER, 0);
+  GLuint orange = colorTexture(240, 130, 20, 0), sampler; glGenSamplers(1, &sampler); glSamplerParameteri(sampler, GL_TEXTURE_MIN_FILTER, GL_LINEAR); /* the texture itself asks for mips that it does not have */
+  GLuint copied; glGenTextures(1, &copied); glBindTexture(GL_TEXTURE_2D, copied); glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 16, 16, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+  static const float eye[3] = { 0, 3.2f, 6.5f }, at[3] = { 0, .6f, 0 }; GLenum err = 0;
+  for (int f = 0; f < frames; ++f) {
+    unsigned char dot[4] = { 220, 50, (unsigned char)(150 + f % 100), 255 }; glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, moving); glTexSubImage2D(GL_TEXTURE_2D, 0, 3, 3, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, dot);
+    glBindFramebuffer(GL_FRAMEBUFFER, fbo); glViewport(0, 0, 16, 16); glClearColor(.1f, .8f, .85f, 1); glClear(GL_COLOR_BUFFER_BIT); if (!f) { glBindTexture(GL_TEXTURE_2D, copied); glClearColor(.55f, .3f, .9f, 1); glClear(GL_COLOR_BUFFER_BIT); glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 0, 0, 16, 16); glClearColor(.1f, .8f, .85f, 1); glClear(GL_COLOR_BUFFER_BIT); } glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    glViewport(0, 0, W, H); glClearColor(.4f, .6f, .9f, 1); glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT); glEnable(GL_DEPTH_TEST); glEnable(GL_CULL_FACE); Mat vp = mul(perspective(.9f, W / (float)H, .1f, 100), lookAt(eye, at));
+    for (int b = -1; b < 7; ++b) { /* -1 is the floor */
+      const int k = b < 0 ? 3 : b < 2 ? b : b == 2 ? 2 : 3; const GLuint textures[8] = { white, white, white, white, moving, drawn, orange, copied };
+      glUseProgram(prog[k]); glBindVertexArray(vao[k]); glActiveTexture(GL_TEXTURE1); if (k == 2) glBindTexture(GL_TEXTURE_2D, yellow); glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, textures[b + 1]); if (b == 5) glBindSampler(0, sampler);
+      Mat m = mul(vp, b < 0 ? mul(translate(0, -.55f, 0), scale(14, .1f, 8)) : mul(translate((b - 3) * 1.25f, 0, 0), mul(rotateY(.5f), scale(.8f, .8f, .8f)))); glUniformMatrix4fv(glGetUniformLocation(prog[k], "mWorldViewProj"), 1, GL_FALSE, m.m); glDrawElements(GL_TRIANGLES, count, GL_UNSIGNED_SHORT, (void*)0); if (b == 5) glBindSampler(0, 0);
+    }
+    glBindVertexArray(0); glActiveTexture(GL_TEXTURE0); glBindBuffer(GL_ARRAY_BUFFER, 0); glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0); ui(); GLenum e = firstError(); if (e && !err) { err = e; printf("GL error 0x%X in frame %d\n", e, f); }
+    if (f == frames - 1) save(out); eglSwapBuffers(d, surf);
+  }
+  return err != 0;
+}
+
 static int mvpScene(int frames, const char* out, EGLDisplay d, EGLSurface surf) {
   GLuint p = program("attribute vec4 aPosition; attribute vec2 aTexCoord; attribute vec4 aColor; uniform mat4 uMVPMatrix; varying vec2 uv; varying vec4 c; void main() { gl_Position = uMVPMatrix * aPosition; uv = aTexCoord; c = aColor; }",
                      "precision mediump float; varying vec2 uv; varying vec4 c; uniform sampler2D uTexture; void main() { gl_FragColor = texture2D(uTexture, uv) * c; }");
@@ -196,7 +249,7 @@ static int mvpScene(int frames, const char* out, EGLDisplay d, EGLSurface surf) 
 }
 
 int main(int argc, char** argv) {
-  if (argc < 4) { printf("usage: %s unity|ubo|mvp FRAMES OUT.ppm\n", argv[0]); return 2; }
+  if (argc < 4) { printf("usage: %s unity|ubo|mvp|textures FRAMES OUT.ppm\n", argv[0]); return 2; }
   if (getenv("REMIX_DEMO_SIZE")) sscanf(getenv("REMIX_DEMO_SIZE"), "%dx%d", &W, &H);
   int es2 = !strcmp(argv[1], "mvp"); useUbo = !strcmp(argv[1], "ubo");
   EGLDisplay d = eglGetDisplay(EGL_DEFAULT_DISPLAY); if (!eglInitialize(d, NULL, NULL)) { printf("no EGL\n"); return 77; }
@@ -204,7 +257,7 @@ int main(int argc, char** argv) {
   EGLint pa[] = { EGL_WIDTH, W, EGL_HEIGHT, H, EGL_NONE }, xa[] = { EGL_CONTEXT_CLIENT_VERSION, es2 ? 2 : 3, EGL_NONE }; eglBindAPI(EGL_OPENGL_ES_API);
   EGLSurface s = eglCreatePbufferSurface(d, cfg, pa); EGLContext c = eglCreateContext(d, cfg, EGL_NO_CONTEXT, xa); if (!eglMakeCurrent(d, s, s, c)) { printf("no context\n"); return 77; }
   if (getenv("REMIX_DEMO_WINDOW")) { win.d = d; win.cfg = cfg; win.on = 1; sem_init(&win.go, 0, 0); sem_init(&win.done, 0, 0); pthread_create(&win.thread, NULL, windowThread, NULL); pthread_setname_np(win.thread, getenv("REMIX_DEMO_WINDOW")); }
-  int bad = es2 ? mvpScene(atoi(argv[2]), argv[3], d, s) : unityScene(atoi(argv[2]), argv[3], d, s);
+  int bad = !strcmp(argv[1], "textures") ? texturesScene(atoi(argv[2]), argv[3], d, s) : es2 ? mvpScene(atoi(argv[2]), argv[3], d, s) : unityScene(atoi(argv[2]), argv[3], d, s);
   if (win.on) { win.stop = 1; sem_post(&win.go); pthread_join(win.thread, NULL); printf("foreign pixels in the second window: %d\n", win.bad); bad |= win.bad > 0; }
   printf("%s, GL errors: %s\n", glGetString(GL_VERSION), bad ? "yes" : "none"); eglMakeCurrent(d, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT); eglDestroyContext(d, c); eglTerminate(d); return bad;
 }
