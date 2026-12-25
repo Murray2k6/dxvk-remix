@@ -1,0 +1,50 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#include "common.glsl"
+// Light that spills over from bright spots, at a quarter of the size: gather the bright parts, then blur them sideways and upwards.
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(constant_id = 0) const int STAGE = 0;          // 0 and 1 gather from ping and pong, 2 and 3 blur
+const int FROM_PONG = STAGE == 1 ? 1 : 0;
+layout(set = 0, binding = 5, std430) buffer Output { uint pixels[]; };
+#ifdef SCREEN_BUFFER
+#define inAlbedo LAYER_ALBEDO
+#define inBase LAYER_BASE
+#define ping LAYER_PING
+#define pong LAYER_PONG
+#else
+layout(set = 0, binding = 7,  rgba8)   uniform readonly image2D inAlbedo;
+layout(set = 0, binding = 8,  rgba16f) uniform readonly image2D inBase;
+layout(set = 0, binding = 14, rgba16f) uniform readonly image2D ping;
+layout(set = 0, binding = 15, rgba16f) uniform readonly image2D pong;
+#endif
+vec3 sceneColor(ivec2 p) {
+  vec3 base = imageLoad(inBase, p).rgb;
+  if ((F.counts.w & FLAG_NUMOS) != 0u) return base;  // the sky pass has already put everything into the base image
+  vec3 a = imageLoad(inAlbedo, p).rgb;
+  return (FROM_PONG != 0 ? imageLoad(pong, p).rgb : imageLoad(ping, p).rgb) * a * a + base;
+}
+
+ivec2 small() { return ivec2(F.size.xy + 3u) / 4; }
+uint slot(int which, ivec2 p) { ivec2 s = small(); return F.size.x * F.size.y + 4u + uint((which * s.y + p.y) * s.x + p.x) * 2u; }
+vec3 get(int which, ivec2 p) { uint at = slot(which, clamp(p, ivec2(0), small() - 1)); return vec3(unpackHalf2x16(pixels[at]), unpackHalf2x16(pixels[at + 1u]).x); }
+void put(int which, ivec2 p, vec3 c) { uint at = slot(which, p); pixels[at] = packHalf2x16(c.rg); pixels[at + 1u] = packHalf2x16(vec2(c.b, 0.0)); }
+
+void main() {
+  ivec2 p = ivec2(gl_GlobalInvocationID.xy), size = small();
+  if (any(greaterThanEqual(p, size))) return;
+  vec3 sum = vec3(0.0);
+  if (STAGE < 2) {
+    for (int k = 0; k < 4; ++k) {
+      vec3 c = min(sceneColor(min(p * 4 + ivec2(k & 1, k >> 1) * 2 + 1, ivec2(F.size.xy) - 1)) * F.params.x, vec3(64.0)); float l = luminance(c);
+      sum += 0.25 * c * smoothstep(0.0, 1.0, l / max(F.glow.z, 1e-4)) * (l / (1.0 + l));
+    }
+    put(0, p, sum); return;
+  }
+  // A wide bell and a narrow one, so there is a core and a halo.
+  float reach = float(F.modes.w), total = 0.0; ivec2 dir = STAGE == 2 ? ivec2(1, 0) : ivec2(0, 1); int from = STAGE - 2;
+  for (int i = -12; i <= 12; ++i) {
+    float x = float(i) / 12.0, w = exp(-8.0 * x * x) + 0.5 * exp(-2.5 * x * x); vec3 c = get(from, p + dir * int(round(x * reach)));
+    sum += c * w; total += w;
+  }
+  put(1 - from, p, sum / total);
+}

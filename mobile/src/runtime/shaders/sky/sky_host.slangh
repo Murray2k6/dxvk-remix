@@ -1,0 +1,26 @@
+// The globals that numos_host.slangh reads.
+#pragma once
+#include "sky_shared.h"
+
+layout(binding = SKY_TRANSMITTANCE_LUT)   Texture2D AtmosphereTransmittanceLut;
+layout(binding = SKY_MULTISCATTERING_LUT) Texture2D AtmosphereMultiscatteringLut;
+layout(binding = SKY_VIEW_LUT)            Texture2D AtmosphereSkyViewLut;
+layout(binding = SKY_VIEW_SAMPLER)        SamplerState AtmosphereSkyViewSampler;
+layout(binding = SKY_CLOUD_TRANSMITTANCE) Texture2D<float4> AtmosphereCloudSkyTransmittanceLut;
+layout(binding = SKY_CLOUD_SHADOW_MAP)    Texture3D<float2> AtmosphereCloudShadowMap;
+layout(binding = SKY_CLOUD_NOISE_SAMPLER) SamplerState AtmosphereCloudNoise3DSampler;
+layout(binding = SKY_CLOUD_SECONDARY_LUT) Texture2D<float4> AtmosphereCloudSecondaryLut;
+layout(binding = SKY_BLUE_NOISE)          Texture2DArray BlueNoise;
+layout(binding = SKY_STAR_CELLS)          StructuredBuffer<uint> NightSkyStarCells;
+layout(binding = SKY_STARS)               StructuredBuffer<float4> NightSkyStars;
+layout(binding = SKY_MILKY_WAY)           StructuredBuffer<uint> NightSkyMilkyWay;
+layout(binding = SKY_STARLIGHT_LOW)       Texture2D<float4> NightSkyStarlightLow;
+layout(binding = SKY_MOON)                Texture2D<float4> NightSkyMoon;
+#define ATMOSPHERE_AVAILABLE
+#define ATMOSPHERE_TRANSMITTANCE_LUT_AVAILABLE
+#define NIGHT_SKY_AVAILABLE
+
+#include "numos/host/numos_host.slangh"
+
+layout(binding = SKY_ARGS)            ConstantBuffer<SkyArgs> cb;
+layout(binding = SKY_ATMOSPHERE_ARGS) ConstantBuffer<AtmosphereArgs> atmosphereArgs;

@@ -11,9 +11,10 @@ extern "C" __attribute__((visibility("default"))) jobjectArray JNICALL Java_remi
   if (remixapi_mobile_GetCaps(&caps) != REMIXAPI_ERROR_CODE_SUCCESS) {
     return nullptr;
   }
-  jobjectArray out = env->NewObjectArray(2, env->FindClass("java/lang/String"), nullptr);
+  jobjectArray out = env->NewObjectArray(3, env->FindClass("java/lang/String"), nullptr);
   env->SetObjectArrayElement(out, 0, env->NewStringUTF(caps.deviceName));
-  env->SetObjectArrayElement(out, 1, env->NewStringUTF(caps.missing));
+  env->SetObjectArrayElement(out, 1, env->NewStringUTF(caps.supported ? "" : caps.missing));
+  env->SetObjectArrayElement(out, 2, env->NewStringUTF(caps.supported && !caps.rayTracingHardware ? caps.missing : ""));
   return out;
 }
 

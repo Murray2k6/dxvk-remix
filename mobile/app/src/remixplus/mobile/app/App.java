@@ -217,7 +217,7 @@ final class App {
         }
       }
       s.put("games", list).put("kept", kept).put("scanning", scanning).put("busy", busy).put("percent", percent).put("message", message).put("messageIsError", messageIsError).put("task", task == null ? JSONObject.NULL : task);
-      s.put("gpu", graphics == null ? "" : graphics[0]).put("gpuLacks", graphics == null ? JSONObject.NULL : graphics[1]);
+      s.put("gpu", graphics == null ? "" : graphics[0]).put("gpuLacks", graphics == null ? JSONObject.NULL : graphics[1]).put("software", graphics == null ? "" : graphics[2]);
       s.put("newer", newer == null ? "" : newer.optString("versionName"));
       s.put("picked", picked == null ? JSONObject.NULL : picked.put("installed", games.info(picked.getString("package")) != null));
       s.put("canTurnOn", Phone.canTurnOn(context)).put("canInstall", Phone.canInstall(context)).put("root", Phone.hasRoot());
@@ -287,7 +287,7 @@ final class App {
     run("Making a copy with Remix Plus", new Work() {
       @Override public void run() throws Exception {
         if (!Phone.graphics()[1].isEmpty()) {
-          throw new IOException("This phone cannot ray trace, so nothing was changed.");
+          throw new IOException("This phone cannot run Remix Plus, so nothing was changed.");
         }
         installer.prepare(packageName, new Patcher.Progress() {
           @Override public void at(int n) {
@@ -364,7 +364,7 @@ final class App {
     run("Making a copy with Remix Plus", new Work() {
       @Override public void run() throws Exception {
         if (!Phone.graphics()[1].isEmpty()) {
-          throw new IOException("This phone cannot ray trace, so nothing was changed.");
+          throw new IOException("This phone cannot run Remix Plus, so nothing was changed.");
         }
         installer.prepareFiles(files, new Patcher.Progress() {
           @Override public void at(int n) {

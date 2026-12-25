@@ -1,16 +1,20 @@
 // Shared by every pass. Layouts match the Gpu* structs in renderer.cpp.
 #extension GL_EXT_nonuniform_qualifier : require
+#ifndef SOFT_RT
 #extension GL_EXT_buffer_reference : require
 #extension GL_EXT_buffer_reference_uvec2 : require
+#endif
 #extension GL_EXT_samplerless_texture_functions : require
 
 const float PI = 3.14159265358979;
 const uint NO_TEXTURE = 0xffffffffu;
 
 const uint ALPHA_OPAQUE = 0u, ALPHA_TEST = 1u, ALPHA_BLEND = 2u, ALPHA_ADDITIVE = 3u;
-const uint MAT_ALPHA_MASK = 3u, MAT_CLAMP_U = 4u, MAT_CLAMP_V = 8u, MAT_ALBEDO_LINEAR = 16u, MAT_NEAREST = 32u;
-const uint MASK_WORLD = 1u, MASK_SKY = 2u, MASK_ADDITIVE = 4u;
-const uint FLAG_HAS_SKY = 1u, FLAG_HAS_ADDITIVE = 2u, FLAG_RESET = 4u;
+const uint MAT_ALPHA_MASK = 3u, MAT_CLAMP_U = 4u, MAT_CLAMP_V = 8u, MAT_ALBEDO_LINEAR = 16u, MAT_NEAREST = 32u,
+  MAT_UNLIT = 64u, MAT_GLOW = 128u;   // shows its own colors whatever the light is; its bright parts give light
+const uint MASK_WORLD = 1u, MASK_SKY = 2u, MASK_ADDITIVE = 4u, MASK_EYE = 16u;   // the eye has a mask of its own: some objects cast no shadow, others show only in reflections
+const uint MODE_DIRECT = 1u, MODE_INDIRECT = 2u, MODE_ROULETTE = 4u, MODE_WHITE = 8u;
+const uint FLAG_HAS_SKY = 1u, FLAG_HAS_ADDITIVE = 2u, FLAG_RESET = 4u, FLAG_NUMOS = 8u;
 
 struct Surface { uvec2 vertices; uvec2 indices; uint material; uint flags; uint pad0, pad1; vec4 prev0, prev1, prev2; };
 struct Material { vec4 albedo; vec4 tint; vec4 emissive; float roughness, metallic, alphaRef, vertexColor; uint texAlbedo, texEmissive, texRoughness, texMetallic; uint flags, pad0, pad1, pad2; vec4 uvRow0, uvRow1; };
@@ -27,11 +31,64 @@ layout(set = 0, binding = 0, std140) uniform Frame {
   uvec4 size;        // width, height, bounces, samples per pixel
   uvec4 counts;      // local lights, distant lights, frame index, FLAG_*
   vec4 worldUp;
+  vec4 skySun;       // towards the sun; w = scale from world units to the cloud shadow map
+  vec4 skyMoon;      // towards the brightest moon
+  vec4 meter;        // weight of the middle, sky brightness that starts and ends to count, weight of the sky
+  vec4 lens;         // chromatic aberration and what is left of it in the middle, vignette darkness and radius
+  vec4 glow;         // vignette softness, bloom strength and threshold, the brightest that one bounce may add
+  vec4 surface;      // scale and bias of the roughness, then of the metalness
+  vec4 surface2;     // scale and bias of the color, how far the camera sees (0: everywhere), the most likely that a path goes on
+  uvec4 modes;       // MODE_*, the debug view, bounces before a path may end early, how far the bloom reaches
+  uvec4 tables;      // without ray tracing hardware: where surfaces, materials, lights and instances begin in the scene buffer
+  uvec4 soft;        // the same for the upper tree: its first link, its nodes, and the table of textures
 } F;
 
+#ifdef SOFT_RT
+// A phone may allow only four buffers per shader, so everything about the scene is in one.
+layout(set = 0, binding = 2, std430) readonly buffer Scene  { uint scene[]; };
+layout(set = 0, binding = 3, std430) readonly buffer Texels { uint texels[]; };
+vec4 sceneVec4(uint at) { return uintBitsToFloat(uvec4(scene[at], scene[at + 1u], scene[at + 2u], scene[at + 3u])); }
+uint surfaceMaterial(uint i) { return scene[F.tables.x + i * 20u + 4u]; }
+Surface surfaceAt(uint i) {
+  uint at = F.tables.x + i * 20u;
+  return Surface(uvec2(scene[at], scene[at + 1u]), uvec2(scene[at + 2u], scene[at + 3u]), scene[at + 4u], scene[at + 5u], 0u, 0u, sceneVec4(at + 8u), sceneVec4(at + 12u), sceneVec4(at + 16u));
+}
+Material materialAt(uint i) {
+  uint at = F.tables.y + i * 32u; vec4 r = sceneVec4(at + 12u);
+  return Material(sceneVec4(at), sceneVec4(at + 4u), sceneVec4(at + 8u), r.x, r.y, r.z, r.w, scene[at + 16u], scene[at + 17u], scene[at + 18u], scene[at + 19u], scene[at + 20u], 0u, 0u, 0u, sceneVec4(at + 24u), sceneVec4(at + 28u));
+}
+Light lightAt(uint i) { uint at = F.tables.z + i * 24u; return Light(sceneVec4(at), sceneVec4(at + 4u), sceneVec4(at + 8u), sceneVec4(at + 12u), sceneVec4(at + 16u), sceneVec4(at + 20u)); }
+#else
 layout(set = 0, binding = 2, std430) readonly buffer Surfaces  { Surface surfaces[]; };
 layout(set = 0, binding = 3, std430) readonly buffer Materials { Material materials[]; };
 layout(set = 0, binding = 4, std430) readonly buffer Lights    { Light lights[]; };
+uint surfaceMaterial(uint i) { return surfaces[i].material; }
+Surface surfaceAt(uint i) { return surfaces[i]; }
+Material materialAt(uint i) { return materials[i]; }
+Light lightAt(uint i) { return lights[i]; }
+#endif
+
+#ifdef SCREEN_BUFFER
+// Vulkan promises only four storage images per shader. Phones with fewer than ten keep the picture's layers in one buffer instead, and
+// each image's name becomes the number of its layer. The images that are kept from the last frame trade places every frame.
+layout(set = 0, binding = 6, std430) buffer Screen { uvec2 screen[]; };
+#define OLD_NEW (F.counts.z & 1u)
+#define LAYER_LIGHT 0u
+#define LAYER_ALBEDO 1u
+#define LAYER_BASE 2u
+#define LAYER_NORMAL (3u + OLD_NEW)
+#define LAYER_PREV_NORMAL (4u - OLD_NEW)
+#define LAYER_MOTION 5u
+#define LAYER_PREV_HISTORY (7u - OLD_NEW)
+#define LAYER_HISTORY (6u + OLD_NEW)
+#define LAYER_PING 8u
+#define LAYER_PONG 9u
+uint layerIndex(uint layer, ivec2 p) { return (layer * F.size.y + uint(p.y)) * F.size.x + uint(p.x); }
+vec4 loadLayer(uint layer, ivec2 p) { uvec2 v = screen[layerIndex(layer, p)]; return vec4(unpackHalf2x16(v.x), unpackHalf2x16(v.y)); }
+void storeLayer(uint layer, ivec2 p, vec4 v) { screen[layerIndex(layer, p)] = uvec2(packHalf2x16(v.xy), packHalf2x16(v.zw)); }
+#define imageLoad(image, p) loadLayer(image, p)
+#define imageStore(image, p, v) storeLayer(image, p, v)
+#endif
 
 uint rngState;
 void seedRng(uvec2 p, uint frame) {

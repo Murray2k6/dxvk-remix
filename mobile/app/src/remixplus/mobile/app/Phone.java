@@ -12,7 +12,7 @@ import java.io.File;
 final class Phone {
   static final String PERMISSION = "android.permission.WRITE_SECURE_SETTINGS";
 
-  /** The GPU's name, and what it lacks for ray tracing. The second is empty when it can. */
+  /** The GPU's name, what it lacks to run Remix Plus at all, and which ray tracing hardware the software tracer stands in for. The last two are empty when nothing is missing. */
   private static native String[] gpu();
 
   /** What the GPU lacks for the desktop version of Remix, for reports. */
@@ -37,10 +37,10 @@ final class Phone {
         System.loadLibrary("RemixPlusMobile");
         gpu = gpu();
       } catch (Throwable e) {
-        gpu = new String[] { "", "a working copy of the Remix library (" + e.getMessage() + ")" };
+        gpu = new String[] { "", "a working copy of the Remix library (" + e.getMessage() + ")", "" };
       }
       if (gpu == null) {
-        gpu = new String[] { "", "Vulkan" };
+        gpu = new String[] { "", "Vulkan", "" };
       }
     }
     return gpu;

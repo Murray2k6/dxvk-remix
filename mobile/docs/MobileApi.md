@@ -31,10 +31,10 @@ Link `libRemixPlusMobile.so`, or `dlopen` it and resolve `remixapi_InitializeLib
 
 | Function | What it does |
 | :-- | :-- |
-| `remixapi_mobile_GetCaps` | GPU name, whether `Startup` can work, and what is missing. Callable before `Startup`. |
+| `remixapi_mobile_GetCaps` | GPU name, whether `Startup` can work, what is missing, and whether the GPU has ray tracing hardware. Callable before `Startup`. |
 | `remixapi_mobile_SetOutputSize` | Output size in pixels, before `rtx.resolutionScale`. Default 1280x720. |
 | `remixapi_mobile_GetFrame` | The newest finished frame. `pixels` is null until one is finished, and valid until the next `Present`. |
-| `remixapi_mobile_GetStats` | Counts, memory, GPU and CPU time. |
+| `remixapi_mobile_GetStats` | Counts, memory, GPU and CPU time, the size that is traced, and the state of the Numos sky. |
 | `remixapi_mobile_MenuTouch` | Hands a touch to the wrapper's menu. The wrapper reads Android's touches itself; this is for tests and unusual hosts. |
 
 `Present` starts a frame and returns, so `GetFrame` is one frame behind. `mobile.syncPresent = True` waits for the GPU instead.
@@ -50,8 +50,8 @@ Link `libRemixPlusMobile.so`, or `dlopen` it and resolve `remixapi_InitializeLib
 | `DrawInstance` | Works. The nth draw of a mesh continues the nth draw of the frame before, for motion vectors. |
 | `CreateLight`, `CreateLightBatched`, `UpdateLightDefinition`, `DestroyLight`, `DrawLightInstance` | Sphere, rect, disk and distant. Cylinder, dome and USD lights return `INVALID_ARGUMENTS`. `focusExponent` is ignored. |
 | `CreateTexture`, `DestroyTexture` | RGBA8, BGRA8, and through `TextureInfoHostImportEXT::vkFormat` any format the GPU samples, ASTC and ETC2 included. Refer to a texture in a material as `L"0x<hash>"`; file paths are not loaded. |
-| `AddTextureHash`, `RemoveTextureHash` | `rtx.uiTextures`, `rtx.ignoreTextures`, `rtx.hideInstanceTextures` and `rtx.skyBoxTextures` have an effect. Other `rtx.*Textures` sets are stored only. |
-| `SetConfigVariable` | The keys in [`remix_mobile.conf`](../remix_mobile.conf) from "Speed" to "Texture tags"; `mobile.skipRaster` and the texture dump belong to the wrapper. Any other key returns `GENERAL_FAILURE`, as upstream does for unknown options. |
+| `AddTextureHash`, `RemoveTextureHash` | These have an effect: `rtx.uiTextures`, `rtx.worldSpaceUiTextures`, `rtx.worldSpaceUiBackgroundTextures`, `rtx.skyBoxTextures`, `rtx.ignoreTextures`, `rtx.hideInstanceTextures`, `rtx.particleTextures`, `rtx.beamTextures`, `rtx.decalTextures`, `rtx.glowTextures`, `rtx.lightConverter`, `rtx.playerModelTextures`, `rtx.playerModelBodyTextures`, `rtx.ignoreAlphaOnTextures`, `rtx.ignoreBakedLightingTextures`. Other `rtx.*Textures` sets are stored only. |
+| `SetConfigVariable` | The keys in [`remix_mobile.conf`](../remix_mobile.conf) from "Speed" to "Texture tags", and every `rtx.atmosphere.*` key of Numos; `mobile.skipRaster` and the texture dump belong to the wrapper. Any other key returns `GENERAL_FAILURE`, as upstream does for unknown options. |
 | `remixapi_GetConfigValue` (named export) | Reads every key that `SetConfigVariable` takes, and the texture sets. |
 | `GetUIState`, `SetUIState` | Open and close the wrapper's touch menu: `NONE` closes it, `BASIC` opens it, `ADVANCED` opens it on the Textures page. Without the wrapper the state is only stored, since the menu is drawn by the wrapper. |
 | `SetGameValue`, `GetGameValue` | Stored and returned. There is no graph logic. |
@@ -70,13 +70,13 @@ Link `libRemixPlusMobile.so`, or `dlopen` it and resolve `remixapi_InitializeLib
 
 Everything else is skipped and shows up in `TakeIgnoredStructs`. Of the base material, normal and tangent textures and sprite sheets are ignored.
 
-Instance categories with an effect: `SKY`, `IGNORE`, `HIDDEN`, `WORLD_UI` (not traced), `ALPHA_BLEND_TO_CUTOUT`, `IGNORE_BAKED_LIGHTING`, `IGNORE_ALPHA_CHANNEL`.
+Instance categories with an effect: `SKY`, `IGNORE`, `HIDDEN`, `WORLD_UI` (shows its own colors), `PARTICLE`, `BEAM`, the decals, `THIRD_PERSON_PLAYER_MODEL`, `THIRD_PERSON_PLAYER_BODY`, `ALPHA_BLEND_TO_CUTOUT`, `IGNORE_BAKED_LIGHTING`, `IGNORE_ALPHA_CHANNEL`.
 
 ## Errors
 
 | Code | Meaning here |
 | :-- | :-- |
-| `HRESULT_NO_REQUIRED_GPU_FEATURES` | `Startup`: no Vulkan 1.2, `VK_KHR_acceleration_structure` or `VK_KHR_ray_query`. `GetCaps` names what is missing. |
+| `HRESULT_NO_REQUIRED_GPU_FEATURES` | `Startup`: no Vulkan, or a GPU that cannot even trace in compute shaders. `GetCaps` names what is missing. |
 | `INCOMPATIBLE_VERSION` | The caller's version is newer than 1.13, or an NVIDIA 0.x version. |
 | `GENERAL_FAILURE` from `Present` | The GPU was lost. Call `Shutdown`; `Startup` may work again. |
 
@@ -86,3 +86,11 @@ Instance categories with an effect: `SKY`, `IGNORE`, `HIDDEN`, `WORLD_UI` (not t
 - `view` and `projection` use the D3D9 row-vector layout. A column-major OpenGL `float[16]` has the same bytes, so copy it as it is.
 - A front face has `cross(v1 - v0, v2 - v0)` pointing at the viewer: clockwise in a left-handed world, counter-clockwise in a right-handed one.
 - The renderer is new code. Pictures do not match the desktop runtime, and there is no DLSS, NRD, RTXDI or asset replacement.
+
+## Without ray tracing hardware
+
+When `VK_KHR_ray_query` or something that it needs is missing, the same shaders are used with a tracer of their own (`src/runtime/shaders/soft_trace.glsl`) and trees built on the CPU (`src/runtime/bvh.cpp`). The picture is the same, and slower. `mobile.autoResolution` then lowers the traced size until a frame takes no longer than `mobile.autoResolutionMs`. For tests, the environment variable `REMIX_MOBILE_SOFT=1` forces this path, and `2` also keeps the picture in one buffer, for GPUs with fewer than 8 storage images.
+
+## Texture names
+
+The wrapper names a texture as Remix does: the XXH3 hash of its largest level, laid out as Direct3D 9 has it in memory (blue first, rows in steps of four bytes). A texture with the same bytes has the same name on both, so its tags in an `rtx.conf` apply here too. Textures that a phone game stores in another format, such as ASTC or ETC2, or upside down, have other bytes and so another name. An object without a texture is named by its shader.

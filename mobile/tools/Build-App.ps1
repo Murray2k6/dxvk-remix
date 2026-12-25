@@ -34,7 +34,9 @@ try {
     New-Item -ItemType Directory "$t/apk/lib/$abi" | Out-Null
     Copy-Item "$root/dist/$abi/libRemixPlusMobile.so" "$t/apk/lib/$abi/"
   }
-  Run "$tools/aapt" package -f -M "$root/app/AndroidManifest.xml" -S "$root/app/res" -A "$root/app/assets" -I "$platform/android.jar" -F "$t/raw.apk" "$t/apk"
+  Copy-Item "$root/app/assets" "$t/assets" -Recurse
+  Get-Content "$root/../ThirdPartyLicenses.txt", "$root/../LICENSE-MIT" -Encoding UTF8 | Set-Content "$t/assets/licenses.txt" -Encoding UTF8
+  Run "$tools/aapt" package -f -M "$root/app/AndroidManifest.xml" -S "$root/app/res" -A "$t/assets" -I "$platform/android.jar" -F "$t/raw.apk" "$t/apk"
   Run "$tools/zipalign" -f 4 "$t/raw.apk" "$t/aligned.apk"
   if (-not (Test-Path $Key)) {
     New-Item -ItemType Directory -Force (Split-Path $Key) | Out-Null

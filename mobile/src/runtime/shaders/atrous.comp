@@ -3,9 +3,15 @@
 #include "common.glsl"
 layout(local_size_x = 8, local_size_y = 8) in;
 layout(constant_id = 0) const int PASS = 0;           // even: ping to pong, odd: pong to ping
+#ifdef SCREEN_BUFFER
+#define inNormal LAYER_NORMAL
+#define ping LAYER_PING
+#define pong LAYER_PONG
+#else
 layout(set = 0, binding = 9,  rgba16f) uniform readonly image2D inNormal;
 layout(set = 0, binding = 14, rgba16f) uniform image2D ping;
 layout(set = 0, binding = 15, rgba16f) uniform image2D pong;
+#endif
 vec4 load(ivec2 p) { return (PASS & 1) == 0 ? imageLoad(ping, p) : imageLoad(pong, p); }
 void store(ivec2 p, vec4 v) { if ((PASS & 1) == 0) imageStore(pong, p, v); else imageStore(ping, p, v); }
 
@@ -15,8 +21,19 @@ void main() {
   vec4 n = imageLoad(inNormal, p), c = load(p);
   if (n.w <= 0.0) { store(p, c); return; }
   int stride = 1 << PASS;
-  // Young history is noisy, so it blurs across larger luminance steps than settled history.
-  float lum = luminance(c.rgb), sigma = (0.15 + 3.0 / max(c.w, 1.0)) * max(lum, 0.05);
+  // A pixel is compared with its neighborhood's average until it has seen a few frames. On its own, one that no light has reached yet is
+  // black and would keep everything else out.
+  float own = luminance(c.rgb), mean = own, count = 1.0;
+  if (c.w < 16.0 || PASS == 0) for (int y = -1; y <= 1; ++y) for (int x = -1; x <= 1; ++x) {
+    ivec2 s = p + ivec2(x, y) * min(stride, 2);
+    if ((x == 0 && y == 0) || any(lessThan(s, ivec2(0))) || any(greaterThanEqual(s, size))) continue;
+    vec4 sn = imageLoad(inNormal, s);
+    if (sn.w <= 0.0 || abs(sn.w - n.w) > 0.02 * n.w * float(stride) || dot(sn.xyz, n.xyz) < 0.9) continue;
+    mean += luminance(load(s).rgb); count += 1.0;
+  }
+  // A lone bright pixel is a ray that found the sun's glow by luck. Every pass would keep it, because nothing around it is like it.
+  if (PASS == 0 && count > 3.0) { float most = 2.0 * (mean - own) / (count - 1.0) + 1e-4; if (own > most) { c.rgb *= most / own; mean += most - own; own = most; } }
+  float lum = mix(mean / count, own, clamp(c.w / 16.0, 0.0, 1.0)), sigma = (0.15 + 3.0 / max(c.w, 1.0)) * max(lum, 0.01);
   const float k[2] = float[](1.0, 0.5);
   vec3 sum = c.rgb; float wsum = 1.0;
   for (int y = -1; y <= 1; ++y) for (int x = -1; x <= 1; ++x) {
