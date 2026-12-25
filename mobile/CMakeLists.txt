@@ -31,7 +31,7 @@ foreach(SHADER pathtrace temporal atrous compose)
 endforeach()
 
 # One library: the Remix API and the Android GLES layer. A game loads it as a layer, an engine links it for the API.
-add_library(RemixPlusMobile SHARED src/runtime/renderer.cpp src/runtime/remix_api.cpp src/layer/gles_layer.cpp src/menu/menu.cpp src/menu/touch_android.cpp src/app_jni.cpp src/full_remix_check.cpp
+add_library(RemixPlusMobile SHARED src/runtime/renderer.cpp src/runtime/remix_api.cpp src/layer/gles_layer.cpp src/layer/shader_reader.cpp src/menu/menu.cpp src/menu/touch_android.cpp src/app_jni.cpp src/full_remix_check.cpp
   third_party/imgui/imgui.cpp third_party/imgui/imgui_draw.cpp third_party/imgui/imgui_tables.cpp third_party/imgui/imgui_widgets.cpp ${SHADER_INC})
 target_compile_definitions(RemixPlusMobile PRIVATE IMGUI_DISABLE_DEMO_WINDOWS IMGUI_DISABLE_DEBUG_TOOLS IMGUI_DISABLE_DEFAULT_SHELL_FUNCTIONS)
 target_include_directories(RemixPlusMobile PUBLIC include ../public/include PRIVATE ${SHADER_OUT} third_party/imgui)
@@ -54,6 +54,7 @@ if(NOT ANDROID)
     set_target_properties(RemixPlusMobilePreload PROPERTIES BUILD_RPATH "$ORIGIN")
     add_executable(gles_demo tests/gles_demo.c)
     target_link_libraries(gles_demo PRIVATE EGL GLESv2 m Threads::Threads)
+    add_executable(shader_reader_test tests/shader_reader_test.cpp src/layer/shader_reader.cpp)
     add_executable(api_test tests/api_test.cpp)
     target_link_libraries(api_test PRIVATE RemixPlusMobile)
   endif()
