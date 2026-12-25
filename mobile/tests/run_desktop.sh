@@ -17,6 +17,12 @@ for scene in ${SCENES:-unity ubo mvp}; do
   "$build/gles_demo" $scene "$frames" "$out/$scene-raster.ppm"
   REMIX_MOBILE_CONF="$out/remix_mobile.conf" LD_PRELOAD="$build/libRemixPlusMobilePreload.so" "$build/gles_demo" $scene "$frames" "$out/$scene-traced.ppm"
 done
+# Without waiting for the GPU, as in a real game. The game must go on drawing while the shaders are built and the first frame is traced:
+# Android closes a game that does not react for five seconds.
+sed 's/syncPresent = True/syncPresent = False/' "$out/remix_mobile.conf" > "$out/paced.conf"
+REMIX_DEMO_PACE=40 REMIX_MOBILE_CONF="$out/paced.conf" LD_PRELOAD="$build/libRemixPlusMobilePreload.so" "$build/gles_demo" unity 150 "$out/paced.ppm" | tee "$out/paced.txt"
+awk '/longest frame/ { found = 1; if ($3 > 1500) slow = 1 } END { if (!found || slow) { print "the game was kept from drawing for too long"; exit 1 } }' "$out/paced.txt"
+if cmp -s "$out/paced.ppm" "$out/unity-raster.ppm"; then echo "nothing was traced without waiting"; exit 1; fi
 # Every box has a texture that arrives in another way, or a shader that flips, turns or seems to cut it. Each must keep its hue, and the
 # bright and dark corners must stay where the game's own picture has them.
 "$build/shader_reader_test"

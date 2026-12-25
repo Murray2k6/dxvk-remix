@@ -1,10 +1,14 @@
 #include "renderer.h"
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
+#include <mutex>
+#include <thread>
 #ifdef __ANDROID__
 #include <android/log.h>
 #endif
@@ -319,7 +323,7 @@ bool Renderer::init(std::string& error) {
     VkQueryPoolCreateInfo q{ VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO, nullptr, 0, VK_QUERY_TYPE_TIMESTAMP, 2, 0 };
     vkCreateQueryPool(m_dev, &q, nullptr, &m_queries);
   }
-  if (!ok || !createPipelines()) { error = m_error; shutdown(); return false; }
+  if (!ok || !createLayouts()) { error = m_error; shutdown(); return false; }
   for (Image* i : { &m_environment, &m_cloudShadow }) if (!createImage(kSkyMapSize, kSkyMapSize, 1, VK_FORMAT_R16G16B16A16_SFLOAT, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, *i)) { error = m_error; shutdown(); return false; }
   m_sky = std::make_unique<NumosSky>(m_phys, m_dev, !m_soft, skyMissing);
   for (uint32_t i = m_maxTextures; i > 0; --i) m_freeSlots.push_back(i - 1);
@@ -328,7 +332,7 @@ bool Renderer::init(std::string& error) {
   return true;
 }
 
-bool Renderer::createPipelines() {
+bool Renderer::createLayouts() {
   for (uint32_t i = 0; i < 8; ++i) {
     VkSamplerCreateInfo si{ VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO };
     si.magFilter = si.minFilter = (i & 4) ? VK_FILTER_NEAREST : VK_FILTER_LINEAR; si.mipmapMode = VK_SAMPLER_MIPMAP_MODE_LINEAR;
@@ -358,31 +362,105 @@ bool Renderer::createPipelines() {
   VkDescriptorSetAllocateInfo da{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, nullptr, m_descPool, 2, layouts };
   if (!check(vkAllocateDescriptorSets(m_dev, &da, m_sets), "vkAllocateDescriptorSets")) return false;
 
-  auto pipeline = [&](const uint32_t* code, size_t size, int32_t constant, VkPipeline& out) {
-    VkShaderModuleCreateInfo mi{ VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, nullptr, 0, size, code };
-    VkShaderModule module;
-    if (!check(vkCreateShaderModule(m_dev, &mi, nullptr, &module), "vkCreateShaderModule")) return false;
-    VkSpecializationMapEntry entry{ 0, 0, 4 }; VkSpecializationInfo spec{ 1, &entry, 4, &constant };
-    VkComputePipelineCreateInfo pi{ VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO };
-    pi.stage = { VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_COMPUTE_BIT, module, "main", constant >= 0 ? &spec : nullptr };
-    pi.layout = m_layout;
-    bool ok = check(vkCreateComputePipelines(m_dev, VK_NULL_HANDLE, 1, &pi, nullptr, &out), "vkCreateComputePipelines");
-    vkDestroyShaderModule(m_dev, module, nullptr);
-    return ok;
-  };
-#define RPM_CODE(name) (!m_soft ? name##Spv : m_images ? name##SoftSpv : name##ScreenSpv), (!m_soft ? sizeof(name##Spv) : m_images ? sizeof(name##SoftSpv) : sizeof(name##ScreenSpv))
-  bool ok = pipeline(RPM_CODE(kTrace), -1, m_trace) && pipeline(RPM_CODE(kTemporal), -1, m_temporal) && pipeline(RPM_CODE(kCompose), 0, m_compose[0]) && pipeline(RPM_CODE(kCompose), 1, m_compose[1]);
-  for (uint32_t i = 0; ok && i < m_atrous.size(); ++i) ok = pipeline(RPM_CODE(kAtrous), int32_t(i), m_atrous[i]);
-  for (uint32_t i = 0; ok && i < 4; ++i) ok = pipeline(RPM_CODE(kBloom), int32_t(i), m_bloom[i]);
-#undef RPM_CODE
-  return ok;
+  return true;
+}
+
+namespace {
+std::mutex g_cacheLock; std::string g_cachePath;
+
+std::vector<char> readCache(const std::string& path, const VkPhysicalDeviceProperties& props) {
+  std::ifstream f(path, std::ios::binary); std::vector<char> data{ std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>() };
+  VkPipelineCacheHeaderVersionOne header; if (data.size() < sizeof(header)) return {};
+  std::memcpy(&header, data.data(), sizeof(header));
+  // Some drivers crash on the file of another driver version instead of ignoring it.
+  const bool same = header.headerVersion == VK_PIPELINE_CACHE_HEADER_VERSION_ONE && header.vendorID == props.vendorID && header.deviceID == props.deviceID && !std::memcmp(header.pipelineCacheUUID, props.pipelineCacheUUID, VK_UUID_SIZE);
+  return same ? data : std::vector<char>();
+}
+} // namespace
+
+void Renderer::setCacheFile(const std::string& path) { std::lock_guard<std::mutex> l(g_cacheLock); g_cachePath = path; }
+
+struct Renderer::PipelineBuild {
+  struct Job { const uint32_t* code; size_t size; int32_t constant; VkPipeline pipeline = VK_NULL_HANDLE; };
+  VkDevice dev; VkPipelineLayout layout; std::vector<Job> jobs; std::string path;
+  VkPipelineCache cache = VK_NULL_HANDLE; size_t oldSize = 0; std::chrono::steady_clock::time_point started = std::chrono::steady_clock::now();
+  std::atomic<uint32_t> next{ 0 }, left{ 0 }; std::atomic<bool> stop{ false }, finished{ false }; std::atomic<int> failed{ 0 };
+  std::vector<std::thread> threads;
+
+  ~PipelineBuild() {
+    stop = true;
+    join();
+    for (Job& j : jobs) {
+      if (j.pipeline) vkDestroyPipeline(dev, j.pipeline, nullptr);
+    }
+    if (cache) vkDestroyPipelineCache(dev, cache, nullptr);
+  }
+  void join() {
+    for (std::thread& t : threads) t.join();
+    threads.clear();
+  }
+  void work() {
+    for (uint32_t i; !stop && !failed && (i = next++) < jobs.size();) {
+      Job& j = jobs[i];
+      VkShaderModuleCreateInfo mi{ VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, nullptr, 0, j.size, j.code };
+      VkShaderModule module; VkResult r = vkCreateShaderModule(dev, &mi, nullptr, &module);
+      if (r == VK_SUCCESS) {
+        VkSpecializationMapEntry entry{ 0, 0, 4 }; VkSpecializationInfo spec{ 1, &entry, 4, &j.constant };
+        VkComputePipelineCreateInfo pi{ VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO };
+        pi.stage = { VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_COMPUTE_BIT, module, "main", j.constant >= 0 ? &spec : nullptr };
+        pi.layout = layout;
+        r = vkCreateComputePipelines(dev, cache, 1, &pi, nullptr, &j.pipeline);
+        vkDestroyShaderModule(dev, module, nullptr);
+      }
+      if (r != VK_SUCCESS) failed = int(r);
+    }
+    if (--left == 0) {
+      if (!stop && !failed) save();
+      finished = true;
+    }
+  }
+  void save() {
+    size_t size = 0; if (path.empty() || !cache || vkGetPipelineCacheData(dev, cache, &size, nullptr) != VK_SUCCESS || !size || size == oldSize) return;
+    std::vector<char> data(size); if (vkGetPipelineCacheData(dev, cache, &size, data.data()) != VK_SUCCESS) return;
+    // Written next to the file and moved over it, so that a game closed in the middle keeps the old one.
+    const std::string temp = path + ".tmp";
+    { std::ofstream f(temp, std::ios::binary); f.write(data.data(), std::streamsize(size)); if (!f) return; }
+    std::rename(temp.c_str(), path.c_str());
+  }
+};
+
+bool Renderer::ready(bool wait) {
+  if (m_pipelinesReady || m_lost) return true;
+  if (!m_build) {
+    m_build = std::make_shared<PipelineBuild>(); PipelineBuild& b = *m_build; b.dev = m_dev; b.layout = m_layout;
+#define RPM_JOB(name, constant) b.jobs.push_back({ !m_soft ? name##Spv : m_images ? name##SoftSpv : name##ScreenSpv, !m_soft ? sizeof(name##Spv) : m_images ? sizeof(name##SoftSpv) : sizeof(name##ScreenSpv), constant })
+    RPM_JOB(kTrace, -1); RPM_JOB(kTemporal, -1); RPM_JOB(kCompose, 0); RPM_JOB(kCompose, 1);
+    for (uint32_t i = 0; i < m_atrous.size(); ++i) RPM_JOB(kAtrous, int32_t(i));
+    for (uint32_t i = 0; i < 4; ++i) RPM_JOB(kBloom, int32_t(i));
+#undef RPM_JOB
+    { std::lock_guard<std::mutex> l(g_cacheLock); b.path = g_cachePath; }
+    const std::vector<char> old = b.path.empty() ? std::vector<char>() : readCache(b.path, m_props); b.oldSize = old.size();
+    VkPipelineCacheCreateInfo ci{ VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO, nullptr, 0, old.size(), old.data() };
+    if (vkCreatePipelineCache(m_dev, &ci, nullptr, &b.cache) != VK_SUCCESS) b.cache = VK_NULL_HANDLE;
+    // Half of the cores, so that the game goes on running.
+    const uint32_t threads = std::clamp(std::thread::hardware_concurrency() / 2, 1u, 4u); b.left = threads;
+    for (uint32_t i = 0; i < threads; ++i) b.threads.emplace_back([&b] { b.work(); });
+  }
+  PipelineBuild& b = *m_build;
+  if (!wait && !b.finished) return false;
+  b.join();
+  if (b.failed) { check(VkResult(b.failed.load()), "vkCreateComputePipelines"); m_lost = true; return true; }
+  size_t i = 0; auto take = [&](VkPipeline& out) { std::swap(out, b.jobs[i++].pipeline); };
+  take(m_trace); take(m_temporal); take(m_compose[0]); take(m_compose[1]); for (VkPipeline& p : m_atrous) take(p); for (VkPipeline& p : m_bloom) take(p);
+  logf("the ray tracing shaders are ready after %.1f s%s", std::chrono::duration<double>(std::chrono::steady_clock::now() - b.started).count(), b.oldSize > sizeof(VkPipelineCacheHeaderVersionOne) ? ", with those of the last run" : "");
+  m_build.reset(); m_pipelinesReady = true; return true;
 }
 
 void Renderer::shutdown() {
   if (m_dev) {
     finishFrame();
     vkDeviceWaitIdle(m_dev);
-    m_sky.reset(); destroyImage(m_environment); destroyImage(m_cloudShadow);
+    m_build.reset(); m_sky.reset(); destroyImage(m_environment); destroyImage(m_cloudShadow);
     for (Upload& u : m_uploads) destroyBuffer(u.staging);
     m_uploads.clear();
     for (Image* i : { &m_light, &m_albedo, &m_base, &m_normal[0], &m_normal[1], &m_motion, &m_history[0], &m_history[1], &m_ping, &m_pong }) destroyImage(*i);
@@ -587,12 +665,22 @@ bool Renderer::fillTables(FrameInput& in) {
 
 // ---------------------------------------------------------------- frame
 
+// How long the frame on the GPU may still take, in nanoseconds, before the GPU counts as stuck.
+uint64_t Renderer::frameTimeLeft() const {
+  // The first frames can include work that the driver put off, such as compiling shaders. A software driver is slow at everything.
+  const std::chrono::seconds limit(m_props.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU ? 600 : m_next < 8 ? 60 : 6);
+  return uint64_t(std::max<int64_t>(0, std::chrono::nanoseconds(m_submitted + limit - std::chrono::steady_clock::now()).count()));
+}
+
+bool Renderer::idleWithin(uint32_t milliseconds) {
+  const uint64_t left = m_inFlight ? frameTimeLeft() : 0;
+  return !left || vkWaitForFences(m_dev, 1, &m_fence, VK_TRUE, std::min<uint64_t>(left, milliseconds * 1000000ull)) != VK_TIMEOUT;
+}
+
 void Renderer::finishFrame() {
   if (m_inFlight) {
-    // The first frames can include work that the driver put off, such as compiling shaders. A software driver is slow at everything.
-    const uint64_t seconds = m_props.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU ? 600 : m_next < 8 ? 30 : 6;
-    VkResult r = vkWaitForFences(m_dev, 1, &m_fence, VK_TRUE, seconds * 1000000000ull);
-    if (r == VK_TIMEOUT) { logf("the GPU did not finish a frame in %u s", unsigned(seconds)); m_lost = true; vkDeviceWaitIdle(m_dev); }
+    VkResult r = vkWaitForFences(m_dev, 1, &m_fence, VK_TRUE, frameTimeLeft());
+    if (r == VK_TIMEOUT) { logf("the GPU did not finish a frame in %.0f s", std::chrono::duration<double>(std::chrono::steady_clock::now() - m_submitted).count()); m_lost = true; vkDeviceWaitIdle(m_dev); }
     else if (!check(r, "vkWaitForFences")) m_lost = true;
     m_inFlight = false; m_done = m_pending;
     if (const auto* sums = static_cast<const uint32_t*>(m_output[m_done.index & 1].map)) {
@@ -846,7 +934,7 @@ bool Renderer::beginSky(FrameInput& in) {
 }
 
 bool Renderer::render(FrameInput& in) {
-  if (m_lost || !resize(in.width, in.height)) return false;
+  if (!m_pipelinesReady || m_lost || !resize(in.width, in.height)) return false;
   if (m_resetHistory) in.frame.counts[3] |= kFlagReset;
   in.frame.size[0] = in.width; in.frame.size[1] = in.height; in.frame.counts[2] = uint32_t(m_next);
   VkCommandBufferBeginInfo bi{ VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, nullptr, VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT, nullptr };
@@ -900,7 +988,7 @@ bool Renderer::render(FrameInput& in) {
   vkResetFences(m_dev, 1, &m_fence);
   VkSubmitInfo si{ VK_STRUCTURE_TYPE_SUBMIT_INFO }; si.commandBufferCount = 1; si.pCommandBuffers = &m_cmd;
   if (!check(vkQueueSubmit(m_queue, 1, &si, m_fence), "vkQueueSubmit")) { m_lost = true; return false; }
-  m_pendingScale = sky ? m_radianceScale : 1.0f; m_inFlight = true; m_pending = { m_next++, in.width, in.height }; m_resetHistory = false;
+  m_pendingScale = sky ? m_radianceScale : 1.0f; m_inFlight = true; m_submitted = std::chrono::steady_clock::now(); m_pending = { m_next++, in.width, in.height }; m_resetHistory = false;
   if (in.sync) finishFrame();
   return !m_lost;
 }

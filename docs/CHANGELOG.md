@@ -30,6 +30,13 @@ Entry format:
 
 ## 2026-12-25
 
+### Remix Plus Mobile 0.6.1: games no longer freeze or close at the start
+The ray tracing shaders were built on the game's own thread, which then also waited for the first frame. A game stood still for seconds, and Android closed it when it was touched in that time. The shaders are now built in the background and kept for the next start, and the game goes on drawing while the GPU is slow with a frame.
+- Options: none.
+- Measured: desktop demo on a software GPU, longest time without a new frame 672 ms → 318 ms.
+- Commits: the commit that adds this entry.
+- Docs: [mobile/docs/MobileApi.md](../mobile/docs/MobileApi.md)
+
 ### Remix Plus Mobile 0.6: a copy next to the original, data files, and instructions
 The app can install a game with Remix Plus as a second app, so the original and its saves stay. Testers asked for this, because replacing a game deletes its data. OBB data files are copied to the copy, and those inside an .xapk are put in place. A How to use tab explains each step.
 `Patch-Apk.ps1` does the same from a PC with `-Copy`, `build-android.sh` builds the libraries on Linux, and release libraries no longer carry debug information.

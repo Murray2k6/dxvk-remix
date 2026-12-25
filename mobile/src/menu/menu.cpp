@@ -384,7 +384,7 @@ ImDrawData* frame(Host& host, int width, int height, float seconds) {
     ImGui::Begin("Remix", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoScrollWithMouse | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoBringToFrontOnFocus);
     auto place = [&](float px, float py) { ImGui::SetCursorScreenPos({ left + px, py }); }; float y = insetT + dp(6);
     const std::string problem = host.problem(); const bool running = problem.empty();
-    label({ left + pad, y + (dp(48) - g_title->FontSize) / 2 }, kText, running ? "Ray tracing" : "Remix Plus", g_title);
+    label({ left + pad, y + (dp(48) - g_title->FontSize) / 2 }, kText, running ? (host.preparing() ? "Preparing\xE2\x80\xA6" : "Ray tracing") : "Remix Plus", g_title);
     if (running) { place(panelW - dp(52) - dp(56) - dp(12), y); if (toggle("##on", flag("rtx.enableRaytracing"), dp(56))) set("rtx.enableRaytracing", !flag("rtx.enableRaytracing")); }
     place(panelW - dp(52), y); { Item i = item("close", dp(48), dp(48)); auto* d = ImGui::GetWindowDrawList(); const ImVec2 c = { (i.a.x + i.b.x) / 2, (i.a.y + i.b.y) / 2 }; const float r = dp(7); if (i.held) d->AddCircleFilled(c, dp(20), kPressed); d->AddLine(c - ImVec2(r, r), c + ImVec2(r, r), kText, dp(2)); d->AddLine({ c.x - r, c.y + r }, { c.x + r, c.y - r }, kText, dp(2)); if (i.tapped) close(); }
     y += dp(52); static const char* const pages[6] = { "Quality", "Light", "Sky", "Textures", "Mods", "Stats" };

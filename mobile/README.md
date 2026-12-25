@@ -60,6 +60,8 @@ Tap the tab on the screen edge to slide the Remix menu in. Drag the tab to move 
 
 ![The touch menu](docs/menu.png)
 
+The first start of a game shows it as usual for a while, until the ray tracing shaders are built. The menu then says **Preparing…**. Later starts are quicker, because the shaders are kept.
+
 - **Ray tracing switch:** compare with the plain game at any time.
 - **Quality:** Fast, Balanced and High presets, resolution, bounces, rays, noise filter, bloom, lens effects, materials, view distance and debug views.
 - **Light:** exposure, auto exposure, glow.

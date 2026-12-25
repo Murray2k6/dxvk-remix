@@ -201,7 +201,7 @@ remixapi_ErrorCode setOption(const std::string& key, const char* v) {
   if (withOption(key, [&](auto& field) { if (!parse(v, field)) result = BAD_ARGS; })) return result;
   // NUMOS owns the list of the sky's own settings.
   if (const numos::SettingInfo* i = numos::findSetting(key); i && !numos::isDeprecated(*i)) return numos::setSetting(g.opt.sky, key, v) ? OK : BAD_ARGS;
-  if (key == "mobile.cacheFolder") { NumosSky::setCacheFile(*v ? std::string(v) + "remix_sky.cache" : std::string()); return OK; }
+  if (key == "mobile.cacheFolder") { NumosSky::setCacheFile(*v ? std::string(v) + "remix_sky.cache" : std::string()); Renderer::setCacheFile(*v ? std::string(v) + "remix_rays.cache" : std::string()); return OK; }
   if (key == "mobile.dataFolders") { g.dataFolders = v; g.modsAsked = false; return OK; }   // where rtx-remix is, "a;b". Captures go to the first one.
   if (key == "mobile.gameName") { g.game = v; return OK; }
   if (key == "mobile.reloadReplacements") { g.modsAsked = false; return OK; }
@@ -623,6 +623,7 @@ float adaptResolution(float wanted) {
 
 remixapi_ErrorCode renderFrame() {
   const Options& o = g.opt;
+  if (!g.renderer->ready(o.syncPresent)) return OK;   // nothing to show until the shaders are built
   g.renderer->waitIdle();
   g.renderer->buildMeshes(uint32_t(std::max(o.blasTriangles, 1)));
   if (!g.haveCamera || !o.enableRaytracing) return OK;
@@ -891,7 +892,14 @@ remixapi_ErrorCode REMIXAPI_CALL remixapi_mobile_GetStats(remixapi_MobileStats* 
 }
 
 } // extern "C"
-namespace rpm { void markPosedMesh(remixapi_MeshHandle h) { markPosed(h); } }
+namespace rpm {
+void markPosedMesh(remixapi_MeshHandle h) { markPosed(h); }
+// Whether Present() would start a frame without keeping its caller for much longer than this.
+bool canPresentWithin(uint32_t milliseconds) {
+  Lock l(g.lock); const bool wait = g.opt.syncPresent;
+  return !g.renderer || (g.renderer->ready(wait) && (wait || g.renderer->idleWithin(milliseconds)));
+}
+}
 extern "C" {
 remixapi_ErrorCode REMIXAPI_CALL remixapi_mobile_Capture() {
   Lock l(g.lock); if (!g.renderer) return NOT_STARTED; { std::lock_guard<std::mutex> c(g.captureLock); if (g.capture.state == 1) return REMIXAPI_ERROR_CODE_ALREADY_EXISTS; g.capture = {}; g.capture.state = 1; } g.captureWanted = true; return OK;
