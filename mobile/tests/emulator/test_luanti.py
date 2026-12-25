@@ -13,7 +13,7 @@ tap('Luanti.*|.*Minetest.*') or sys.exit(1); shot('sheet'); tap('I understand.*'
 tap('OK|Uninstall', 40, True); time.sleep(8); shot('after-uninstall'); tap('Install|Continue', 40, True); time.sleep(15); shot('installed'); print(sh(f'pm path {GAME}'))
 world(); adb('logcat', '-c')
 uid = sh(f'stat -c %u /data/data/{GAME}').strip()
-sh(f'printf "rtx.resolutionScale = 0.4\\nrtx.pathMaxBounces = 1\\n" > /data/data/{GAME}/remix_mobile.conf; chown {uid}:{uid} /data/data/{GAME}/remix_mobile.conf; restorecon /data/data/{GAME}/remix_mobile.conf')
+sh(f'printf "rtx.resolutionScale = 0.4\\nrtx.pathMaxBounces = 1\\nmobile.logDraws = True\\n" > /data/data/{GAME}/remix_mobile.conf; chown {uid}:{uid} /data/data/{GAME}/remix_mobile.conf; restorecon /data/data/{GAME}/remix_mobile.conf')
 tap('Luanti.*|.*Minetest.*'); tap('Play with Remix Plus')
 def at(x, y): sh(f'input tap {int(x / 900 * 1170)} {int(y / 415 * 540)}')
 time.sleep(40); shot('menu'); at(641, 317); print('tapped Play Game', flush=True)
