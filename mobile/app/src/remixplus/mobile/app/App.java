@@ -96,7 +96,7 @@ final class App {
     new Thread(new Runnable() {
       @Override public void run() {
         try {
-          JSONObject v = Updates.newer(games.info(context.getPackageName()).getLongVersionCode());
+          JSONObject v = Updates.newer(games.info(context.getPackageName()).versionCode);
           synchronized (App.this) {
             newer = v;
           }
