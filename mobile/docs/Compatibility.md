@@ -11,7 +11,7 @@ The app checks the phone it runs on, and its result counts more than this page.
 |---|---|---|---|
 | Xiaomi Poco F7 Pro | Snapdragon 8 Gen 3 | Adreno 750 | Version 0.2 ray traced an OpenGL ES game, with errors in the picture: speckled clouds and missing parts. |
 
-This is a result from one tester. The devices below have not been tried with a game yet.
+This is a result from one tester. A phone with an Adreno 840 (Snapdragon 8 Elite Gen 5) passes the app's check, but the games tried on it did not change: Subway Surfers and an Android port of Need for Speed Underground 2. The other devices have not been tried with a game yet.
 
 ## Best evidence
 
@@ -66,6 +66,7 @@ The device is half of it. The game has to draw with OpenGL ES, and it has to acc
 - **Games that draw with Vulkan do not change.** Unity picks Vulkan first since version 2021.2. The app asks Unity games for OpenGL ES, but a game can be built without it.
 - **Games with Google Play's automatic protection cannot run.** They show "Get this game from Play". The app blocks them since version 0.3.
 - **PC games in Winlator, GameHub or similar apps do not change.** Those apps draw with Vulkan.
+- **Android ports of PC games mostly do not change.** The ports of Need for Speed Underground 2 turn its Direct3D 9 into Vulkan with DXVK.
 
 ## Before you buy
 
