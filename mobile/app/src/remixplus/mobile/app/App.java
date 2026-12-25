@@ -492,7 +492,7 @@ final class App {
     JSONObject g = found.get(packageName);
     String said = reports.getString(packageName, "");
     return (g == null ? "" : g.optString("name") + " " + g.optString("version") + ", " + (g.optString("engine").isEmpty() ? "unknown engine" : g.optString("engine")) + "\n") + packageName + "\n"
-        + Build.MANUFACTURER + " " + Build.MODEL + ", Android " + Build.VERSION.RELEASE + ", " + (graphics == null ? "" : graphics[0]) + "\n" + (said.isEmpty() ? "The wrapper did not report from the game." : said);
+        + Build.MANUFACTURER + " " + Build.MODEL + ", Android " + Build.VERSION.RELEASE + ", " + (graphics == null ? "" : graphics[0]) + "\n" + Phone.fullRemix() + (said.isEmpty() ? "The wrapper did not report from the game." : said);
   }
 
   /** Opens the list of devices in the browser. */
