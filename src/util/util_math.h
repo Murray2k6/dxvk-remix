@@ -52,7 +52,11 @@ namespace dxvk {
 #else
     MathValidationLevel::ErrorOnce;
 #endif
+#ifdef __cpp_lib_hardware_interference_size
   constexpr size_t CACHE_LINE_SIZE = std::hardware_destructive_interference_size;
+#else
+  constexpr size_t CACHE_LINE_SIZE = 64;
+#endif
   constexpr float FLOAT16_MAX = 6.5504e+4f;
 
   // Asserts that a condition is true, but changes behavior based on the MATH_VALIDATION_LEVEL.

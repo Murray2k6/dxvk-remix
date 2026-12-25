@@ -47,7 +47,7 @@ namespace fast {
   static SIMD initSimdSupport() {
     SIMD simdSupport = SIMD::None;
 
-#if !defined(_M_ARM64)
+#if !defined(_M_ARM64) && !defined(__aarch64__)
     // Query CPUID info with EAX = 7
     int result[4];
     __cpuid(result, 7);
@@ -90,7 +90,7 @@ namespace fast {
   static const SIMD g_simdSupportLevel = initSimdSupport();
 
   static bool initBmi2Support() {
-#if defined(_M_ARM64)
+#if defined(_M_ARM64) || defined(__aarch64__)
     return false;
 #else
     int result[4];

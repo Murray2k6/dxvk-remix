@@ -28,13 +28,21 @@
 // NV-DXVK end
 
 #include "./com/com_include.h"
+#ifdef _WIN32
 #include <shellapi.h>
+#endif
 
 #include <windows.h>
 #include <stdio.h>
+#ifdef _WIN32
 #include <tlhelp32.h>
 #include <psapi.h>
 #include <shlwapi.h>
+#else
+#include <fstream>
+#include <pthread.h>
+#include <unistd.h>
+#endif
 // NV-DXVK start
 #include <set>
 #include <filesystem>
@@ -71,6 +79,18 @@ namespace dxvk::env {
     return result != 0;
   }
   
+#ifndef _WIN32
+  DWORD getParentPID() {
+    return DWORD(getppid());
+  }
+
+  std::string getProcessName(DWORD pid) {
+    std::string name;
+    std::ifstream file("/proc/" + std::to_string(pid) + "/cmdline");
+    std::getline(file, name, '\0');
+    return name;
+  }
+#else
   DWORD getParentPID() {
     const DWORD pid = GetCurrentProcessId();
     HANDLE h = NULL;
@@ -106,6 +126,7 @@ namespace dxvk::env {
 
     return "";
   }
+#endif
 
 
   size_t matchFileExtension(const std::string& name, const char* ext) {
@@ -289,6 +310,10 @@ namespace dxvk::env {
   void setThreadName(const std::string& name) {
     TracyCSetThreadName(name.c_str());
 
+#ifndef _WIN32
+    // Linux keeps 15 characters.
+    pthread_setname_np(pthread_self(), name.substr(0, 15).c_str());
+#else
     using SetThreadDescriptionProc = HRESULT (WINAPI *) (HANDLE, PCWSTR);
 
     static auto proc = reinterpret_cast<SetThreadDescriptionProc>(
@@ -299,6 +324,7 @@ namespace dxvk::env {
       str::tows(name.c_str(), wideName.data(), wideName.size());
       (*proc)(::GetCurrentThread(), wideName.data());
     }
+#endif
   }
 
   bool createDirectory(const std::string& path) {

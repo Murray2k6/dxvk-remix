@@ -35,6 +35,10 @@
 namespace dxvk::str {
 
   std::string fromws(const WCHAR *ws);
+#ifndef _WIN32
+  // Paths hold char here.
+  inline std::string fromws(const char* s) { return s; }
+#endif
 
   void tows(const char* mbs, WCHAR* wcs, size_t wcsLen);
 
