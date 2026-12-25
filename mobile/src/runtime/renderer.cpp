@@ -467,7 +467,7 @@ Texture* Renderer::createTexture(uint32_t w, uint32_t h, uint32_t mips, VkFormat
   VkFormatFeatureFlags blit = VK_FORMAT_FEATURE_BLIT_SRC_BIT | VK_FORMAT_FEATURE_BLIT_DST_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
   up.generate = mips == 1 && bw == 1 && (p.optimalTilingFeatures & blit) == blit;
   if (up.generate) t->mips = uint32_t(std::floor(std::log2(float(std::max(w, h))))) + 1;
-  VkImageUsageFlags usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | (up.generate ? VK_IMAGE_USAGE_TRANSFER_SRC_BIT : 0);
+  VkImageUsageFlags usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | (p.optimalTilingFeatures & VK_FORMAT_FEATURE_TRANSFER_SRC_BIT ? VK_IMAGE_USAGE_TRANSFER_SRC_BIT : 0);
   if (!createImage(w, h, t->mips, format, usage, t->image)) { delete t; return nullptr; }
   if (!createBuffer(offset, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, MemKind::Upload, up.staging, 16)) { destroyImage(t->image); delete t; return nullptr; }
   std::memcpy(up.staging.map, data, size_t(offset));
@@ -644,6 +644,38 @@ void Renderer::recordUploads() {
     Buffer staging = u.staging; later([this, staging]() mutable { destroyBuffer(staging); });
   }
   m_uploads.clear();
+}
+
+bool Renderer::readMesh(const Mesh& m, std::vector<Vertex>& vertices, std::vector<uint32_t>& indices) {
+  size_t v = 0, i = 0; for (const SurfaceRange& s : m.surfaces) { v = std::max<size_t>(v, size_t(s.firstVertex) + s.vertexCount); i = std::max<size_t>(i, size_t(s.firstIndex) + s.indexCount); }
+  if (!m.softVertices.empty()) { vertices = m.softVertices; indices = m.softIndices; return true; }
+  const char *from = nullptr, *order = nullptr;
+  if (m_soft) { if (m.words) { from = reinterpret_cast<const char*>(wordsOf(m_scene) + m.vertexBase); order = reinterpret_cast<const char*>(wordsOf(m_scene) + m.indexBase); } }
+  else if (m.geometry.map) { from = static_cast<const char*>(m.geometry.map); order = from + m.indexOffset; }
+  if (!from) return false;
+  vertices.resize(v); indices.resize(i); std::memcpy(vertices.data(), from, v * sizeof(Vertex)); std::memcpy(indices.data(), order, i * 4); return true;
+}
+
+bool Renderer::readTexture(const Texture& t, uint32_t& width, uint32_t& height, std::vector<uint8_t>& rgba) {
+  if (t.texelWords) { // the largest level that was kept
+    const uint32_t* row = &m_textureTable[size_t(t.slot) * 4]; width = row[1] & 0xffffu; height = row[1] >> 16; rgba.resize(size_t(width) * height * 4); std::memcpy(rgba.data(), wordsOf(m_texels) + t.texelsAt, rgba.size()); return true;
+  }
+  const bool swap = t.format == VK_FORMAT_B8G8R8A8_UNORM || t.format == VK_FORMAT_B8G8R8A8_SRGB; if (!swap && t.format != VK_FORMAT_R8G8B8A8_UNORM && t.format != VK_FORMAT_R8G8B8A8_SRGB) return false;
+  for (const Upload& u : m_uploads) if (u.texture == &t) return false;
+  VkFormatProperties p; vkGetPhysicalDeviceFormatProperties(m_phys, t.format, &p); if (!(p.optimalTilingFeatures & VK_FORMAT_FEATURE_TRANSFER_SRC_BIT)) return false;
+  width = t.width; height = t.height; Buffer to; if (!createBuffer(VkDeviceSize(width) * height * 4, VK_BUFFER_USAGE_TRANSFER_DST_BIT, MemKind::Readback, to)) return false;
+  VkCommandBufferBeginInfo bi{ VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, nullptr, VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT, nullptr }; bool ok = check(vkBeginCommandBuffer(m_cmd, &bi), "vkBeginCommandBuffer");
+  if (ok) {
+    const auto T = VK_PIPELINE_STAGE_TRANSFER_BIT, C = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
+    imageBarrier(m_cmd, t.image.handle, 0, 1, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, C, VK_ACCESS_SHADER_READ_BIT, T, VK_ACCESS_TRANSFER_READ_BIT);
+    VkBufferImageCopy r{}; r.imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 }; r.imageExtent = { width, height, 1 }; vkCmdCopyImageToBuffer(m_cmd, t.image.handle, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, to.handle, 1, &r);
+    imageBarrier(m_cmd, t.image.handle, 0, 1, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, T, VK_ACCESS_TRANSFER_READ_BIT, C, VK_ACCESS_SHADER_READ_BIT);
+    barrier(T, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_HOST_BIT, VK_ACCESS_HOST_READ_BIT);
+    VkSubmitInfo si{ VK_STRUCTURE_TYPE_SUBMIT_INFO }; si.commandBufferCount = 1; si.pCommandBuffers = &m_cmd; vkResetFences(m_dev, 1, &m_fence);
+    ok = check(vkEndCommandBuffer(m_cmd), "vkEndCommandBuffer") && check(vkQueueSubmit(m_queue, 1, &si, m_fence), "vkQueueSubmit") && check(vkWaitForFences(m_dev, 1, &m_fence, VK_TRUE, 30000000000ull), "vkWaitForFences");
+  }
+  if (ok) { rgba.resize(size_t(width) * height * 4); std::memcpy(rgba.data(), to.map, rgba.size()); if (swap) for (size_t i = 0; i < rgba.size(); i += 4) std::swap(rgba[i], rgba[i + 2]); }
+  destroyBuffer(to); return ok;
 }
 
 void Renderer::buildMeshes(uint32_t budget) {

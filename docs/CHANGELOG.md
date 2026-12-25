@@ -30,6 +30,13 @@ Entry format:
 
 ## 2026-12-25
 
+### Remix Plus Mobile 0.6: USD export and Remix mods
+The touch menu has a Mods page. It exports the scene as USD in the layout of the desktop's captures and says in a prompt which folder it is in, and it loads Remix mods that replace materials, meshes and lights. A small USD reader of its own does this, because the USD library has no Android build here yet; the README lists what of a mod it leaves out. Materials gained normal maps.
+- Options (mobile only): added `mobile.replacementTextureSize` (default 1024). These desktop options now work: `rtx.enableReplacementAssets`, `rtx.enableReplacementMaterials`, `rtx.enableReplacementMeshes`, `rtx.enableReplacementLights`, on as on the desktop.
+- API (mobile only): added `remixapi_mobile_Capture`, `remixapi_mobile_GetCapture`, `remixapi_mobile_GetMods`.
+- Commits: the commit that adds this entry.
+- Docs: [mobile/README.md](../mobile/README.md), [mobile/docs/MobileApi.md](../mobile/docs/MobileApi.md)
+
 ### Remix Plus Mobile 0.5: Numos, phones without ray tracing hardware, and the rest of the menu
 The mobile runtime draws the Numos sky, with the desktop's Sky, Clouds, Haze, Night and Weather tabs in the touch menu. GPUs without ray tracing hardware, or without Vulkan 1.2, now trace the same picture in compute shaders. The runtime also gained the desktop's bloom, lens effects, material scales, view distance, debug views, path options and halo auto exposure. Textures are named by Remix's own hash, so that a list of tagged textures means the same on both. **Tags that were saved with 0.4 have to be set again.** Objects without a texture can be tagged too.
 - Options (mobile only): added `rtx.skyMode` (default 0, the simple sky), `mobile.autoResolution` (default 1: lowers the traced size on GPUs without ray tracing hardware, where the fixed size would not run), `mobile.autoResolutionMs`. These desktop options now work: `rtx.atmosphere.*`, `rtx.weather.*`, `rtx.sceneScale`, `rtx.autoExposure.*`, `rtx.bloom.*`, `rtx.postfx.*`, `rtx.opaqueMaterial.*`, `rtx.viewDistance.*`, `rtx.debugView.debugViewIdx`, `rtx.enableDirectLighting`, `rtx.enableSecondaryBounces`, `rtx.enableRussianRoulette`, `rtx.pathMinBounces`, `rtx.effectLight*`, and 11 more texture lists. `rtx.autoExposure.enabled` is on, as on the desktop.

@@ -17,7 +17,7 @@ const uint MODE_DIRECT = 1u, MODE_INDIRECT = 2u, MODE_ROULETTE = 4u, MODE_WHITE 
 const uint FLAG_HAS_SKY = 1u, FLAG_HAS_ADDITIVE = 2u, FLAG_RESET = 4u, FLAG_NUMOS = 8u;
 
 struct Surface { uvec2 vertices; uvec2 indices; uint material; uint flags; uint pad0, pad1; vec4 prev0, prev1, prev2; };
-struct Material { vec4 albedo; vec4 tint; vec4 emissive; float roughness, metallic, alphaRef, vertexColor; uint texAlbedo, texEmissive, texRoughness, texMetallic; uint flags, pad0, pad1, pad2; vec4 uvRow0, uvRow1; };
+struct Material { vec4 albedo; vec4 tint; vec4 emissive; float roughness, metallic, alphaRef, vertexColor; uint texAlbedo, texEmissive, texRoughness, texMetallic; uint flags, texNormal, pad1, pad2; vec4 uvRow0, uvRow1; };
 struct Light { vec4 posRadius; vec4 radianceType; vec4 dir; vec4 xAxis; vec4 yAxis; vec4 shapeDir; };
 
 layout(set = 0, binding = 0, std140) uniform Frame {
@@ -55,7 +55,7 @@ Surface surfaceAt(uint i) {
 }
 Material materialAt(uint i) {
   uint at = F.tables.y + i * 32u; vec4 r = sceneVec4(at + 12u);
-  return Material(sceneVec4(at), sceneVec4(at + 4u), sceneVec4(at + 8u), r.x, r.y, r.z, r.w, scene[at + 16u], scene[at + 17u], scene[at + 18u], scene[at + 19u], scene[at + 20u], 0u, 0u, 0u, sceneVec4(at + 24u), sceneVec4(at + 28u));
+  return Material(sceneVec4(at), sceneVec4(at + 4u), sceneVec4(at + 8u), r.x, r.y, r.z, r.w, scene[at + 16u], scene[at + 17u], scene[at + 18u], scene[at + 19u], scene[at + 20u], scene[at + 21u], 0u, 0u, sceneVec4(at + 24u), sceneVec4(at + 28u));
 }
 Light lightAt(uint i) { uint at = F.tables.z + i * 24u; return Light(sceneVec4(at), sceneVec4(at + 4u), sceneVec4(at + 8u), sceneVec4(at + 12u), sceneVec4(at + 16u), sceneVec4(at + 20u)); }
 #else

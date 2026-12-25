@@ -32,8 +32,8 @@
 #include <GLES3/gl32.h>
 #include <GLES2/gl2ext.h>
 
-constexpr const char* kWrapperVersion = "0.5";
-namespace rpm { void logf(const char* fmt, ...) __attribute__((format(printf, 1, 2))); }
+constexpr const char* kWrapperVersion = "0.6";
+namespace rpm { void logf(const char* fmt, ...) __attribute__((format(printf, 1, 2))); void markPosedMesh(remixapi_MeshHandle mesh); }
 using rpm::logf;
 
 namespace {
@@ -154,6 +154,7 @@ std::unordered_map<EGLContext, Context> g_contexts; thread_local Context* t_ctx 
 std::unordered_map<uint64_t, SceneMesh> g_meshes; std::unordered_map<uint64_t, std::pair<remixapi_TextureHandle, uint64_t>> g_remixTextures; std::unordered_map<uint64_t, std::pair<remixapi_MaterialHandle, uint64_t>> g_materials;
 std::vector<Record> g_records; std::vector<Capture> g_captures; std::unordered_set<uint64_t> g_wanted; // texture | layer << 32
 struct Thumbnail { GLuint texture = 0; uint32_t width = 0, height = 0; }; std::unordered_map<uint64_t, Thumbnail> g_thumbnails;
+std::vector<std::string> g_dataFolders;   // where rtx-remix is, with the captures and the mods
 struct Untextured { uint64_t frame = 0; uint32_t color = 0; }; std::unordered_map<uint64_t, Untextured> g_untextured; // by the program's mark
 uint32_t g_texturesFailed = 0; uint64_t g_untexturedTriangles = 0, g_texturedTriangles = 0;
 Config g_config; Stats g_stats; remixapi_Interface g_remix{}; enum { kUntried, kRunning, kOff } g_state = kUntried;
@@ -243,6 +244,10 @@ bool startRuntime() {
   if (e != REMIXAPI_ERROR_CODE_SUCCESS && e != REMIXAPI_ERROR_CODE_ALREADY_EXISTS) { remixapi_MobileCaps caps{}; caps.structSize = sizeof(caps); remixapi_mobile_GetCaps(&caps);
     g_problem = std::string("Ray tracing cannot run on this phone, so the game looks as usual. ") + (caps.deviceName[0] ? caps.deviceName : "The GPU") + " lacks " + caps.missing + ".";
     logf("ray tracing is off, the game renders as usual: %s lacks %s (error 0x%X)", caps.deviceName, caps.missing, unsigned(e)); return false; }
+  g_dataFolders = rpm_menu::sharedFolders(); if (g_dataFolders.empty()) g_dataFolders = { g_config.folder.substr(0, g_config.folder.size() - (g_config.folder.size() > 1)) };
+  std::string folders, name = "game"; for (const std::string& d : g_dataFolders) folders += (folders.empty() ? "" : ";") + d;
+  if (FILE* f = std::fopen("/proc/self/cmdline", "r")) { char b[256] = {}; if (std::fread(b, 1, sizeof(b) - 1, f)) name = b; std::fclose(f); name = name.substr(name.find_last_of('/') + 1); }
+  g_remix.SetConfigVariable("mobile.dataFolders", folders.c_str()); g_remix.SetConfigVariable("mobile.gameName", name.c_str());
   g_remix.SetConfigVariable("mobile.cacheFolder", g_config.folder.c_str()); // the sky takes a while to prepare the first time
   for (auto& [k, v] : g_config.runtime) if (g_remix.SetConfigVariable(k.c_str(), v.c_str()) != REMIXAPI_ERROR_CODE_SUCCESS) logf("setting ignored: %s = %s", k.c_str(), v.c_str());
   g_state = kRunning;
@@ -850,7 +855,7 @@ void submitScene(Context& c) {
       std::vector<float> sums(cap.vertices.size() * 3, 0.0f); // the posed normals never leave the shader, so make smooth ones
       for (size_t i = 0; i < cap.indices.size(); i += 3) { const float *a = cap.vertices[cap.indices[i]].position, *b = cap.vertices[cap.indices[i + 1]].position, *d = cap.vertices[cap.indices[i + 2]].position; float e[3], f[3]; for (int k = 0; k < 3; ++k) { e[k] = b[k] - a[k]; f[k] = d[k] - a[k]; } float n[3] = { e[1] * f[2] - e[2] * f[1], e[2] * f[0] - e[0] * f[2], e[0] * f[1] - e[1] * f[0] }; for (int j = 0; j < 3; ++j) for (int k = 0; k < 3; ++k) sums[cap.indices[i + size_t(j)] * 3 + size_t(k)] += n[k]; }
       for (size_t i = 0; i < cap.vertices.size(); ++i) std::memcpy(cap.vertices[i].normal, &sums[i * 3], 12);
-      mesh = createMesh(hashValue(g_frame, hashValue(r.capture, 0x736b696eull)), cap.vertices, cap.indices); if (mesh) temporary.push_back(mesh);
+      mesh = createMesh(hashValue(g_frame, hashValue(r.capture, 0x736b696eull)), cap.vertices, cap.indices); if (mesh) { temporary.push_back(mesh); rpm::markPosedMesh(mesh); }
       static const float I[16] = { 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1 }; std::memcpy(world, I, 64);
     } else {
       auto it = g_meshes.find(r.mesh); if (it == g_meshes.end()) continue; mesh = it->second.handle;
@@ -983,6 +988,11 @@ struct MenuHost final : rpm_menu::Host {
     o.width = s.tracedWidth; o.height = s.tracedHeight; o.hardware = s.rayTracingHardware != 0; o.sky = int(s.skyState); o.skyDone = s.skyShadersDone; o.skyTotal = s.skyShaders; o.skyProblem = s.skyProblem; o.missing = g_untexturedTriangles && !g_texturedTriangles ? "No texture was read from this game yet." : ""; o.failed = g_texturesFailed;
     o.instanced = g_lastFrame.instanced; o.otherCamera = g_lastFrame.otherCamera; o.noData = g_lastFrame.noShadow + g_lastFrame.noPosition + g_lastFrame.notTriangles; o.noMatrix = g_lastFrame.unresolved; return o;
   }
+  std::string dataFolder() override { return g_dataFolders.empty() ? "" : g_dataFolders[0]; }
+  void exportScene() override { remixapi_mobile_Capture(); }
+  rpm_menu::Export exported() override { remixapi_MobileCapture c{}; c.structSize = sizeof(c); remixapi_mobile_GetCapture(&c); return { int(c.state), c.meshes, c.materials, c.textures, c.instances, c.folder, c.text }; }
+  rpm_menu::Mods mods() override { remixapi_MobileMods m{}; m.structSize = sizeof(m); remixapi_mobile_GetMods(&m); return { m.loading != 0, m.mods, m.materials, m.meshes, m.textures, m.problems, m.names, m.firstProblem }; }
+  void reloadMods() override { apply("mobile.reloadReplacements", "1"); }
   std::string problem() override { return g_state == kRunning ? "" : g_state == kUntried ? "Waiting for the game to draw." : g_problem.empty() ? "Ray tracing is switched off in remix_mobile.conf (mobile.enable)." : g_problem; }
   int uiState() override { return g_remix.GetUIState ? int(g_remix.GetUIState()) : 0; }
   void setUiState(int s) override { if (g_remix.SetUIState) g_remix.SetUIState(remixapi_UIState(s)); }
@@ -1064,6 +1074,7 @@ std::string reportText() {
     line("Vulkan: %s%s%s", caps.deviceName, caps.rayTracingHardware ? "" : ", software ray tracing: no ", caps.rayTracingHardware ? "" : caps.missing); line("picture: %d x %d, ray tracing %.1f ms, %.0f MB, %u meshes, %u textures", g_surfaceW, g_surfaceH, double(s.gpuMilliseconds), double(s.deviceMemoryBytes) / 1048576, s.meshes, s.textures);
     line("traced at %u x %u; sky: %s%s", s.tracedWidth, s.tracedHeight, s.skyState == 0 ? "simple" : s.skyState == 1 ? "Numos, preparing" : s.skyState == 2 ? "Numos" : "simple, because Numos needs ", s.skyProblem);
     line("triangles with a texture: %llu, without: %llu; textures that failed: %u", static_cast<unsigned long long>(g_texturedTriangles), static_cast<unsigned long long>(g_untexturedTriangles), g_texturesFailed);
+    if (remixapi_MobileMods m{ sizeof(m) }; remixapi_mobile_GetMods(&m) == REMIXAPI_ERROR_CODE_SUCCESS && (m.mods || m.problems)) line("mods: %u (%s), %u materials, %u meshes, %u problems: %.200s", m.mods, m.names, m.materials, m.meshes, m.problems, m.firstProblem);
     line("last frame: %u objects traced; left out: %u other camera, %u instanced, %u not triangles, %u no position, %u no vertex data, %u no camera", g_traced, g_lastFrame.otherCamera, g_lastFrame.instanced, g_lastFrame.notTriangles, g_lastFrame.noPosition, g_lastFrame.noShadow, g_lastFrame.unresolved);
   }
   std::vector<std::pair<uint64_t, const Program*>> busy;

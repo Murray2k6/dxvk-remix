@@ -30,7 +30,9 @@ code is under two licenses, and each file's header says which applies:
 - **Remix Plus Mobile** (`mobile/`): its own code, plus Dear ImGui 1.91.9b, unmodified (MIT,
   `mobile/third_party/imgui/LICENSE.txt`), and a subset of the Roboto Medium font (Apache License 2.0,
   `mobile/third_party/Roboto-LICENSE.txt`). Both are in `ThirdPartyLicenses.txt`.
-  It also builds in NUMOS with its night sky data and xxHash, both unmodified. The app shows all notices under "Licences".
+  It also builds in NUMOS with its night sky data and xxHash, both unmodified, bcdec by Sergii Kudlai
+  (`mobile/third_party/bcdec/bcdec.h`, MIT) and stb_image by Sean Barrett (`include/stb/stb_image.h`, public domain), which read the textures
+  of mods. The app shows all notices under "Licences".
 
 What that means for releases:
 

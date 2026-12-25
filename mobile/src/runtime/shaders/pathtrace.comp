@@ -160,6 +160,15 @@ void describe(uint s, uint prim, vec2 bary, mat4x3 toWorld, mat4x3 toObject, flo
   float uvArea = abs((d1.x * d2.y - d1.y * d2.x) * (m.uvRow0.x * m.uvRow1.y - m.uvRow0.y * m.uvRow1.x));
   float lod = 0.5 * log2(max(uvArea, 1e-12) / max(area2, 1e-12)) + log2(max(coneWidth * h.t / max(abs(dot(ng, d)), 0.1), 1e-12));
 
+  if (m.texNormal != NO_TEXTURE && uvArea > 0.0) {     // octahedral over the hemisphere, as Remix has them
+    vec2 t1 = vec2(dot(m.uvRow0.xy, d1), dot(m.uvRow1.xy, d1)), t2 = vec2(dot(m.uvRow0.xy, d2), dot(m.uvRow1.xy, d2)); float way = t1.x * t2.y - t1.y * t2.x < 0.0 ? -1.0 : 1.0;
+    vec3 tangent = way * (e1 * t2.y - e2 * t1.y), along = way * (e2 * t1.x - e1 * t2.x); tangent -= ns * dot(ns, tangent); tangent = normalize(tangent + ns * 1e-20);
+    vec3 other = cross(ns, tangent); if (dot(other, along) < 0.0) other = -other;
+    vec2 o = sampleTexture(m.texNormal, samplerOf(m), uv, lod).rg * 2.0 - 1.0; o = vec2(o.x + o.y, o.x - o.y) * 0.5; vec3 n = normalize(vec3(o, 1.0 - abs(o.x) - abs(o.y)));
+    vec3 bent = normalize(tangent * n.x + other * n.y + ns * n.z); if (dot(bent, d) > -0.02) bent = normalize(bent - d * (dot(bent, d) + 0.02));
+    h.normal = dot(bent, ng) > 0.0 ? bent : ns;
+  }
+
   vec4 v = unpackUnorm4x8(a.color) * w.x + unpackUnorm4x8(b.color) * w.y + unpackUnorm4x8(c.color) * w.z;
   vec4 base = baseColor(m, uv, packUnorm4x8(v), lod);
   h.albedo = min(base.rgb, vec3(0.95)); h.alpha = base.a;
