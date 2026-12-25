@@ -15,7 +15,19 @@ final class Phone {
   /** The GPU's name, and what it lacks for ray tracing. The second is empty when it can. */
   private static native String[] gpu();
 
+  /** What the GPU lacks for the desktop version of Remix, for reports. */
+  private static native String full();
+
   private static String[] gpu;
+
+  static synchronized String fullRemix() {
+    try {
+      graphics();
+      return full();
+    } catch (Throwable e) {
+      return "full Remix: " + e.getMessage() + "\n";
+    }
+  }
 
   private Phone() { }
 

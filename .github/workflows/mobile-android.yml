@@ -89,3 +89,42 @@ jobs:
           $refused = $false; try { ./tools/Patch-Apk.ps1 "$t/bad.apk" -Key "$t/games.p12" } catch { $refused = $true }
           if (-not $refused) { throw 'A protected game was patched.' }
           exit 0
+
+  # The app looks here for updates. Runs after every check has passed, and only when the owner has added the signing key:
+  # MOBILE_KEY is the PKCS12 file in base64, MOBILE_KEY_PASSWORD its password. Without them nothing is published.
+  publish:
+    needs: [android, app, desktop-tests, windows-scripts]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/feat/20261224-remix-plus-mobile'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency:
+      group: mobile-publish
+    env:
+      KEY: ${{ secrets.MOBILE_KEY }}
+      PASSWORD: ${{ secrets.MOBILE_KEY_PASSWORD }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        if: env.KEY != ''
+      - uses: actions/download-artifact@v4
+        if: env.KEY != ''
+        with:
+          path: mobile/libraries
+          pattern: RemixPlusMobile-arm*
+      - name: Build, sign and publish
+        if: env.KEY != ''
+        run: |
+          mkdir -p libraries/arm64-v8a libraries/armeabi-v7a
+          for abi in arm64-v8a armeabi-v7a; do mv libraries/RemixPlusMobile-$abi/libRemixPlusMobile.so libraries/$abi/; done
+          export PATH="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1):$PATH"
+          export ANDROID_JAR="$(ls -d "$ANDROID_HOME"/platforms/android-[0-9]* | sort -V | tail -1)/android.jar"
+          base=$(sed -n 's/.*versionName="\([0-9.]*\)".*/\1/p' app/AndroidManifest.xml); code=$((1000 + GITHUB_RUN_NUMBER)); name=$base.$GITHUB_RUN_NUMBER
+          sed -i "s/versionCode=\"[0-9]*\"/versionCode=\"$code\"/; s/versionName=\"[0-9.]*\"/versionName=\"$name\"/" app/AndroidManifest.xml
+          key="$RUNNER_TEMP/key.p12"; trap 'rm -f "$key"' EXIT
+          printf %s "$KEY" | base64 -d > "$key"
+          app/build_apk.sh libraries "$key" "$PASSWORD" RemixPlusMobile.apk
+          printf '{"versionCode":%s,"versionName":"%s","size":%s,"sha256":"%s","commit":"%s"}\n' "$code" "$name" "$(stat -c %s RemixPlusMobile.apk)" "$(sha256sum RemixPlusMobile.apk | cut -d' ' -f1)" "$GITHUB_SHA" > version.json
+          cat version.json
+          gh release view mobile-latest > /dev/null 2>&1 || gh release create mobile-latest --prerelease --target "$GITHUB_SHA" --title "Remix Plus Mobile, newest build" --notes "Built from the newest commit that passed every check. The app updates itself from here."
+          gh release upload mobile-latest RemixPlusMobile.apk version.json --clobber

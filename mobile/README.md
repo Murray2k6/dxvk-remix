@@ -35,6 +35,8 @@ Change only games you are allowed to change, and keep changed copies away from o
 
 After an update of the app, games that already have Remix Plus show **Update**. That puts the new wrapper in and keeps their saves.
 
+**Updates.** When the app opens, it asks GitHub for the newest build and offers it. That is the only time it uses the internet. Builds are published by the `publish` job in `.github/workflows/mobile-android.yml`, after every check has passed. The job needs two repository secrets, and does nothing without them: `MOBILE_KEY`, the signing key file in base64, and `MOBILE_KEY_PASSWORD`.
+
 **What installing does.** The app keeps the game's original files, makes a copy with the wrapper and one manifest flag, signs it with a key made on the phone, and asks Android to swap the two. Android does not update an app to another signature, so the game is uninstalled first. **That deletes its saves and settings on the phone.** "Put the original back" reverses it, with the same loss. Uninstalling the app deletes the stored originals.
 
 **Play-protected games.** Games with Google Play's automatic protection only open as the original from the Play Store. The app lists them in a group of their own and leaves them alone.

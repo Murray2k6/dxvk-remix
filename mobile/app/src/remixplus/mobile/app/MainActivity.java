@@ -118,6 +118,7 @@ public final class MainActivity extends Activity {
       case "install": app.install(a); break;
       case "restore": app.restore(a, b); break;
       case "pick": app.pick(); break;
+      case "updateApp": app.updateApp(); break;
       case "installPicked": app.installPicked(); break;
       case "forgetPicked": app.forgetPicked(); break;
       case "update": app.update(a, b); break;

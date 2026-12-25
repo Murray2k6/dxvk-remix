@@ -31,7 +31,7 @@ Entry format:
 ## 2026-12-25
 
 ### Remix Plus Mobile 0.4: a crash fix, real textures and hands, and installing from a file
-Large scenes could crash the game on GPUs where one kind of memory serves both the GPU and uploads. Textures keep the filter and wrap mode that the game set, bodies that the game hides stay hidden, and hands and weapons with a camera of their own are traced where the game shows them. A slow first frame no longer turns ray tracing off. The app also takes an APK, its splits or a bundle, for games that are not installed, and no longer lists games with Google Play's protection as having anti-cheat. `mobile/tools/Build-App.ps1` builds the app on Windows, and `Patch-Apk.ps1` puts the wrapper into a game's APK on a PC.
+Large scenes could crash the game on GPUs where one kind of memory serves both the GPU and uploads. Textures keep the filter and wrap mode that the game set, bodies that the game hides stay hidden, and hands and weapons with a camera of their own are traced where the game shows them. A slow first frame no longer turns ray tracing off. The app also takes an APK, its splits or a bundle, for games that are not installed, and no longer lists games with Google Play's protection as having anti-cheat. `mobile/tools/Build-App.ps1` builds the app on Windows, and `Patch-Apk.ps1` puts the wrapper into a game's APK on a PC. The app can update itself from the newest GitHub build that passed every check. A copied report also says what the phone's GPU lacks for the desktop runtime.
 - Options: none.
 - Commits: `d0c4decb4` to the commit that adds this entry.
 - Docs: [mobile/README.md](../mobile/README.md), [mobile/docs/Compatibility.md](../mobile/docs/Compatibility.md)

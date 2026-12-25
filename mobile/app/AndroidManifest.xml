@@ -7,6 +7,8 @@
   <!-- Replaces a game with its patched copy. Android asks each time. -->
   <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
   <uses-permission android:name="android.permission.REQUEST_DELETE_PACKAGES" />
+  <!-- Looks for a newer version of this app on GitHub. -->
+  <uses-permission android:name="android.permission.INTERNET" />
   <!-- Restarts a game so that it loads the wrapper. -->
   <uses-permission android:name="android.permission.KILL_BACKGROUND_PROCESSES" />
   <!-- Turns the wrapper on for one game. Only adb or root can grant it. -->

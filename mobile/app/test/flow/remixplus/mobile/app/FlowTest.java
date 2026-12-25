@@ -46,11 +46,19 @@ public class FlowTest {
     pm.put("com.textbox", "Text", 0, 0, PatcherSamples.zip(new File(t, "f6.zip"), "assets/ui/box64.png", "assets/ui/textbox64.dat", "lib/arm64-v8a/libgdx.so"));
     pm.put("com.gone", "Unreadable", 0, 0, new File(t, "nothing.apk"));
     pm.put("com.android.game", "Preloaded", ApplicationInfo.FLAG_SYSTEM, 0, base);
+    File site = new File(t, "site"); site.mkdirs(); Updates.address = site.toURI().toString(); byte[] apk = Files.readAllBytes(base.toPath()); Files.write(new File(site, "RemixPlusMobile.apk").toPath(), apk);
+    StringBuilder sum = new StringBuilder(); for (byte b : java.security.MessageDigest.getInstance("SHA-256").digest(apk)) { sum.append(String.format("%02x", b)); }
+    String version = "{\"versionCode\":9,\"versionName\":\"0.9\",\"size\":" + apk.length + ",\"sha256\":\"" + sum + "\"}"; Files.write(new File(site, "version.json").toPath(), version.getBytes("UTF-8"));
+    pm.put("remixplus.mobile.app", "Remix Plus Mobile", 0, 4, PatcherSamples.zip(new File(t, "own.zip"), "classes.dex")); pm.all.get("remixplus.mobile.app").versionCode = 4;
     app = App.get(new Context()); app.show(screen); app.resumed(); settle();
     check(status("com.maze").equals("ready") && status("com.untagged").equals("ready"), "finds games, also one that does not say it is a game");
     check(status("com.mail").equals("none") && status("com.android.game").equals("none"), "leaves other apps and system apps out");
     check(status("com.winpc").equals("unsupported") && status("com.textbox").equals("ready"), "knows an app that runs PC games from one with a file called box64.png");
     check(status("com.arena").equals("blocked") && status("com.gone").equals("unsupported"), "blocks anti-cheat and anything it cannot read");
+
+    check(Updates.newer(9) == null && Updates.newer(4) != null && state().getString("newer").equals("0.9"), "finds a newer build, and none when it has the newest");
+    app.updateApp(); settle(); check(pm.installer.last != null && pm.installer.last.name.equals("remixplus.mobile.app") && Arrays.equals(pm.installer.last.files.get("base.apk").toByteArray(), apk) && state().isNull("task"), "downloads the build and hands it to Android");
+    Files.write(new File(site, "RemixPlusMobile.apk").toPath(), new byte[] { 1, 2, 3 }); pm.installer.last = null; app.updateApp(); settle(); check(pm.installer.last == null && state().getString("message").contains("damaged"), "a damaged download is not installed"); app.cancel();
 
     app.install("com.maze"); settle();
     check(state().isNull("task") && opened().isEmpty() && state().getString("message").contains("ray trace") && !new File(app(), "originals/com.maze").exists(), "changes nothing on a phone that cannot ray trace");

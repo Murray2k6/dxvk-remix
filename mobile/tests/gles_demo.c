@@ -6,7 +6,8 @@
  * REMIX_DEMO_WINDOW=NAME adds a second thread with that name. It draws a small window with a context of its own in the middle of each frame,
  * like Android's RenderThread or a web view, and its object names are the same numbers as the game's.
  * REMIX_DEMO_CLOUDS=1 adds a see-through cloud layer to the unity and ubo scenes.
- * REMIX_DEMO_HAND=1 adds a box around the camera that culls both sides, as some games hide the player, and a hand with its own field of view. */
+ * REMIX_DEMO_HAND=1 adds a box around the camera that culls both sides, as some games hide the player, and a hand with its own field of view, behind a box that the game draws first.
+ * REMIX_DEMO_MIRRORED=1 stores the same scene with z the other way round, as left-handed engines do. The picture stays the same. */
 #define _GNU_SOURCE
 #include <EGL/egl.h>
 #include <GLES3/gl3.h>
@@ -169,21 +170,23 @@ static int unityScene(int frames, const char* out, EGLDisplay d, EGLSurface surf
 static int mvpScene(int frames, const char* out, EGLDisplay d, EGLSurface surf) {
   GLuint p = program("attribute vec4 aPosition; attribute vec2 aTexCoord; attribute vec4 aColor; uniform mat4 uMVPMatrix; varying vec2 uv; varying vec4 c; void main() { gl_Position = uMVPMatrix * aPosition; uv = aTexCoord; c = aColor; }",
                      "precision mediump float; varying vec2 uv; varying vec4 c; uniform sampler2D uTexture; void main() { gl_FragColor = texture2D(uTexture, uv) * c; }");
-  V v[24]; unsigned short idx[36]; int count = cubeMesh(v, idx); static const float floorV[4][3] = { { -6, 0, 6 }, { 6, 0, 6 }, { -6, 0, -6 }, { 6, 0, -6 } }, floorT[4][2] = { { 0, 0 }, { 6, 0 }, { 0, 6 }, { 6, 6 } };
+  V v[24]; unsigned short idx[36]; int count = cubeMesh(v, idx); static float floorV[4][3] = { { -6, 0, 6 }, { 6, 0, 6 }, { -6, 0, -6 }, { 6, 0, -6 } }, floorT[4][2] = { { 0, 0 }, { 6, 0 }, { 0, 6 }, { 6, 6 } };
   unsigned short px[32 * 32]; for (int y = 0; y < 32; ++y) for (int x = 0; x < 32; ++x) px[y * 32 + x] = ((x / 16 + y / 16) & 1) ? 0xE71C : 0x9CD3; GLuint t; glGenTextures(1, &t); glBindTexture(GL_TEXTURE_2D, t); glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, 32, 32, 0, GL_RGB, GL_UNSIGNED_SHORT_5_6_5, px); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
   GLuint pos = (GLuint)glGetAttribLocation(p, "aPosition"), uv = (GLuint)glGetAttribLocation(p, "aTexCoord"), col = (GLuint)glGetAttribLocation(p, "aColor"); GLint m = glGetUniformLocation(p, "uMVPMatrix"); GLenum err = 0;
+  const float side = getenv("REMIX_DEMO_MIRRORED") ? -1 : 1; Mat flip = scale(1, 1, side); for (int i = 0; i < 24; ++i) v[i].p[2] *= side; for (int i = 0; i < 4; ++i) floorV[i][2] *= side;
   for (int f = 0; f < frames; ++f) {
     float q = f < frames / 2 ? f / (float)(frames / 2) : 1, a = .3f + q * .5f, eye[3] = { sinf(a) * 6, 2.5f, cosf(a) * 6 }, at[3] = { 0, .5f, 0 }; Mat vp = mul(perspective(.9f, W / (float)H, .1f, 100), lookAt(eye, at));
     glViewport(0, 0, W, H); glClearColor(.4f, .6f, .9f, 1); glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT); glEnable(GL_DEPTH_TEST); glEnable(GL_CULL_FACE); glUseProgram(p); glBindTexture(GL_TEXTURE_2D, t); glBindBuffer(GL_ARRAY_BUFFER, 0);
     glEnableVertexAttribArray(pos); glEnableVertexAttribArray(uv); glDisableVertexAttribArray(col); glVertexAttrib4f(col, 1, 1, 1, 1);
-    glVertexAttribPointer(pos, 3, GL_FLOAT, GL_FALSE, 12, floorV); glVertexAttribPointer(uv, 2, GL_FLOAT, GL_FALSE, 8, floorT); glUniformMatrix4fv(m, 1, GL_FALSE, vp.m); glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+    glVertexAttribPointer(pos, 3, GL_FLOAT, GL_FALSE, 12, floorV); glVertexAttribPointer(uv, 2, GL_FLOAT, GL_FALSE, 8, floorT); glUniformMatrix4fv(m, 1, GL_FALSE, mul(vp, flip).m); glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
     static const float tint[3][4] = { { 1, .25f, .2f, 1 }, { .2f, .8f, .3f, 1 }, { .25f, .4f, 1, 1 } }; glVertexAttribPointer(pos, 3, GL_FLOAT, GL_FALSE, sizeof(V), v[0].p); glVertexAttribPointer(uv, 2, GL_FLOAT, GL_FALSE, sizeof(V), v[0].t);
     otherWindow();
-    for (int i = 0; i < 3; ++i) { glVertexAttrib4fv(col, tint[i]); Mat w = mul(translate(i * 1.8f - 1.8f, .5f + .2f * i, i * -.6f), mul(rotateY(i * .6f), scale(1, 1 + .4f * i, 1))), mvp = mul(vp, w); glUniformMatrix4fv(m, 1, GL_FALSE, mvp.m); glDrawElements(GL_TRIANGLES, count, GL_UNSIGNED_SHORT, idx); }
+    for (int i = 0; i < 3; ++i) { glVertexAttrib4fv(col, tint[i]); Mat w = mul(translate(i * 1.8f - 1.8f, .5f + .2f * i, i * -.6f), mul(rotateY(i * .6f), scale(1, 1 + .4f * i, 1))), mvp = mul(vp, w); glUniformMatrix4fv(m, 1, GL_FALSE, mul(mvp, flip).m); glDrawElements(GL_TRIANGLES, count, GL_UNSIGNED_SHORT, idx); }
     if (getenv("REMIX_DEMO_HAND")) {
       Mat body = mul(vp, translate(eye[0], eye[1], eye[2])), hand = mul(perspective(.6f, W / (float)H, .01f, 10), mul(translate(.35f, -.25f, -1.6f), mul(rotateY(.7f), scale(.2f, .2f, .5f)))); static const float skin[4] = { .9f, .6f, .4f, 1 };
-      glVertexAttrib4fv(col, skin); glCullFace(GL_FRONT_AND_BACK); glUniformMatrix4fv(m, 1, GL_FALSE, body.m); glDrawElements(GL_TRIANGLES, count, GL_UNSIGNED_SHORT, idx); glCullFace(GL_BACK);
-      glClear(GL_DEPTH_BUFFER_BIT); glUniformMatrix4fv(m, 1, GL_FALSE, hand.m); glDrawElements(GL_TRIANGLES, count, GL_UNSIGNED_SHORT, idx);
+      glVertexAttrib4fv(col, skin); glCullFace(GL_FRONT_AND_BACK); glUniformMatrix4fv(m, 1, GL_FALSE, mul(body, flip).m); glDrawElements(GL_TRIANGLES, count, GL_UNSIGNED_SHORT, idx); glCullFace(GL_BACK);
+      Mat wall = mul(perspective(.9f, W / (float)H, .1f, 100), mul(translate(.31f, -.2f, -.9f), scale(.12f, .12f, .12f))); glVertexAttrib4fv(col, tint[2]); glUniformMatrix4fv(m, 1, GL_FALSE, mul(wall, flip).m); glDrawElements(GL_TRIANGLES, count, GL_UNSIGNED_SHORT, idx); glVertexAttrib4fv(col, skin);
+      glClear(GL_DEPTH_BUFFER_BIT); glUniformMatrix4fv(m, 1, GL_FALSE, mul(hand, flip).m); glDrawElements(GL_TRIANGLES, count, GL_UNSIGNED_SHORT, idx);
     }
     ui(); GLenum e = firstError(); if (e && !err) { err = e; printf("GL error 0x%X in frame %d\n", e, f); }
     if (f == frames - 1) save(out);

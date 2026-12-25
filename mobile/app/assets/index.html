@@ -99,6 +99,7 @@ function draw() {
   else out.push(el('p.dim', `${state.gpu} can ray trace.`));
   out.push(buttons(!state.gpuLacks && button('Choose an APK file', () => act('pick'), false, waiting()), button('See which devices work', () => act('devices'))));
 
+  if (state.newer && !state.busy) out.push(box(el('h2', `Version ${state.newer} is ready`), el('p.dim.small', 'Your games stay as they are. After the update, tap Update in a game to give it the new version.'), buttons(button('Update the app', () => act('updateApp'), true, waiting() || !state.canInstall))));
   if (state.message) out.push(box(el(state.messageIsError ? 'p.bad' : 'p', state.message)));
   if (state.busy) {
     const bar = el('progress', null, { max: 100 });

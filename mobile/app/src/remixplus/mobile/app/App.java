@@ -52,6 +52,9 @@ final class App {
   /** The files somebody picked, copied into this app, and what they are. */
   private List<File> pickedFiles;
   private JSONObject picked;
+  /** A newer build of this app, or null. */
+  private JSONObject newer;
+  private boolean askedForUpdates;
 
   static synchronized App get(Context c) {
     if (only == null) {
@@ -81,6 +84,55 @@ final class App {
   void resumed() {
     reconcile();
     scan();
+    lookForUpdates();
+  }
+
+  /** Once per start. Without a connection, nothing is said. */
+  private void lookForUpdates() {
+    if (askedForUpdates) {
+      return;
+    }
+    askedForUpdates = true;
+    new Thread(new Runnable() {
+      @Override public void run() {
+        try {
+          JSONObject v = Updates.newer(games.info(context.getPackageName()).versionCode);
+          synchronized (App.this) {
+            newer = v;
+          }
+          changed();
+        } catch (Exception e) {
+          // Offline, or no build has been published yet.
+        }
+      }
+    }).start();
+  }
+
+  void updateApp() {
+    final JSONObject v = newer;
+    if (v == null) {
+      return;
+    }
+    run("Downloading Remix Plus Mobile " + v.optString("versionName"), new Work() {
+      @Override public void run() throws Exception {
+        String own = context.getPackageName();
+        File folder = installer.patched(own);
+        Installer.delete(folder);
+        if (!folder.mkdirs()) {
+          throw new IOException("Could not create a folder for the download.");
+        }
+        try {
+          Updates.download(v, new File(folder, "base.apk"), new Patcher.Progress() {
+            @Override public void at(int n) {
+              busy("Downloading Remix Plus Mobile " + v.optString("versionName"), n);
+            }
+          });
+          installer.install(new JSONObject().put("package", own).put("restore", false));
+        } finally {
+          Installer.delete(folder);
+        }
+      }
+    });
   }
 
   /** Closes a task whose installation finished while this app was not running. */
@@ -166,6 +218,7 @@ final class App {
       }
       s.put("games", list).put("kept", kept).put("scanning", scanning).put("busy", busy).put("percent", percent).put("message", message).put("messageIsError", messageIsError).put("task", task == null ? JSONObject.NULL : task);
       s.put("gpu", graphics == null ? "" : graphics[0]).put("gpuLacks", graphics == null ? JSONObject.NULL : graphics[1]);
+      s.put("newer", newer == null ? "" : newer.optString("versionName"));
       s.put("picked", picked == null ? JSONObject.NULL : picked.put("installed", games.info(picked.getString("package")) != null));
       s.put("canTurnOn", Phone.canTurnOn(context)).put("canInstall", Phone.canInstall(context)).put("root", Phone.hasRoot());
       s.put("command", "adb shell pm grant " + context.getPackageName() + " " + Phone.PERMISSION);
@@ -492,7 +545,7 @@ final class App {
     JSONObject g = found.get(packageName);
     String said = reports.getString(packageName, "");
     return (g == null ? "" : g.optString("name") + " " + g.optString("version") + ", " + (g.optString("engine").isEmpty() ? "unknown engine" : g.optString("engine")) + "\n") + packageName + "\n"
-        + Build.MANUFACTURER + " " + Build.MODEL + ", Android " + Build.VERSION.RELEASE + ", " + (graphics == null ? "" : graphics[0]) + "\n" + (said.isEmpty() ? "The wrapper did not report from the game." : said);
+        + Build.MANUFACTURER + " " + Build.MODEL + ", Android " + Build.VERSION.RELEASE + ", " + (graphics == null ? "" : graphics[0]) + "\n" + Phone.fullRemix() + (said.isEmpty() ? "The wrapper did not report from the game." : said);
   }
 
   /** Opens the list of devices in the browser. */
