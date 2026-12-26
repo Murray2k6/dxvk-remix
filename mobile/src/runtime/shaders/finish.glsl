@@ -1,0 +1,30 @@
+// The last steps from the scene's light to the screen's colors, for the picture in the traced size and for the one in full detail.
+// The bloom lies behind the light meter's sums, at a quarter of the traced size. The position is in traced pixels.
+vec3 bloomAt(vec2 p) {
+  ivec2 size = ivec2(F.size.xy + 3u) / 4; p = p / 4.0 - 0.5; ivec2 i = ivec2(floor(p)); vec2 f = p - vec2(i); vec3 sum = vec3(0.0);
+  for (int k = 0; k < 4; ++k) {
+    ivec2 o = ivec2(k & 1, k >> 1), q = clamp(i + o, ivec2(0), size - 1); uint at = F.size.x * F.size.y + 4u + uint(q.y * size.x + q.x) * 2u;
+    sum += (o.x == 1 ? f.x : 1.0 - f.x) * (o.y == 1 ? f.y : 1.0 - f.y) * vec3(unpackHalf2x16(pixels[at]), unpackHalf2x16(pixels[at + 1u]).x);
+  }
+  return sum;
+}
+// Where red (xy) and blue (zw) come from: they bend apart towards the edge, as in Remix's lens effects.
+vec4 lensSpread(vec2 middle) {
+  float d = dot(middle, middle) * 0.5; vec2 spread = 1.0 + F.lens.x * vec2(1.0, float(F.size.x) / float(F.size.y)) * (1.0 - max(0.0, 1.0 - d * (1.0 - F.lens.y)));
+  vec2 half_ = vec2(F.size.xy) * 0.5; return vec4((middle / spread + 1.0) * half_, (middle * spread + 1.0) * half_);
+}
+// Middle: the position on the screen from -1 to 1.
+vec3 finish(vec3 c, vec2 middle, ivec2 p) {
+  c *= F.params.x;
+  if (F.glow.y > 0.0) c += bloomAt((middle * 0.5 + 0.5) * vec2(F.size.xy)) * F.glow.y * 0.35;
+  if (F.lens.z > 0.0) {
+    vec2 ndc = middle * (F.size.x > F.size.y ? vec2(float(F.size.x) / float(F.size.y), 1.0) : vec2(1.0, float(F.size.y) / float(F.size.x)));
+    float dark = (1.0 - F.glow.x) * smoothstep(F.lens.w, max(length(vec2(max(F.size.x, F.size.y), min(F.size.x, F.size.y))) / float(min(F.size.x, F.size.y)), F.lens.w + 1e-3), length(ndc)); c *= max(0.0, 1.0 - dark * dark * F.lens.z);
+  }
+  // Luminance roll-off above 0.6, so mid-tones keep the game's own contrast.
+  float peak = max(c.r, max(c.g, c.b));
+  if (peak > 0.6) { float t = 0.6 + 0.4 * (1.0 - exp(-(peak - 0.6) / 0.4)); vec3 s = c * (t / peak); c = mix(s, vec3(t), clamp((peak - 1.0) * 0.05, 0.0, 0.6)); }
+  c = mix(c * 12.92, 1.055 * pow(max(c, vec3(0.0031308)), vec3(1.0 / 2.4)) - 0.055, step(vec3(0.0031308), c));
+  seedRng(uvec2(p), 7u);
+  return c + (rnd() - 0.5) / 255.0;
+}

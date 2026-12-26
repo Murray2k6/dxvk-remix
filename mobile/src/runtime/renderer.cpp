@@ -30,6 +30,9 @@ const uint32_t kComposeSpv[] = {
 const uint32_t kBloomSpv[] = {
 #include "bloom.comp.inc"
 };
+const uint32_t kDetailSpv[] = {
+#include "detail.comp.inc"
+};
 // The same shaders for GPUs without ray tracing hardware: "soft" with storage images, "screen" with one buffer in their place.
 const uint32_t kTraceSoftSpv[] = {
 #include "pathtrace.soft.inc"
@@ -46,6 +49,9 @@ const uint32_t kComposeSoftSpv[] = {
 const uint32_t kBloomSoftSpv[] = {
 #include "bloom.soft.inc"
 };
+const uint32_t kDetailSoftSpv[] = {
+#include "detail.soft.inc"
+};
 const uint32_t kTraceScreenSpv[] = {
 #include "pathtrace.screen.inc"
 };
@@ -60,6 +66,9 @@ const uint32_t kComposeScreenSpv[] = {
 };
 const uint32_t kBloomScreenSpv[] = {
 #include "bloom.screen.inc"
+};
+const uint32_t kDetailScreenSpv[] = {
+#include "detail.screen.inc"
 };
 const char* const kExtensions[] = { VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME, VK_KHR_RAY_QUERY_EXTENSION_NAME, VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME };
 constexpr uint32_t kStorageImages = 10;
@@ -440,6 +449,7 @@ bool Renderer::ready(bool wait) {
     RPM_JOB(kTrace, -1); RPM_JOB(kTemporal, -1); RPM_JOB(kCompose, 0); RPM_JOB(kCompose, 1);
     for (uint32_t i = 0; i < m_atrous.size(); ++i) RPM_JOB(kAtrous, int32_t(i));
     for (uint32_t i = 0; i < 4; ++i) RPM_JOB(kBloom, int32_t(i));
+    for (uint32_t i = 0; i < 2; ++i) RPM_JOB(kDetail, int32_t(i));
 #undef RPM_JOB
     { std::lock_guard<std::mutex> l(g_cacheLock); b.path = g_cachePath; }
     const std::vector<char> old = b.path.empty() ? std::vector<char>() : readCache(b.path, m_props); b.oldSize = old.size();
@@ -454,7 +464,7 @@ bool Renderer::ready(bool wait) {
   b.join();
   if (b.failed) { check(VkResult(b.failed.load()), "vkCreateComputePipelines"); m_lost = true; return true; }
   size_t i = 0; auto take = [&](VkPipeline& out) { std::swap(out, b.jobs[i++].pipeline); };
-  take(m_trace); take(m_temporal); take(m_compose[0]); take(m_compose[1]); for (VkPipeline& p : m_atrous) take(p); for (VkPipeline& p : m_bloom) take(p);
+  take(m_trace); take(m_temporal); take(m_compose[0]); take(m_compose[1]); for (VkPipeline& p : m_atrous) take(p); for (VkPipeline& p : m_bloom) take(p); for (VkPipeline& p : m_detail) take(p);
   logf("the ray tracing shaders are ready after %.1f s%s", std::chrono::duration<double>(std::chrono::steady_clock::now() - b.started).count(), b.oldSize > sizeof(VkPipelineCacheHeaderVersionOne) ? ", with those of the last run" : "");
   m_build.reset(); m_pipelinesReady = true; return true;
 }
@@ -470,7 +480,7 @@ void Renderer::shutdown() {
     for (Image* i : { &m_light, &m_albedo, &m_base, &m_normal[0], &m_normal[1], &m_motion, &m_history[0], &m_history[1], &m_ping, &m_pong }) destroyImage(*i);
     if (m_tlas) m_destroyAS(m_dev, m_tlas, nullptr);
     for (Buffer* b : { &m_output[0], &m_output[1], &m_frameBuf, &m_surfaceBuf, &m_materialBuf, &m_lightBuf, &m_instanceBuf, &m_scratch, &m_tlasBuf, &m_scene.buffer, &m_texels.buffer, &m_screen }) destroyBuffer(*b);
-    for (VkPipeline p : { m_trace, m_temporal, m_compose[0], m_compose[1], m_bloom[0], m_bloom[1], m_bloom[2], m_bloom[3] }) if (p) vkDestroyPipeline(m_dev, p, nullptr);
+    for (VkPipeline p : { m_trace, m_temporal, m_compose[0], m_compose[1], m_bloom[0], m_bloom[1], m_bloom[2], m_bloom[3], m_detail[0], m_detail[1] }) if (p) vkDestroyPipeline(m_dev, p, nullptr);
     for (VkPipeline p : m_atrous) if (p) vkDestroyPipeline(m_dev, p, nullptr);
     if (m_descPool) vkDestroyDescriptorPool(m_dev, m_descPool, nullptr);
     if (m_layout) vkDestroyPipelineLayout(m_dev, m_layout, nullptr);
@@ -873,17 +883,17 @@ bool Renderer::recordTlas(const FrameInput& in) {
   return true;
 }
 
-bool Renderer::resize(uint32_t w, uint32_t h) {
-  if (w == m_width && h == m_height) return true;
+bool Renderer::resize(uint32_t w, uint32_t h, uint32_t detailWidth, uint32_t detailHeight) {
+  if (w == m_width && h == m_height && detailWidth == m_detailWidth && detailHeight == m_detailHeight) return true;
   Image* all[] = { &m_light, &m_albedo, &m_base, &m_normal[0], &m_normal[1], &m_motion, &m_history[0], &m_history[1], &m_ping, &m_pong };
   for (Image* i : all) destroyImage(*i);
   m_width = m_height = 0;
   if (!m_images) { destroyBuffer(m_screen); if (!createBuffer(VkDeviceSize(w) * h * 8 * kStorageImages, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, MemKind::Gpu, m_screen)) return false; }
   else for (Image* i : all) if (!createImage(w, h, 1, i == &m_albedo ? VK_FORMAT_R8G8B8A8_UNORM : VK_FORMAT_R16G16B16A16_SFLOAT, VK_IMAGE_USAGE_STORAGE_BIT, *i)) return false;
-  // The light meter's sums follow the pixels, and then two pictures of a quarter of the size for the bloom.
-  for (Buffer& b : m_output) { destroyBuffer(b); if (!createBuffer(VkDeviceSize(w) * h * 4 + kMeterBytes + VkDeviceSize((w + 3) / 4) * ((h + 3) / 4) * 16, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, MemKind::Readback, b)) return false; }
+  // The light meter's sums follow the pixels, and then two pictures of a quarter of the size for the bloom, then the one in full detail.
+  for (Buffer& b : m_output) { destroyBuffer(b); if (!createBuffer(VkDeviceSize(w) * h * 4 + kMeterBytes + VkDeviceSize((w + 3) / 4) * ((h + 3) / 4) * 16 + VkDeviceSize(detailWidth) * detailHeight * 4, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, MemKind::Readback, b)) return false; }
   m_done = {};
-  m_width = w; m_height = h; m_imagesNew = true; m_resetHistory = true;
+  m_width = w; m_height = h; m_detailWidth = detailWidth; m_detailHeight = detailHeight; m_imagesNew = true; m_resetHistory = true;
   m_sky->forgetImages();
   return true;
 }
@@ -945,9 +955,11 @@ bool Renderer::beginSky(FrameInput& in) {
 
 bool Renderer::render(FrameInput& in) {
   ScopedCpuProfileZoneN("Record the frame");
-  if (!m_pipelinesReady || m_lost || !resize(in.width, in.height)) return false;
+  if (!m_pipelinesReady || m_lost || !resize(in.width, in.height, in.detailWidth, in.detailHeight)) return false;
   if (m_resetHistory) in.frame.counts[3] |= kFlagReset;
   in.frame.size[0] = in.width; in.frame.size[1] = in.height; in.frame.counts[2] = uint32_t(m_next);
+  const uint32_t detailAt = in.detailWidth ? in.width * in.height + uint32_t(kMeterBytes / 4) + ((in.width + 3) / 4) * ((in.height + 3) / 4) * 4 : 0;
+  in.frame.detail[0] = in.detailWidth; in.frame.detail[1] = in.detailHeight; in.frame.detail[2] = detailAt;
   VkCommandBufferBeginInfo bi{ VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, nullptr, VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT, nullptr };
   if (m_queries) profile::beginGpu(m_phys, m_dev, m_queue, m_cmd);
   if (!check(vkBeginCommandBuffer(m_cmd, &bi), "vkBeginCommandBuffer")) return false;
@@ -1000,13 +1012,14 @@ bool Renderer::render(FrameInput& in) {
   vkCmdFillBuffer(m_cmd, m_output[m_next & 1].handle, VkDeviceSize(in.width) * in.height * 4, kMeterBytes, 0);
   barrier(VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, C, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
   { ScopedGpuProfileZone(m_cmd, "Compose"); dispatch(m_compose[passes & 1]); }
+  if (detailAt) { ScopedGpuProfileZone(m_cmd, "Full detail"); dispatch(m_detail[passes & 1], in.detailWidth, in.detailHeight); }
   barrier(C, VK_ACCESS_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_HOST_BIT, VK_ACCESS_HOST_READ_BIT);
   if (m_queries) vkCmdWriteTimestamp(m_cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, m_queries, 1);
   if (!check(vkEndCommandBuffer(m_cmd), "vkEndCommandBuffer")) return false;
   vkResetFences(m_dev, 1, &m_fence);
   VkSubmitInfo si{ VK_STRUCTURE_TYPE_SUBMIT_INFO }; si.commandBufferCount = 1; si.pCommandBuffers = &m_cmd;
   if (!check(vkQueueSubmit(m_queue, 1, &si, m_fence), "vkQueueSubmit")) { m_lost = true; return false; }
-  m_pendingScale = sky ? m_radianceScale : 1.0f; m_inFlight = true; m_submitted = std::chrono::steady_clock::now(); m_pending = { m_next++, in.width, in.height }; m_resetHistory = false;
+  m_pendingScale = sky ? m_radianceScale : 1.0f; m_inFlight = true; m_submitted = std::chrono::steady_clock::now(); m_pending = { m_next++, in.width, in.height, in.detailWidth, in.detailHeight, detailAt }; m_resetHistory = false;
   ProfilerFrameN("Traced frame"); ProfilerPlotValueI64("Traced pixels", int64_t(in.width) * in.height); ProfilerPlotValueI64("Traced objects", in.instances.size()); ProfilerPlotValueI64("Lights", in.lights.size());
   if (in.sync) finishFrame();
   return !m_lost;

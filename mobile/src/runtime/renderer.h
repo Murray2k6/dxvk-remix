@@ -61,6 +61,7 @@ struct GpuFrame {
   float meter[4];                        // auto exposure: weight of the middle, sky brightness that starts and ends to count, weight of the sky
   float lens[4], glow[4], surface[4], surface2[4]; uint32_t modes[4];   // see common.glsl
   uint32_t tables[4], soft[4];           // without ray tracing hardware: where things begin in the scene buffer
+  uint32_t detail[4];                    // the picture in full detail: its size, and where it begins in the output
 };
 static_assert(sizeof(GpuSurface) == 80 && sizeof(GpuMaterial) == 128 && sizeof(GpuLight) == 96, "std430 layouts");
 
@@ -75,6 +76,7 @@ struct FrameInput {
   GpuFrame frame;                        // size and counts are completed by render()
   std::vector<GpuSurface> surfaces; std::vector<GpuMaterial> materials; std::vector<GpuLight> lights; std::vector<InstanceInput> instances;
   uint32_t width, height, denoisePasses;
+  uint32_t detailWidth = 0, detailHeight = 0; // the size in which surfaces are drawn once more, with the light of the traced picture (0: not)
   bool sync;
   bool numos = false; SkyInput sky;      // the sky's camera, settings and weather
   float exposure = 1;                    // the picture is multiplied by this
@@ -118,9 +120,9 @@ public:
   void buildMeshes(uint32_t triangleBudget);           // starts the frame: picks the meshes to build this time
   bool render(FrameInput& input);
 
-  const void* framePixels() const { return m_done.index ? m_output[m_done.index & 1].map : nullptr; }
-  uint32_t frameWidth() const { return m_done.width; }
-  uint32_t frameHeight() const { return m_done.height; }
+  const void* framePixels() const { return m_done.index ? static_cast<const uint32_t*>(m_output[m_done.index & 1].map) + m_done.detailAt : nullptr; }
+  uint32_t frameWidth() const { return m_done.detailAt ? m_done.detailWidth : m_done.width; }
+  uint32_t frameHeight() const { return m_done.detailAt ? m_done.detailHeight : m_done.height; }
   uint64_t frameIndex() const { return m_done.index; }
   float gpuMs() const { return m_gpuMs; }
   uint64_t memoryBytes() const { return m_memoryBytes; }
@@ -132,7 +134,7 @@ private:
   struct Block { VkDeviceMemory memory; VkDeviceSize size; void* map; std::vector<Range> free; };
   struct Pool { uint32_t type; bool image; std::vector<Block> blocks; };
   struct Upload { Texture* texture; Buffer staging; std::vector<VkBufferImageCopy> regions; bool generate; };
-  struct FrameId { uint64_t index = 0; uint32_t width = 0, height = 0; };
+  struct FrameId { uint64_t index = 0; uint32_t width = 0, height = 0, detailWidth = 0, detailHeight = 0, detailAt = 0; };
 
   bool check(VkResult r, const char* what);
   bool allocate(const VkMemoryRequirements& req, MemKind kind, bool image, Allocation& out);
@@ -145,7 +147,7 @@ private:
   struct PipelineBuild;
   bool createLayouts();
   uint64_t frameTimeLeft() const;
-  bool resize(uint32_t w, uint32_t h);
+  bool resize(uint32_t w, uint32_t h, uint32_t detailWidth, uint32_t detailHeight);
   void writeFrameDescriptors();
   void finishFrame();
   void later(std::function<void()> fn) { m_trash.push_back(std::move(fn)); }
@@ -174,10 +176,10 @@ private:
   VkDescriptorSetLayout m_setLayout = VK_NULL_HANDLE; VkPipelineLayout m_layout = VK_NULL_HANDLE; VkDescriptorPool m_descPool = VK_NULL_HANDLE; VkDescriptorSet m_sets[2]{};
   VkSampler m_samplers[8]{};
   std::shared_ptr<PipelineBuild> m_build; std::chrono::steady_clock::time_point m_submitted{}; bool m_pipelinesReady = false;
-  VkPipeline m_trace = VK_NULL_HANDLE, m_temporal = VK_NULL_HANDLE, m_compose[2]{}, m_bloom[4]{}; std::array<VkPipeline, 5> m_atrous{};
+  VkPipeline m_trace = VK_NULL_HANDLE, m_temporal = VK_NULL_HANDLE, m_compose[2]{}, m_bloom[4]{}, m_detail[2]{}; std::array<VkPipeline, 5> m_atrous{};
 
   bool m_soft = false, m_images = true; Arena m_scene, m_texels; uint32_t m_tablesAt = 0, m_tablesWords = 0; Buffer m_screen; std::vector<uint32_t> m_textureTable; bool m_full = false;
-  uint32_t m_width = 0, m_height = 0;
+  uint32_t m_width = 0, m_height = 0, m_detailWidth = 0, m_detailHeight = 0;
   std::unique_ptr<NumosSky> m_sky; Image m_environment, m_cloudShadow; float m_radianceScale = 1, m_pendingScale = 1; Meter m_meter;
   Image m_light, m_albedo, m_base, m_normal[2], m_motion, m_history[2], m_ping, m_pong; bool m_imagesNew = false;
   Buffer m_output[2], m_frameBuf, m_surfaceBuf, m_materialBuf, m_lightBuf, m_instanceBuf, m_scratch, m_tlasBuf;

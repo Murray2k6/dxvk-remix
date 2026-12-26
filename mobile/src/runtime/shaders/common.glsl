@@ -41,6 +41,7 @@ layout(set = 0, binding = 0, std140) uniform Frame {
   uvec4 modes;       // MODE_*, the debug view, bounces before a path may end early, how far the bloom reaches
   uvec4 tables;      // without ray tracing hardware: where surfaces, materials, lights and instances begin in the scene buffer
   uvec4 soft;        // the same for the upper tree: its first link, its nodes, and the table of textures
+  uvec4 detail;      // width and height of the picture in full detail, and where it begins in the output (0: none)
 } F;
 
 #ifdef SOFT_RT
