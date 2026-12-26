@@ -35,6 +35,7 @@
 
 constexpr const char* kWrapperVersion = "0.7.2";
 namespace rpm { void logf(const char* fmt, ...) __attribute__((format(printf, 1, 2))); void markPosedMesh(remixapi_MeshHandle mesh); bool canPresentWithin(uint32_t milliseconds); }
+namespace rpm { uint64_t frameWithoutDetail(); }
 using rpm::logf;
 
 namespace {
@@ -128,6 +129,7 @@ struct Context {
   std::unordered_map<GLuint, Fbo> fbos; bool blend = false, depthTest = false, depthMask = true, cull = false, colorMask = true; GLenum src = GL_ONE, dst = GL_ZERO, cullFace = GL_BACK, frontFace = GL_CCW;
   GLint viewport[4] = {};
   GLuint overlayProgram = 0, copyProgram = 0, overlayTexture = 0, copyFbo = 0, copyTexture = 0; GLint copySrgb = -1; GLuint copyArrayProgram = 0, copySampler = 0; GLint copyArraySrgb = -1, copyArrayLayer = -1; int overlayW = 0, overlayH = 0, copySize = 0;
+  GLuint detailProgram = 0, detailTexture[2] = {}; GLint detailSize = -1, detailLevel = -1; int detailW[2] = {}, detailH[2] = {}; uint64_t detailFrame[2] = {}; bool noDetail = false;   // the game's own picture of a frame that is being traced
   GLuint menuProgram = 0, menuFont = 0; GLint menuScale = -1; unsigned menuFontVersion = 0;
   bool front = false; GLuint clearedFbo = 0;                          // the depth was cleared after 3D draws: a hand or weapon follows
   std::vector<std::pair<GLuint, GLsizeiptr>> captureBuffers; size_t captureUsed = 0;
@@ -674,6 +676,16 @@ const char* const kCopyArrayVs = "#version 300 es\nin vec2 p; out highp vec2 uv;
 const char* const kCopyArrayFs = "#version 300 es\nprecision highp float; in highp vec2 uv; out vec4 o; uniform highp sampler2DArray t; uniform float srgb, layer; void main() { vec4 c = texture(t, vec3(uv, layer));"
   " if (srgb > 0.5) c.rgb = mix(c.rgb * 12.92, 1.055 * pow(max(c.rgb, vec3(0.0031308)), vec3(1.0 / 2.4)) - 0.055, step(vec3(0.0031308), c.rgb)); o = c; }";
 
+// The traced picture is small. What the game has drawn at the same moment tells where its edges are, and has the textures in full size.
+// So each traced pixel counts by how much the game's picture is alike there, and is scaled by how much this spot differs from it.
+const char* const kDetailVs = "#version 300 es\nin vec2 p; out highp vec2 uv; void main() { uv = p * 0.5 + 0.5; gl_Position = vec4(p, 0.0, 1.0); }";
+const char* const kDetailFs = "#version 300 es\nprecision highp float; in highp vec2 uv; out vec4 o; uniform highp sampler2D t, game; uniform vec2 size; uniform float level;\n"
+  "void main() { vec2 at = vec2(uv.x, 1.0 - uv.y) * size - 0.5, f = fract(at); ivec2 corner = ivec2(floor(at)), last = ivec2(size) - 1; vec3 here = textureLod(game, uv, 0.0).rgb, sum = vec3(0.0); float total = 0.0;\n"
+  " for (int k = 0; k < 4; ++k) { ivec2 s = ivec2(k & 1, k >> 1), q = clamp(corner + s, ivec2(0), last); vec2 there = (vec2(q) + 0.5) / size; vec3 traced = texelFetch(t, q, 0).rgb, there_ = textureLod(game, vec2(there.x, 1.0 - there.y), level).rgb, d = here - there_;\n"
+  "  float w = (mix(1.0 - f.x, f.x, float(s.x)) * mix(1.0 - f.y, f.y, float(s.y)) + 0.02) * (exp(-dot(d, d) * 40.0) + 1e-4);\n"
+  "  sum += w * traced * traced * clamp((here * here + 0.02) / (there_ * there_ + 0.02), 0.25, 4.0); total += w; }\n"
+  " o = vec4(sqrt(sum / total), 1.0); }";
+
 GLuint buildProgram(const char* fs, const char* vs = kQuadVs) {
   GLuint p = GLR(glCreateProgram)();
   for (auto [type, src] : { std::pair{ GLenum(GL_VERTEX_SHADER), vs }, { GLenum(GL_FRAGMENT_SHADER), fs } }) { GLuint s = GLR(glCreateShader)(type); next_glShaderSource(s, 1, &src, nullptr); GLR(glCompileShader)(s); next_glAttachShader(p, s); GLR(glDeleteShader)(s); }
@@ -873,6 +885,24 @@ bool handTransform(const Record& r, const float* viewProj, const float* view, co
   return true;
 }
 
+// Keeps the game's own picture of the frame that has just been handed over, until that is traced.
+void keepDetail(Context& c) {
+  const uint64_t frame = rpm::frameWithoutDetail();
+  if (!frame || c.version < 3 || c.noDetail || g_config.skipRaster) return;
+  StateGuard guard(c); const int slot = int(frame & 1);
+  if (!c.detailTexture[slot]) GLR(glGenTextures)(1, &c.detailTexture[slot]);
+  next_glBindFramebuffer(GL_READ_FRAMEBUFFER, g_target.fbo); next_glBindTexture(GL_TEXTURE_2D, c.detailTexture[slot]);
+  if (c.detailW[slot] == g_surfaceW && c.detailH[slot] == g_surfaceH) next_glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, g_target.area[0], g_target.area[1], g_surfaceW, g_surfaceH);
+  else {
+    while (GLR(glGetError)() != GL_NO_ERROR) {}
+    next_glCopyTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, g_target.area[0], g_target.area[1], g_surfaceW, g_surfaceH, 0);
+    if (GLR(glGetError)() != GL_NO_ERROR) { c.noDetail = true; logf("the game's picture cannot be copied, so a low resolution looks coarse"); return; }   // such as one with several samples
+    for (auto [k, v] : { std::pair{ GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR }, { GL_TEXTURE_MAG_FILTER, GL_LINEAR }, { GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE }, { GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE } }) next_glTexParameteri(GL_TEXTURE_2D, GLenum(k), v);
+    c.detailW[slot] = g_surfaceW; c.detailH[slot] = g_surfaceH;
+  }
+  GLR(glGenerateMipmap)(GL_TEXTURE_2D); c.detailFrame[slot] = frame;
+}
+
 // Puts the newest traced picture over the scene. Returns whether there is one.
 bool showPicture(Context& c) {
   ScopedCpuProfileZoneN("Show the picture");
@@ -885,7 +915,14 @@ bool showPicture(Context& c) {
     next_glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, GLsizei(f.width), GLsizei(f.height), 0, GL_RGBA, GL_UNSIGNED_BYTE, f.pixels); c.overlayW = int(f.width); c.overlayH = int(f.height);
     for (auto [k, v] : { std::pair{ GL_TEXTURE_MIN_FILTER, GL_LINEAR }, { GL_TEXTURE_MAG_FILTER, GL_LINEAR }, { GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE }, { GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE } }) GLR(glTexParameteri)(GL_TEXTURE_2D, GLenum(k), v);
   } else next_glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, GLsizei(f.width), GLsizei(f.height), GL_RGBA, GL_UNSIGNED_BYTE, f.pixels);
-  next_glBindFramebuffer(GL_FRAMEBUFFER, g_target.fbo); next_glUseProgram(c.overlayProgram); next_glViewport(g_target.area[0], g_target.area[1], g_surfaceW, g_surfaceH); guard.quad();
+  next_glBindFramebuffer(GL_FRAMEBUFFER, g_target.fbo); next_glViewport(g_target.area[0], g_target.area[1], g_surfaceW, g_surfaceH);
+  const int slot = int(f.frameIndex & 1);
+  if (!c.detailTexture[slot] || c.detailFrame[slot] != f.frameIndex || c.detailW[slot] <= int(f.width)) { next_glUseProgram(c.overlayProgram); guard.quad(); return true; }
+  if (!c.detailProgram) { c.detailProgram = buildProgram(kDetailFs, kDetailVs); next_glUniform1i(GLR(glGetUniformLocation)(c.detailProgram, "game"), 1); c.detailSize = GLR(glGetUniformLocation)(c.detailProgram, "size"); c.detailLevel = GLR(glGetUniformLocation)(c.detailProgram, "level"); }
+  next_glUseProgram(c.detailProgram); GLR(glUniform2f)(c.detailSize, float(f.width), float(f.height)); GLR(glUniform1f)(c.detailLevel, std::max(std::log2(float(c.detailW[slot]) / float(f.width)) - 1.0f, 0.0f));
+  GLint texture = 0, sampler = 0; next_glActiveTexture(GL_TEXTURE1); GLR(glGetIntegerv)(GL_TEXTURE_BINDING_2D, &texture); GLR(glGetIntegerv)(GL_SAMPLER_BINDING, &sampler); GLR(glBindSampler)(1, 0);
+  next_glBindTexture(GL_TEXTURE_2D, c.detailTexture[slot]); guard.quad();
+  next_glBindTexture(GL_TEXTURE_2D, GLuint(texture)); GLR(glBindSampler)(1, GLuint(sampler)); next_glActiveTexture(GL_TEXTURE0);
   return true;
 }
 
@@ -959,7 +996,7 @@ void submitScene(Context& c) {
   for (auto m : temporary) g_remix.DestroyMesh(m);
   if (e != REMIXAPI_ERROR_CODE_SUCCESS) { g_problem = "The GPU stopped answering, so ray tracing is off. Restart the game to try again."; logf("Present failed (0x%X), ray tracing is off", unsigned(e)); g_remix.Shutdown(); g_meshes.clear(); g_remixTextures.clear(); g_materials.clear(); g_state = kOff; g_havePicture = g_preparing = false; return; }
 
-  g_havePicture = showPicture(c); if (g_havePicture) g_preparing = false;
+  keepDetail(c); g_havePicture = showPicture(c); if (g_havePicture) g_preparing = false;
 }
 
 void inject() {

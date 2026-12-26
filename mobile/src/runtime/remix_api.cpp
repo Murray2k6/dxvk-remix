@@ -911,6 +911,12 @@ remixapi_ErrorCode REMIXAPI_CALL remixapi_mobile_GetStats(remixapi_MobileStats* 
 } // extern "C"
 namespace rpm {
 void markPosedMesh(remixapi_MeshHandle h) { markPosed(h); }
+// The number of the frame that Present() has just started, if its picture will need the details of the game's own. Otherwise 0.
+// With ray tracing hardware, the renderer draws the details itself.
+uint64_t frameWithoutDetail() {
+  Lock l(g.lock);
+  return g.renderer && g.opt.fullDetail && !g.opt.debugView && !g.renderer->hardware() ? g.renderer->submittedFrame() : 0;
+}
 // Whether Present() would start a frame without keeping its caller for much longer than this.
 bool canPresentWithin(uint32_t milliseconds) {
   Lock l(g.lock); const bool wait = g.opt.syncPresent;
