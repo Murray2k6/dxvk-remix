@@ -33,7 +33,7 @@
 #include <GLES3/gl32.h>
 #include <GLES2/gl2ext.h>
 
-constexpr const char* kWrapperVersion = "0.7";
+constexpr const char* kWrapperVersion = "0.7.1";
 namespace rpm { void logf(const char* fmt, ...) __attribute__((format(printf, 1, 2))); void markPosedMesh(remixapi_MeshHandle mesh); bool canPresentWithin(uint32_t milliseconds); }
 using rpm::logf;
 
@@ -111,7 +111,7 @@ struct Program {
   uint64_t outcomes[kOutcomes] = {}; std::string about;               // triangles by outcome; inputs and matrices by name
   bool linked = false, cutout = false, skinned = false, capture = false, appFeedback = false;
   std::vector<Uniform> uniforms; std::unordered_map<GLint, std::pair<int, int>> locations; std::vector<GLuint> blockBinding;
-  int role[kRoles]; std::vector<int> mat4s; int sampler = -1, tint = -1, st = -1; bool arraySampler = false; std::vector<int> samplers; std::unordered_map<int, GLint> units;
+  int role[kRoles]; std::vector<int> mat4s; int sampler = -1, tint = -1, materialColor = -1, st = -1; bool arraySampler = false; std::vector<int> samplers; std::unordered_map<int, GLint> units;
   int position = -1, texcoord = -1, normal = -1, color = -1, layer = -1; std::vector<GLuint> shaders;
   // The game's own source, and what it says. Without it, for example after glProgramBinary, the names have to do.
   std::string vertexSource, fragmentSource, readProblem; std::shared_ptr<rpm::ShaderReader> reader; bool opened = false;
@@ -135,7 +135,7 @@ struct Context {
 };
 
 // Triangles that use different layers of an array texture become one mesh per layer. The mesh of the whole draw then only lists them.
-struct SceneMesh { remixapi_MeshHandle handle = nullptr; uint64_t used = 0; uint32_t triangles = 0, layer = 0; float radius = 0; std::vector<uint64_t> parts; };
+struct SceneMesh { remixapi_MeshHandle handle = nullptr; uint64_t used = 0, born = 0; uint32_t triangles = 0, layer = 0; float radius = 0; std::vector<uint64_t> parts; };
 struct Capture { GLuint buffer; uint32_t count; std::vector<remixapi_HardcodedVertex> vertices; std::vector<uint32_t> indices; };
 struct Record {
   uint64_t mesh = 0; float clip[16], world[16], viewProj[16], view[16], proj[16], modelView[16]; bool hasWorld = false, hasViewProj = false, hasViewAndProj = false, hasModelView = false;
@@ -144,8 +144,10 @@ struct Record {
 
 struct Config {
   bool enable = true, menu = true, rayTracing = true, skipRaster = false, logDraws = false, dumpTextures = false, captureSkinned = true, autoSky = true, vertexColors = true;
+  // For single games. games/ turns them on, so that no other game changes.
+  bool streamedMeshes = false, pictureInScene = false, readClipDistances = false, transposed = false, materialColors = false;
   int textureSize = 512, texturesPerFrame = 8, evictFrames = 240, skinnedVertexLimit = 65536;
-  std::vector<std::string> names[kRoles], albedoSamplers; std::unordered_set<uint64_t> uiTextures;
+  std::vector<std::string> names[kRoles], albedoSamplers, materialColorNames; std::unordered_set<uint64_t> uiTextures;
   std::vector<std::pair<std::string, std::string>> runtime; std::string path, folder, menuButton = "right, 0.38";
 };
 struct Stats { uint32_t recorded = 0, instanced = 0, unresolved = 0, otherCamera = 0, noPosition = 0, notTriangles = 0, noShadow = 0; };
@@ -162,6 +164,9 @@ Config g_config; Stats g_stats; remixapi_Interface g_remix{}; enum { kUntried, k
 // The contexts that draw the 3D scene, and when they last finished a frame. Until one does, the menu goes to the largest window.
 std::shared_ptr<Objects> g_scene; std::chrono::steady_clock::time_point g_sceneSeen; int g_sceneArea = 0, g_largest = 0;
 uint64_t g_gameFrames = 0, g_androidFrames = 0, g_tracedFrames = 0; std::string g_glName;  // for the report
+// With mobile.pictureInScene: the image that the game draws its scene into, the part of it that the scene covers, and how many 3D draws came before
+// the game's display in the last frame.
+struct SceneTarget { GLuint fbo = 0; GLint area[4] = {}; } g_target; size_t g_lastRecords = 0;
 uint64_t g_frame = 1; bool g_injected = false, g_configLoaded = false; EGLint g_surfaceW = 0, g_surfaceH = 0;
 Stats g_lastTotals, g_lastFrame; uint32_t g_traced = 0, g_tracedNow = 0; bool g_cutNext = false; std::string g_problem; bool g_havePicture = false, g_preparing = false;
 
@@ -187,7 +192,8 @@ std::vector<std::string> split(const std::string& s) { std::vector<std::string> 
 // The wrapper's own settings, by name.
 bool* boolSetting(const std::string& k) {
   Config& c = g_config; static const std::unordered_map<std::string, bool*> t = { { "mobile.enable", &c.enable }, { "mobile.menu", &c.menu }, { "mobile.skipRaster", &c.skipRaster }, { "mobile.logDraws", &c.logDraws }, { "mobile.dumpTextures", &c.dumpTextures },
-    { "mobile.captureSkinned", &c.captureSkinned }, { "mobile.autoSky", &c.autoSky }, { "mobile.vertexColors", &c.vertexColors } };
+    { "mobile.captureSkinned", &c.captureSkinned }, { "mobile.autoSky", &c.autoSky }, { "mobile.vertexColors", &c.vertexColors },
+    { "mobile.streamedMeshes", &c.streamedMeshes }, { "mobile.pictureInScene", &c.pictureInScene }, { "mobile.readClipDistances", &c.readClipDistances }, { "mobile.matrix.transposed", &c.transposed }, { "mobile.materialColors", &c.materialColors } };
   auto it = t.find(k); return it == t.end() ? nullptr : it->second;
 }
 struct IntSetting { int* value; int low, high; };
@@ -203,6 +209,38 @@ bool setOwn(const std::string& k, const std::string& v) {
   return false;
 }
 
+// Settings that a single game needs, from games/. They come before the player's own, which win.
+struct GameSettings { const char* game; const char* text; };
+constexpr GameSettings kGameSettings[] = {
+#include "games.inc"
+  { "", "" }
+};
+
+void readSetting(std::string s) {
+  s = trim(s.substr(0, s.find('#'))); const size_t eq = s.find('=');
+  if (eq == std::string::npos) return;
+  const std::string k = trim(s.substr(0, eq)), v = trim(s.substr(eq + 1));
+  static const std::pair<const char*, Role> roles[] = { { "mobile.matrix.world", kWorld }, { "mobile.matrix.view", kView }, { "mobile.matrix.projection", kProj }, { "mobile.matrix.modelView", kModelView }, { "mobile.matrix.viewProjection", kViewProj }, { "mobile.matrix.modelViewProjection", kMvp } };
+  bool mine = setOwn(k, v);
+  if (k == "mobile.albedoSamplers") { g_config.albedoSamplers = split(v); mine = true; }
+  if (k == "mobile.materialColorNames") { g_config.materialColorNames = split(v); mine = true; }
+  for (auto& r : roles) if (k == r.first) { g_config.names[r.second] = split(v); mine = true; }
+  if (k == "rtx.enableRaytracing") g_config.rayTracing = isOn(v);
+  if (k == "rtx.uiTextures") for (auto& h : split(v)) g_config.uiTextures.insert(std::strtoull(h.c_str(), nullptr, 16));
+  if (!mine) g_config.runtime.emplace_back(k, v);
+}
+
+void loadGameSettings(std::string game) {
+  // The copy next to the original has the original's ID with this at the end.
+  constexpr const char* kCopy = ".remixplus"; const size_t n = std::strlen(kCopy);
+  if (game.size() > n && !game.compare(game.size() - n, n, kCopy)) game.resize(game.size() - n);
+  for (const GameSettings& g : kGameSettings) {
+    if (!*g.game || game != g.game) continue;
+    logf("settings made for %s", g.game);
+    std::string line; for (const char* c = g.text; *c; ++c) { if (*c == '\n') { readSetting(line); line.clear(); } else line += *c; }
+  }
+}
+
 void loadConfig() {
   if (g_configLoaded) return;
   g_configLoaded = true;
@@ -212,25 +250,16 @@ void loadConfig() {
   char package[256] = {}; if (FILE* f = std::fopen("/proc/self/cmdline", "r")) { size_t n = std::fread(package, 1, sizeof(package) - 1, f); package[n] = 0; std::fclose(f); }
   if (char* colon = std::strchr(package, ':')) *colon = 0;
   for (const char* dir : { "/data/data/", "/sdcard/Android/data/" }) for (const char* sub : { "/", "/files/" }) paths.push_back(std::string(dir) + package + sub + "remix_mobile.conf");
+  loadGameSettings(package);
   g_config.path = std::string("/data/data/") + package + "/remix_mobile.conf"; g_config.folder = std::string("/data/data/") + package + "/";
 #endif
+  if (const char* env = std::getenv("REMIX_MOBILE_GAME")) loadGameSettings(env);
   FILE* f = nullptr; std::string path;
   for (auto& p : paths) if ((f = std::fopen(p.c_str(), "r"))) { path = p; break; }
   if (!f) { logf("no remix_mobile.conf, using defaults"); return; }
   logf("settings from %s", path.c_str()); g_config.path = path; g_config.folder = path.substr(0, path.rfind('/') + 1);
   char line[8192];
-  while (std::fgets(line, sizeof(line), f)) {
-    std::string s(line); s = trim(s.substr(0, s.find('#'))); size_t eq = s.find('=');
-    if (eq == std::string::npos) continue;
-    std::string k = trim(s.substr(0, eq)), v = trim(s.substr(eq + 1));
-    static const std::pair<const char*, Role> roles[] = { { "mobile.matrix.world", kWorld }, { "mobile.matrix.view", kView }, { "mobile.matrix.projection", kProj }, { "mobile.matrix.modelView", kModelView }, { "mobile.matrix.viewProjection", kViewProj }, { "mobile.matrix.modelViewProjection", kMvp } };
-    bool mine = setOwn(k, v);
-    if (k == "mobile.albedoSamplers") { g_config.albedoSamplers = split(v); mine = true; }
-    for (auto& r : roles) if (k == r.first) { g_config.names[r.second] = split(v); mine = true; }
-    if (k == "rtx.enableRaytracing") g_config.rayTracing = isOn(v);
-    if (k == "rtx.uiTextures") for (auto& h : split(v)) g_config.uiTextures.insert(std::strtoull(h.c_str(), nullptr, 16));
-    if (!mine) g_config.runtime.emplace_back(k, v);
-  }
+  while (std::fgets(line, sizeof(line), f)) readSetting(line);
   std::fclose(f);
 }
 
@@ -395,6 +424,8 @@ void reflect(GLuint id, Program& p) {
     p.uniformByName[u.name] = index; p.uniforms.push_back(std::move(u));
   }
   if (bestSampler < -1) p.sampler = -1;
+  // The color of an object without vertex colors. The first name that the program has counts.
+  if (p.color < 0) for (auto& want : g_config.materialColorNames) for (size_t i = 0; i < p.uniforms.size() && p.materialColor < 0; ++i) if (p.uniforms[i].name == want) p.materialColor = int(i);
   p.arraySampler = p.sampler >= 0 && p.uniforms[p.sampler].type == GL_SAMPLER_2D_ARRAY;
   if (p.sampler >= 0) p.about += "; texture " + p.uniforms[p.sampler].name + (p.arraySampler ? " (array)" : "") + (p.texcoord < 0 ? ", no texture coordinates found" : "");
   if (p.sampler >= 0) { std::string want = p.uniforms[p.sampler].name.substr(0, p.uniforms[p.sampler].name.find('[')) + "_ST"; for (size_t i = 0; i < p.uniforms.size(); ++i) if (p.uniforms[i].type == GL_FLOAT_VEC4 && p.uniforms[i].name.substr(0, p.uniforms[i].name.find('[')) == want) p.st = int(i); }
@@ -445,7 +476,7 @@ bool uniformValue(GLuint id, const Program& p, const std::string& path, float* o
 void understand(GLuint id, Program& p) {
   ScopedCpuProfileZoneN("Read the game's shader");
   if (!p.opened) {
-    p.opened = true; p.reader = rpm::ShaderReader::open(p.vertexSource, p.fragmentSource, &p.readProblem);
+    p.opened = true; p.reader = rpm::ShaderReader::open(p.vertexSource, p.fragmentSource, &p.readProblem, g_config.readClipDistances);
     if (g_config.dumpTextures) for (auto [text, end] : { std::pair{ &p.vertexSource, "vert" }, { &p.fragmentSource, "frag" } }) {
       std::string dir = g_config.folder + "remix_shaders"; mkdir(dir.c_str(), 0755); if (FILE* f = std::fopen((dir + "/" + std::to_string(id) + "." + end).c_str(), "wb")) { std::fwrite(text->data(), 1, text->size(), f); std::fclose(f); }
     }
@@ -487,6 +518,8 @@ void understand(GLuint id, Program& p) {
 bool readMatrices(const Program& p, Record& r) {
   float m[kRoles][16]; bool got[kRoles];
   for (int i = 0; i < kRoles; ++i) got[i] = p.role[i] >= 0 && readFloats(p, p.role[i], 16, m[i]);
+  // The shader multiplies these from the other side.
+  if (g_config.transposed) for (Role role : { kWorld, kView, kModelView }) if (got[role]) for (int i = 0; i < 4; ++i) for (int j = 0; j < i; ++j) std::swap(m[role][i * 4 + j], m[role][j * 4 + i]);
   if (!std::any_of(got, got + kRoles, [](bool b) { return b; })) // no known names: judge by the values
     for (int index : p.mat4s) { float v[16]; if (!readFloats(p, index, 16, v)) continue; Role role = isProjection(v) ? kProj : isPerspective(v) ? kMvp : isAffine(v) && std::fabs(v[15] - 1) < 1e-4f ? kModelView : kNone; if (role != kNone && !got[role]) { got[role] = true; std::memcpy(m[role], v, 64); } }
   if (got[kViewProj]) { std::memcpy(r.viewProj, m[kViewProj], 64); r.hasViewProj = true; }
@@ -845,7 +878,7 @@ bool showPicture(Context& c) {
     next_glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, GLsizei(f.width), GLsizei(f.height), 0, GL_RGBA, GL_UNSIGNED_BYTE, f.pixels); c.overlayW = int(f.width); c.overlayH = int(f.height);
     for (auto [k, v] : { std::pair{ GL_TEXTURE_MIN_FILTER, GL_LINEAR }, { GL_TEXTURE_MAG_FILTER, GL_LINEAR }, { GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE }, { GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE } }) GLR(glTexParameteri)(GL_TEXTURE_2D, GLenum(k), v);
   } else next_glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, GLsizei(f.width), GLsizei(f.height), GL_RGBA, GL_UNSIGNED_BYTE, f.pixels);
-  next_glBindFramebuffer(GL_FRAMEBUFFER, 0); next_glUseProgram(c.overlayProgram); next_glViewport(0, 0, g_surfaceW, g_surfaceH); guard.quad();
+  next_glBindFramebuffer(GL_FRAMEBUFFER, g_target.fbo); next_glUseProgram(c.overlayProgram); next_glViewport(g_target.area[0], g_target.area[1], g_surfaceW, g_surfaceH); guard.quad();
   return true;
 }
 
@@ -927,6 +960,7 @@ void inject() {
   if (g_state != kRunning || g_records.empty()) return;
   EGLDisplay d = GLR(eglGetCurrentDisplay)(); EGLSurface s = GLR(eglGetCurrentSurface)(EGL_DRAW);
   GLR(eglQuerySurface)(d, s, EGL_WIDTH, &g_surfaceW); GLR(eglQuerySurface)(d, s, EGL_HEIGHT, &g_surfaceH);
+  if (g_config.pictureInScene) { g_surfaceW = g_target.area[2]; g_surfaceH = g_target.area[3]; }
   if (g_surfaceW > 0 && g_surfaceH > 0) submitScene(ctx());
 }
 
@@ -947,7 +981,10 @@ struct MenuHost final : rpm_menu::Host {
     v.resize(size - 1); return true;
   }
   void apply(const std::string& k, const std::string& v) {
-    if (setOwn(k, v)) return;
+    if (setOwn(k, v)) {
+      if (k == "mobile.readClipDistances") for (auto& c : g_contexts) if (c.second.objects) for (auto& [id, p] : c.second.objects->programs) { p.opened = false; p.reader.reset(); p.facts = {}; p.factsKey = 0; p.readBefore.clear(); }
+      return;
+    }
     remixapi_Interface& r = g_remix; if (r.SetConfigVariable) r.SetConfigVariable(k.c_str(), v.c_str());
     if (k == "rtx.enableRaytracing") { g_config.rayTracing = isOn(v); g_cutNext = true; }
     if (k == "rtx.uiTextures") { g_config.uiTextures.clear(); for (auto& h : split(v)) g_config.uiTextures.insert(std::strtoull(h.c_str(), nullptr, 16)); }
@@ -1072,6 +1109,11 @@ void endFrame() {
     logf("frame %llu: %u traced per frame, gpu %.1f ms, wait %.1f ms, %.0f MB, %u meshes, %u textures; per 300 frames: %u other camera, %u instanced, %u no position, %u not triangles, %u no vertex data, %u no camera", static_cast<unsigned long long>(g_frame), g_stats.recorded / 300, s.gpuMilliseconds, s.cpuMilliseconds, double(s.deviceMemoryBytes) / 1048576, s.meshes, s.textures, g_stats.otherCamera, g_stats.instanced, g_stats.noPosition, g_stats.notTriangles, g_stats.noShadow, g_stats.unresolved);
     g_stats = {}; g_lastTotals = {};
   }
+  g_lastRecords = g_records.size();
+  // A mesh of a streaming game that was there for one frame only is a pose, and does not come back.
+  if (g_state == kRunning && g_config.streamedMeshes) for (auto it = g_meshes.begin(); it != g_meshes.end();) {
+    if (it->second.used == it->second.born && it->second.born && it->second.used + 2 < g_frame) { if (it->second.handle) g_remix.DestroyMesh(it->second.handle); it = g_meshes.erase(it); } else ++it;
+  }
   const uint64_t keep = uint64_t(g_config.evictFrames);
   if (g_state == kRunning && g_frame % 30 == 0) {
     for (auto it = g_meshes.begin(); it != g_meshes.end();) if (it->second.used + keep < g_frame) { if (it->second.handle) g_remix.DestroyMesh(it->second.handle); it = g_meshes.erase(it); } else ++it;
@@ -1151,6 +1193,12 @@ bool onDraw(const DrawCall& d) {
   const bool perspective = !uiTagged && readMatrices(p, r) && !(!c.depthTest && c.blend);
   if (!perspective) {
     left(kFlat);
+    if (g_config.pictureInScene && c.objects == g_scene && !g_records.empty()) {
+      // The game draws its display into the same image, after the scene. A flat draw between two 3D ones is not the display yet.
+      // A draw into another image shows that the scene is complete too, because it takes the picture from there.
+      if (c.drawFbo != g_target.fbo || g_records.size() * 10 >= g_lastRecords * 9) inject();
+      return true;
+    }
     if (c.drawFbo || c.objects != g_scene || g_records.empty()) return true;
     for (int s : p.samplers) if (auto t = allTextures().find(textureAt(s)); t != allTextures().end() && t->second.renderedFrame + 1 >= g_frame) return true; // the game's post-processing: its output goes below ours
     inject();                                                         // first UI draw: the scene is complete
@@ -1168,7 +1216,7 @@ bool onDraw(const DrawCall& d) {
   if (r.blend && c.dst == GL_ZERO) r.blend = false;
   r.front = c.front && c.clearedFbo == c.drawFbo;
   const float one[4] = { 1, 1, 1, 1 };
-  std::memcpy(r.tint, one, 16); if (p.tint >= 0) { int n = p.uniforms[p.tint].type == GL_FLOAT_VEC3 ? 3 : 4; readFloats(p, p.tint, n, r.tint); }
+  std::memcpy(r.tint, one, 16); const int tint = p.tint < 0 && g_config.materialColors ? p.materialColor : p.tint; if (tint >= 0) { int n = p.uniforms[tint].type == GL_FLOAT_VEC3 ? 3 : 4; readFloats(p, tint, n, r.tint); }
   float st[4] = { 1, 1, 0, 0 }; if (p.st >= 0) readFloats(p, p.st, 4, st);
   const float named[6] = { st[0], 0, st[2], 0, st[1], st[3] }; std::memcpy(r.uv, p.facts.mapped ? p.facts.uv : named, sizeof(r.uv));
   if (p.color >= 0 && g_config.vertexColors && !vaoColorOn(c, p)) { const float* k = c.current[p.color]; if (k[0] + k[1] + k[2] > 0) for (int i = 0; i < 4; ++i) if (i < 3 ? p.facts.vertexColor : p.facts.vertexAlpha) r.tint[i] *= k[i]; } // a constant color attribute is a tint
@@ -1188,13 +1236,15 @@ bool onDraw(const DrawCall& d) {
   }
 
   // A mesh is known by the buffers behind it and their version, so an unchanged draw costs a hash and no vertex reads.
-  uint64_t key = hashValue(d.mode, flip); bool client = d.indexType && !vao.elements;
-  const int64_t range[4] = { d.count, d.first, int64_t(d.indexType), d.baseVertex }; key = hashBytes(range, sizeof(range), key);
-  if (d.indexType && vao.elements) { const uint64_t e[3] = { vao.elements, buffers()[vao.elements].version, reinterpret_cast<uint64_t>(d.indices) }; key = hashBytes(e, sizeof(e), key); }
+  uint64_t key = hashValue(d.mode, flip); bool client = (d.indexType && !vao.elements) || g_config.streamedMeshes;
+  // A game that sends its whole scene again in new buffers for every frame has other buffers and places in them each time, so only the content counts.
+  if (!g_config.streamedMeshes) { const int64_t range[4] = { d.count, d.first, int64_t(d.indexType), d.baseVertex }; key = hashBytes(range, sizeof(range), key); }
+  if (d.indexType && vao.elements && !g_config.streamedMeshes) { const uint64_t e[3] = { vao.elements, buffers()[vao.elements].version, reinterpret_cast<uint64_t>(d.indices) }; key = hashBytes(e, sizeof(e), key); }
   const bool layered = p.arraySampler && r.texture; const int meaning[5] = { p.uvAt[0], p.uvAt[1], p.facts.vertexColor, p.facts.vertexAlpha, p.facts.bakedLight }; key = hashBytes(meaning, sizeof(meaning), key);
   for (int loc : { p.position, p.normal, p.texcoord, p.color, layered ? p.layer : -1 }) {
     if (loc < 0) { key = hashValue(loc, key); continue; }
     const Attrib& a = vao.a[loc]; client |= a.on && !a.buffer;
+    if (g_config.streamedMeshes) continue;
     const uint64_t e[9] = { a.on, a.buffer, a.buffer ? buffers()[a.buffer].version : 0, uint64_t(a.size), a.type, a.norm, uint64_t(a.stride), a.buffer ? reinterpret_cast<uint64_t>(a.ptr) : 0, a.divisor }; key = hashBytes(e, sizeof(e), key);
   }
   std::vector<remixapi_HardcodedVertex> vertices; std::vector<uint32_t> indices, layers; uint32_t first = 0; auto* const wantLayers = layered ? &layers : nullptr;
@@ -1204,10 +1254,12 @@ bool onDraw(const DrawCall& d) {
   }
   auto [it, fresh] = g_meshes.try_emplace(key);
   if (fresh) {
+    it->second.born = g_frame;
     if (!client && !readGeometry(c, p, d, flip, vertices, indices, first, wantLayers)) { ++g_stats.noShadow; left(kNoData); }
     else if (layered && !indices.empty()) addLayers(key, vertices, indices, layers);
     else addMesh(it->second, key, vertices, indices);
   }
+  if (g_config.pictureInScene) { g_target.fbo = c.drawFbo; std::memcpy(g_target.area, c.viewport, sizeof(g_target.area)); }
   SceneMesh& mesh = g_meshes[key]; mesh.used = g_frame; auto record = [&](uint64_t k, const SceneMesh& m) { if (m.handle) { r.mesh = k; r.triangles = m.triangles; r.layer = m.layer; g_records.push_back(r); } };
   if (mesh.parts.empty()) { if (!mesh.handle) return true; record(key, mesh); }
   for (uint64_t part : mesh.parts) if (auto m = g_meshes.find(part); m != g_meshes.end()) { m->second.used = g_frame; record(part, m->second); }

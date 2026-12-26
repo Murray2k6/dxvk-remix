@@ -199,7 +199,7 @@ struct Global { Type type; std::string name, path; enum Role { Plain, Uniform, I
 
 struct Shader {
   std::multimap<std::string, Function> functions; std::vector<Global> globals; std::unordered_map<std::string, size_t> byName;
-  std::map<std::string, std::vector<Parameter>> structs; bool discards = false;
+  std::map<std::string, std::vector<Parameter>> structs; bool discards = false, clipDistances = false;
 };
 
 // ---------------------------------------------------------------- parser
@@ -401,6 +401,7 @@ public:
     m_steps = 0;
     for (const Global& g : m_s.globals) if (g.role != Global::Uniform && !globals.count(g.name)) { Value v = g.init ? convert(eval(*g.init), g.type) : zero(g.type); globals[g.name] = std::move(v); }
     for (const char* n : { "gl_Position", "gl_FragColor", "gl_FragCoord" }) if (!globals.count(n)) { Type t; builtinType("vec4", t); globals[n] = zero(t); }
+    if (m_s.clipDistances) for (const char* n : { "gl_ClipDistance", "gl_CullDistance" }) { Type t; builtinType("float", t); t.array = 8; globals[n] = zero(t); }
     if (!globals.count("gl_FragData")) { Type t; builtinType("vec4", t); t.array = 8; globals["gl_FragData"] = zero(t); }
     Type b, i, f, v2; builtinType("bool", b); builtinType("int", i); builtinType("float", f); builtinType("vec2", v2);
     Value front = zero(b); front.v[0] = 1; globals["gl_FrontFacing"] = front; globals["gl_VertexID"] = zero(i); globals["gl_InstanceID"] = zero(i); globals["gl_PointSize"] = zero(f); globals["gl_FragDepth"] = zero(f); globals["gl_PointCoord"] = zero(v2);
@@ -763,10 +764,10 @@ struct ShaderReader::Impl {
 ShaderReader::ShaderReader() : m(std::make_unique<Impl>()) {}
 ShaderReader::~ShaderReader() = default;
 
-std::shared_ptr<ShaderReader> ShaderReader::open(const std::string& vertex, const std::string& fragment, std::string* problem) {
+std::shared_ptr<ShaderReader> ShaderReader::open(const std::string& vertex, const std::string& fragment, std::string* problem, bool clipDistances) {
   if (vertex.empty() || fragment.empty()) { if (problem) *problem = "the game did not hand over its source"; return nullptr; }
   try {
-    std::shared_ptr<ShaderReader> r(new ShaderReader());
+    std::shared_ptr<ShaderReader> r(new ShaderReader()); r->m->vertex.clipDistances = r->m->fragment.clipDistances = clipDistances;
     Parser(Preprocessor().run(vertex), r->m->vertex).run(); Parser(Preprocessor().run(fragment), r->m->fragment).run();
     return r;
   } catch (const std::exception& e) { if (problem) *problem = e.what(); return nullptr; }

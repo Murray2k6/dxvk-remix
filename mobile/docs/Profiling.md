@@ -28,7 +28,23 @@ The list of games is at the top of [`compare_games.py`](../tests/compare_games.p
 
 A game counts as different when more than 0.1% of its picture changed, and as slower when a frame takes 1.5 times as long and at least 3 ms more. The machines of GitHub are too uneven for a smaller limit.
 
-Settings cannot interfere: every game on a phone has a `remix_mobile.conf` of its own. When a game only needs other values, put them there and leave the code alone.
+## A fix for one game
+
+Settings cannot interfere: every game on a phone has a `remix_mobile.conf` of its own. When a game only needs other values, leave the code alone.
+
+What every player of a game needs goes into `games/<the game's ID>.conf`, with `+` between the IDs when several versions need the same. The library carries these files. It reads the one of the game that it runs in, also in a copy made by the app, and then the player's own `remix_mobile.conf`, which wins.
+
+When a game needs new code, put it behind a setting that is off, and turn that on in the game's file. No other game runs the code then.
+
+`REMIX_MOBILE_GAME=<ID>` makes a program on the desktop use a game's file.
+
+## A PSP game for testing
+
+[`tests/psp`](../tests/psp) is a small beach scene for PPSSPP, with textures, cutouts, lit objects without a texture, and a display on top. Build it with the [PSP toolchain](https://github.com/pspdev/pspdev), then open `EBOOT.PBP` in PPSSPP with OpenGL as its backend:
+
+```sh
+make -C tests/psp
+```
 
 ## Recording a game on a phone
 

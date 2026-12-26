@@ -11,7 +11,9 @@ printf 'rtx.resolutionScale = 1.0\nmobile.syncPresent = True\n%b' "$EXTRA_CONF" 
 for name in RenderThread WebThread; do
   REMIX_MOBILE_CONF="$out/remix_mobile.conf" LD_PRELOAD="$build/libRemixPlusMobilePreload.so" "$build/gles_demo" mvp 12 "$out/one-window.ppm"
   REMIX_DEMO_WINDOW=$name REMIX_MOBILE_CONF="$out/remix_mobile.conf" LD_PRELOAD="$build/libRemixPlusMobilePreload.so" "$build/gles_demo" mvp 12 "$out/two-windows.ppm"
-  cmp "$out/one-window.ppm" "$out/two-windows.ppm" && echo "second window ($name): same picture"
+  # Two runs of the same program may differ by one step of a color.
+  python3 -c 'import sys; a, b = (open(f, "rb").read() for f in sys.argv[1:]); sys.exit(len(a) != len(b) or max(abs(x - y) for x, y in zip(a, b)) > 2)' "$out/one-window.ppm" "$out/two-windows.ppm" || { echo "second window ($name): the picture changed"; exit 1; }
+  echo "second window ($name): same picture"
 done
 for scene in ${SCENES:-unity ubo mvp}; do
   "$build/gles_demo" $scene "$frames" "$out/$scene-raster.ppm"
@@ -51,6 +53,29 @@ for name, x0 in zip(boxes, (98, 164, 228, 292, 356, 420, 485)):
     if not seen or hue > seen * 0.1: bad.append(f'{name}: wrong color in {hue} of {seen} pixels')
     if not steps or same < steps * 0.8: bad.append(f'{name}: the corners are not where they belong, {same} of {steps} steps agree')
 print('textures: all 7 keep their colors and corners' if not bad else 'textures WRONG\n' + '\n'.join(bad)); sys.exit(bool(bad))
+PY
+# An emulator's picture: black bars around it, the game's display inside it, and every object with its own color. The settings come from games/.
+"$build/gles_demo" psp 24 "$out/streamed-raster.ppm"
+REMIX_MOBILE_GAME=org.ppsspp.ppsspp.remixplus REMIX_MOBILE_CONF="$out/remix_mobile.conf" LD_PRELOAD="$build/libRemixPlusMobilePreload.so" "$build/gles_demo" psp 24 "$out/streamed-traced.ppm"
+python3 - "$out/streamed-raster.ppm" "$out/streamed-traced.ppm" <<'PY'
+import colorsys, sys
+def read(name):
+    data = open(name, 'rb').read(); return data[len(data) - 640 * 360 * 3:]
+a, b = read(sys.argv[1]), read(sys.argv[2]); bad = []
+def pixel(d, x, y): return tuple(d[(y * 640 + x) * 3 + k] for k in range(3))
+def differ(x0, y0, x1, y1): return sum(max(abs(p - q) for p, q in zip(pixel(a, x, y), pixel(b, x, y))) > 24 for y in range(y0, y1) for x in range(x0, x1)) / ((x1 - x0) * (y1 - y0))
+for name, box in (('left bar', (0, 0, 78, 360)), ('top bar', (0, 0, 640, 43)), ("the game's display", (94, 294, 188, 299))):
+    if differ(*box) > 0.02: bad.append(f'{name} is not as the game drew it')
+if differ(80, 45, 560, 285) < 0.2: bad.append('nothing was traced')
+for name, hue in (('red', 0.0), ('blue', 0.63)):
+    seen = same = 0
+    for y in range(190, 262):
+        for x in range(260, 420):
+            h, g = (colorsys.rgb_to_hsv(*(v / 255 for v in pixel(d, x, y))) for d in (a, b))
+            if h[1] < 0.8 or min(abs(h[0] - hue), 1 - abs(h[0] - hue)) > 0.05: continue
+            seen += 1; off = abs(h[0] - g[0]); same += min(off, 1 - off) < 0.06 and g[1] > 0.4
+    if not seen or same < seen * 0.9: bad.append(f'the {name} box: {same} of {seen} pixels are right')
+print('emulator: bars, display and colors are right' if not bad else 'emulator WRONG\n' + '\n'.join(bad)); sys.exit(bool(bad))
 PY
 # The same scene stored left-handed. The sun then shines from the other side, so only missing surfaces count: they show as black or sky.
 for side in "" 1; do

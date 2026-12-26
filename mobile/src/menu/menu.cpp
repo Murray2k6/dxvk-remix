@@ -163,7 +163,7 @@ void qualityPage() {
   note("Faster. Turn it off if effects or menus go missing.");
   if (!g_host->stats().hardware) note("This phone has no ray tracing hardware, so its ordinary shader cores trace the rays. A low resolution helps the most.");
   static const char* const automatic[3] = { "Never", "Without ray tracing hardware", "Always" }; const int lower = int(number("mobile.autoResolution"));
-  if (int k = options("Lower the resolution when slow", automatic, 3, lower); k >= 0) set("mobile.autoResolution", k);
+  if (int k = options("Adapt when slow", automatic, 3, lower); k >= 0) set("mobile.autoResolution", k);
   if (lower) { float ms = number("mobile.autoResolutionMs"); if (slider("Longest ray tracing time", format("%.0f ms", double(ms)), 10, 200, 5, ms)) set("mobile.autoResolutionMs", ms); }
   if (section("Path tracer")) {
     onOff("rtx.enableDirectLighting", "Direct light"); onOff("rtx.enableSecondaryBounces", "Bounced light");
@@ -298,6 +298,19 @@ void prompt(float W, float H) {
   ImGui::EndChild(); ImGui::End(); ImGui::PopStyleColor(2);
 }
 
+// How the wrapper reads the game. The names say what the game does.
+void readingSection() {
+  if (section("How this game draws")) {
+    note("Each of these fits a few games only. Games that are known to need one start with it on."); gap(4);
+    auto onOff = [](const char* key, const char* name, const char* about) { const bool on = flag(key); if (toggle(name, on)) set(key, !on); note(about); gap(4); };
+    onOff("mobile.pictureInScene", "Display drawn into the scene", "Turn this on if the picture is stretched, or the game's own display is gone.");
+    onOff("mobile.streamedMeshes", "New geometry every frame", "Turn this on if the number of meshes above keeps growing, or objects flicker.");
+    onOff("mobile.matrix.transposed", "Matrices in rows", "Turn this on if objects are scattered or bent.");
+    onOff("mobile.readClipDistances", "Shaders that clip", "Turn this on if surfaces have wrong textures, and the shader log says gl_ClipDistance.");
+    onOff("mobile.materialColors", "Colors from the material", "Turn this on if objects without a texture are white. It needs mobile.materialColorNames in the settings file."); endSection();
+  }
+}
+
 void statsPage() {
   Stats s = g_host->stats(); static float fps = 0; fps = fps > 0 ? fps + (ImGui::GetIO().DeltaTime > 0 ? (1 / ImGui::GetIO().DeltaTime - fps) * 0.05f : 0) : 60;
   auto line = [](const char* name, const std::string& value) { ImVec2 a = ImGui::GetCursorScreenPos(); const float w = rowWidth(); label({ a.x, a.y + dp(6) }, kDim, name); label({ a.x + w - measure(value).x, a.y + dp(6) }, kText, value); ImGui::Dummy({ w, dp(30) }); };
@@ -312,7 +325,8 @@ void statsPage() {
   if (s.noMatrix) line("No camera found", std::to_string(s.noMatrix));
   if (s.failed) line("Textures that failed", std::to_string(s.failed));
   if (!s.missing.empty()) note(s.missing);
-  gap(6); if (toggle("Log shader names", flag("mobile.logDraws"))) set("mobile.logDraws", !flag("mobile.logDraws"));
+  gap(6); readingSection();
+  if (toggle("Log shader names", flag("mobile.logDraws"))) set("mobile.logDraws", !flag("mobile.logDraws"));
   if (toggle("Tracy profiler", flag("mobile.profiler"))) set("mobile.profiler", !flag("mobile.profiler"));
   static const char* const states[4] = { "", "Waiting for a PC with Tracy 0.8. The app's How to use tab has the steps.", "Connected. The PC is recording.", "This game may not use the network, so a PC cannot connect to it." };
   if (flag("mobile.profiler") || g_host->profiler() == 3) note(states[std::clamp(g_host->profiler(), 0, 3)]);

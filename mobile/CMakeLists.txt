@@ -66,6 +66,12 @@ set_source_files_properties(src/runtime/numos_pack.cpp PROPERTIES OBJECT_DEPENDS
 # Android's C++ library cannot read a float with from_chars yet.
 set_source_files_properties(${NUMOS_DIR}/src/settings.cpp PROPERTIES COMPILE_OPTIONS "-include;${CMAKE_CURRENT_SOURCE_DIR}/src/runtime/float_from_chars.h")
 
+# The settings that single games need. Each file only reaches the game that it is named after.
+file(GLOB GAME_SETTINGS CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/games/*.conf)
+add_custom_command(OUTPUT ${SHADER_OUT}/games.inc COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/tools/pack_games.py ${SHADER_OUT}/games.inc ${GAME_SETTINGS}
+  DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/tools/pack_games.py ${GAME_SETTINGS} VERBATIM)
+list(APPEND SHADER_INC ${SHADER_OUT}/games.inc)
+
 # One library: the Remix API and the Android GLES layer. A game loads it as a layer, an engine links it for the API.
 add_library(RemixPlusMobile SHARED src/runtime/profile.cpp src/runtime/renderer.cpp src/runtime/bvh.cpp src/runtime/remix_api.cpp src/usd/usd_layer.cpp src/usd/image_file.cpp src/usd/mods.cpp src/usd/capture.cpp ${SKY_FILES} ${SKY_OUT}/sky_passes.inc ${SKY_OUT}/numos_passes.inc src/layer/gles_layer.cpp src/layer/shader_reader.cpp src/menu/menu.cpp src/menu/touch_android.cpp src/app_jni.cpp src/full_remix_check.cpp
   third_party/imgui/imgui.cpp third_party/imgui/imgui_draw.cpp third_party/imgui/imgui_tables.cpp third_party/imgui/imgui_widgets.cpp ${SHADER_INC})
