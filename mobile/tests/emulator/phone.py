@@ -29,3 +29,7 @@ def tap(text, wait=20, last=False):
         if time.time() > end: print('NOT FOUND', text, [t for t, _ in seen if t][:40], flush=True); return False
         time.sleep(1)
 def log(pattern='RemixMobile'): return '\n'.join(l for l in adb('logcat', '-d', '-v', 'time').split('\n') if re.search(pattern, l))
+def symbols(text):                                               # names the functions of the wrapper in a crash
+    import glob
+    tool = glob.glob(os.environ.get('ANDROID_NDK_LATEST_HOME', '') + '/toolchains/llvm/prebuilt/*/bin/llvm-symbolizer'); lib = 'mobile/build/libRemixPlusMobile.so'; seen = list(dict.fromkeys(re.findall(r'pc ([0-9a-f]+) .*?libRemixPlusMobile', text)))
+    if tool and seen and os.path.exists(lib): print('SYMBOLS', subprocess.run([tool[0], '--obj=' + lib, '--demangle', '--output-style=GNU', '-a'] + ['0x' + a for a in seen[:12]], capture_output=True, text=True).stdout[:4000], flush=True)
