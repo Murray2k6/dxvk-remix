@@ -4,6 +4,8 @@
 set -e
 library=$(readlink -f "$1")
 cd "$(dirname "$0")/.."
+# Android refuses such a library in an app that already runs, which is how every game gets it.
+if readelf -d "$library" | grep -q STATIC_TLS; then echo "FAILED  the library uses initial-exec thread storage"; exit 1; fi
 jar=${ANDROID_JAR:-/usr/lib/android-sdk/platforms/android-23/android.jar}
 t=$(mktemp -d)
 trap 'rm -rf "$t"' EXIT
