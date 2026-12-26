@@ -25,7 +25,11 @@ jobs:
           mkdir -p $ANDROID_AVD_HOME; echo no | $ANDROID_HOME/cmdline-tools/latest/bin/avdmanager create avd -n t -k "system-images;android-34;google_apis;x86_64" -d pixel_5 --force > /dev/null
           nohup setsid emulator -avd t -no-window -no-audio -no-boot-anim -no-snapshot -no-metrics -gpu swangle_indirect -memory 7000 -cores 4 > emulator.log 2>&1 &
       - name: Software Vulkan driver for Android
-        run: python3 mobile/tests/emulator/get_driver.py lvp
+        run: |
+          python3 mobile/tests/emulator/get_driver.py lvp
+          # A game may bring an older C++ library of the same name, which the driver must not get.
+          cd lvp; mv libc++_shared.so libc++_lvp.so; patchelf --set-soname libc++_lvp.so libc++_lvp.so
+          for f in *.so*; do patchelf --replace-needed libc++_shared.so libc++_lvp.so $f; done; ls; ! readelf -d *.so* | grep libc++_shared
       - name: Library and app for the emulator
         run: |
           git submodule update --init --depth 1 submodules/numos; cd mobile; python3 tests/emulator/make_vulkan_shim.py src/shim.cpp src/runtime/renderer.cpp src/runtime/remix_api.cpp src/runtime/numos_sky.cpp src/full_remix_check.cpp src/runtime/profile.cpp ../src/tracy/TracyVulkan.hpp ../submodules/numos/backends/vulkan/numos_vulkan.cpp src/app_jni.cpp
