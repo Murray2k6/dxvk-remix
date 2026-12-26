@@ -494,6 +494,9 @@ static pthread_key_t _memory_thread_heap;
 #  ifdef _MSC_VER
 #    define _Thread_local __declspec(thread)
 #    define TLS_MODEL
+#  elif defined(__ANDROID__)
+// Android does not load a library with initial-exec storage into a running app.
+#    define TLS_MODEL
 #  else
 #    define TLS_MODEL __attribute__((tls_model("initial-exec")))
 #    if !defined(__clang__) && defined(__GNUC__)

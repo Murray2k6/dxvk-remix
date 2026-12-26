@@ -575,7 +575,8 @@ static const char* GetHostInfo()
     const auto login = getlogin();
     if( login )
     {
-        strcpy( user, login );
+        // Longer than the buffer in a second user profile, as in u150_a1234.
+        strncpy( user, login, _POSIX_LOGIN_NAME_MAX - 1 );
     }
     else
     {
