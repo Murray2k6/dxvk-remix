@@ -1,3 +1,4 @@
+#include "profile.h"
 #include "renderer.h"
 #include <algorithm>
 #include <atomic>
@@ -132,6 +133,7 @@ namespace rpm {
 
 void logf(const char* fmt, ...) {
   va_list args; va_start(args, fmt);
+  if (profile::state() != profile::State::Off) { char text[512]; va_list copy; va_copy(copy, args); std::vsnprintf(text, sizeof(text), fmt, copy); va_end(copy); profile::message(text); }
 #ifdef __ANDROID__
   __android_log_vprint(ANDROID_LOG_INFO, "RemixMobile", fmt, args);
 #else
@@ -409,6 +411,7 @@ struct Renderer::PipelineBuild {
         VkComputePipelineCreateInfo pi{ VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO };
         pi.stage = { VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_COMPUTE_BIT, module, "main", j.constant >= 0 ? &spec : nullptr };
         pi.layout = layout;
+        ScopedCpuProfileZoneN("Build shader");
         r = vkCreateComputePipelines(dev, cache, 1, &pi, nullptr, &j.pipeline);
         vkDestroyShaderModule(dev, module, nullptr);
       }
@@ -460,6 +463,7 @@ void Renderer::shutdown() {
   if (m_dev) {
     finishFrame();
     vkDeviceWaitIdle(m_dev);
+    profile::endGpu();
     m_build.reset(); m_sky.reset(); destroyImage(m_environment); destroyImage(m_cloudShadow);
     for (Upload& u : m_uploads) destroyBuffer(u.staging);
     m_uploads.clear();
@@ -528,6 +532,7 @@ static void blockSize(VkFormat f, uint32_t& w, uint32_t& h, uint32_t& bytes) {
 }
 
 Texture* Renderer::createTexture(uint32_t w, uint32_t h, uint32_t mips, VkFormat format, const void* data, size_t size) {
+  ScopedCpuProfileZoneN("Create texture");
   if (!formatSupported(format)) return nullptr;
   if (m_freeSlots.empty()) { logf("texture limit of %u reached", m_maxTextures); return nullptr; }
   uint32_t bw, bh, bytes; blockSize(format, bw, bh, bytes);
@@ -614,6 +619,7 @@ Texture* Renderer::createTexels(uint32_t w, uint32_t h, VkFormat format, const u
 }
 
 void Renderer::buildTrees(uint32_t budget) {
+  ScopedCpuProfileZoneN("Build trees");
   budget = std::min(budget, kSoftTriangles); uint32_t used = 0; size_t n = 0;
   while (n < m_unbuilt.size() && (n == 0 || used + m_unbuilt[n]->triangles <= budget)) used += m_unbuilt[n++]->triangles;
   std::vector<Mesh*> batch(m_unbuilt.begin(), m_unbuilt.begin() + long(n)); m_unbuilt.erase(m_unbuilt.begin(), m_unbuilt.begin() + long(n));
@@ -637,6 +643,7 @@ void Renderer::buildTrees(uint32_t budget) {
 
 // Writes the frame's surfaces, materials, lights and instances behind each other, with the tree over the instances.
 bool Renderer::fillTables(FrameInput& in) {
+  ScopedCpuProfileZoneN("Fill tables");
   std::vector<Box> boxes;
   for (const InstanceInput& i : in.instances) {
     Box b; const Box& m = i.mesh->bounds;
@@ -678,6 +685,7 @@ bool Renderer::idleWithin(uint32_t milliseconds) {
 }
 
 void Renderer::finishFrame() {
+  ScopedCpuProfileZoneN("Wait for the GPU");
   if (m_inFlight) {
     VkResult r = vkWaitForFences(m_dev, 1, &m_fence, VK_TRUE, frameTimeLeft());
     if (r == VK_TIMEOUT) { logf("the GPU did not finish a frame in %.0f s", std::chrono::duration<double>(std::chrono::steady_clock::now() - m_submitted).count()); m_lost = true; vkDeviceWaitIdle(m_dev); }
@@ -745,6 +753,7 @@ bool Renderer::readMesh(const Mesh& m, std::vector<Vertex>& vertices, std::vecto
 }
 
 bool Renderer::readTexture(const Texture& t, uint32_t& width, uint32_t& height, std::vector<uint8_t>& rgba) {
+  ScopedCpuProfileZoneN("Read texture back");
   if (t.texelWords) { // the largest level that was kept
     const uint32_t* row = &m_textureTable[size_t(t.slot) * 4]; width = row[1] & 0xffffu; height = row[1] >> 16; rgba.resize(size_t(width) * height * 4); std::memcpy(rgba.data(), wordsOf(m_texels) + t.texelsAt, rgba.size()); return true;
   }
@@ -767,6 +776,7 @@ bool Renderer::readTexture(const Texture& t, uint32_t& width, uint32_t& height, 
 }
 
 void Renderer::buildMeshes(uint32_t budget) {
+  ScopedCpuProfileZoneN("Prepare new meshes");
   if (m_soft) { buildTrees(budget); return; }
   uint32_t used = 0; size_t n = 0;
   while (n < m_unbuilt.size() && (n == 0 || used + m_unbuilt[n]->triangles <= budget)) used += m_unbuilt[n++]->triangles;
@@ -934,11 +944,14 @@ bool Renderer::beginSky(FrameInput& in) {
 }
 
 bool Renderer::render(FrameInput& in) {
+  ScopedCpuProfileZoneN("Record the frame");
   if (!m_pipelinesReady || m_lost || !resize(in.width, in.height)) return false;
   if (m_resetHistory) in.frame.counts[3] |= kFlagReset;
   in.frame.size[0] = in.width; in.frame.size[1] = in.height; in.frame.counts[2] = uint32_t(m_next);
   VkCommandBufferBeginInfo bi{ VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, nullptr, VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT, nullptr };
+  if (m_queries) profile::beginGpu(m_phys, m_dev, m_queue, m_cmd);
   if (!check(vkBeginCommandBuffer(m_cmd, &bi), "vkBeginCommandBuffer")) return false;
+  profile::collectGpu(m_cmd);
   if (m_queries) { vkCmdResetQueryPool(m_cmd, m_queries, 0, 2); vkCmdWriteTimestamp(m_cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, m_queries, 0); }
   const auto C = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
   auto toGeneral = [&](Image* i) { imageBarrier(m_cmd, i->handle, 0, 1, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, 0, C, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT); };
@@ -947,9 +960,12 @@ bool Renderer::render(FrameInput& in) {
     m_imagesNew = false;
   }
   if (m_next == 1) { toGeneral(&m_environment); toGeneral(&m_cloudShadow); }
-  recordUploads();
-  if (!m_soft && (!recordBlasBuilds() || !recordTlas(in))) { vkEndCommandBuffer(m_cmd); return false; }
-  const bool sky = beginSky(in);
+  { ScopedGpuProfileZone(m_cmd, "Upload textures"); recordUploads(); }
+  bool built = true;
+  if (!m_soft) { ScopedGpuProfileZone(m_cmd, "Build geometry"); built = recordBlasBuilds() && recordTlas(in); }
+  if (!built) { vkEndCommandBuffer(m_cmd); return false; }
+  bool sky;
+  { ScopedGpuProfileZone(m_cmd, "Numos sky"); sky = beginSky(in); }
   if (m_soft && !fillTables(in)) { vkEndCommandBuffer(m_cmd); return false; }
   in.frame.params[0] = in.exposure;
 
@@ -971,17 +987,19 @@ bool Renderer::render(FrameInput& in) {
     vkCmdDispatch(m_cmd, ((w ? w : in.width) + 7) / 8, ((h ? h : in.height) + 7) / 8, 1);
     barrier(C, VK_ACCESS_SHADER_WRITE_BIT, C, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
   };
-  dispatch(m_trace); dispatch(m_temporal);
+  { ScopedGpuProfileZone(m_cmd, "Path trace"); dispatch(m_trace); }
+  { ScopedGpuProfileZone(m_cmd, "Denoise over time"); dispatch(m_temporal); }
   uint32_t passes = std::min<uint32_t>(in.denoisePasses, uint32_t(m_atrous.size()));
-  for (uint32_t i = 0; i < passes; ++i) dispatch(m_atrous[i]);
+  { ScopedGpuProfileZone(m_cmd, "Denoise"); for (uint32_t i = 0; i < passes; ++i) dispatch(m_atrous[i]); }
   if (sky) {
+    ScopedGpuProfileZone(m_cmd, "Numos clouds and haze");
     m_sky->finish(uint32_t(m_next & 1), passes & 1);
     vkCmdBindDescriptorSets(m_cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_layout, 0, 1, &m_sets[m_next & 1], 0, nullptr);
   }
-  if (in.frame.glow[1] > 0) for (uint32_t stage : { passes & 1, 2u, 3u }) dispatch(m_bloom[stage], (in.width + 3) / 4, (in.height + 3) / 4);
+  if (in.frame.glow[1] > 0) { ScopedGpuProfileZone(m_cmd, "Bloom"); for (uint32_t stage : { passes & 1, 2u, 3u }) dispatch(m_bloom[stage], (in.width + 3) / 4, (in.height + 3) / 4); }
   vkCmdFillBuffer(m_cmd, m_output[m_next & 1].handle, VkDeviceSize(in.width) * in.height * 4, kMeterBytes, 0);
   barrier(VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, C, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
-  dispatch(m_compose[passes & 1]);
+  { ScopedGpuProfileZone(m_cmd, "Compose"); dispatch(m_compose[passes & 1]); }
   barrier(C, VK_ACCESS_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_HOST_BIT, VK_ACCESS_HOST_READ_BIT);
   if (m_queries) vkCmdWriteTimestamp(m_cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, m_queries, 1);
   if (!check(vkEndCommandBuffer(m_cmd), "vkEndCommandBuffer")) return false;
@@ -989,6 +1007,7 @@ bool Renderer::render(FrameInput& in) {
   VkSubmitInfo si{ VK_STRUCTURE_TYPE_SUBMIT_INFO }; si.commandBufferCount = 1; si.pCommandBuffers = &m_cmd;
   if (!check(vkQueueSubmit(m_queue, 1, &si, m_fence), "vkQueueSubmit")) { m_lost = true; return false; }
   m_pendingScale = sky ? m_radianceScale : 1.0f; m_inFlight = true; m_submitted = std::chrono::steady_clock::now(); m_pending = { m_next++, in.width, in.height }; m_resetHistory = false;
+  ProfilerFrameN("Traced frame"); ProfilerPlotValueI64("Traced pixels", int64_t(in.width) * in.height); ProfilerPlotValueI64("Traced objects", in.instances.size()); ProfilerPlotValueI64("Lights", in.lights.size());
   if (in.sync) finishFrame();
   return !m_lost;
 }

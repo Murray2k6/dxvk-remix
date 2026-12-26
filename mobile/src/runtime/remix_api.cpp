@@ -3,6 +3,7 @@
 #include "../../../src/util/xxHash/xxhash.h"
 #include "../usd/capture.h"
 #include "../usd/mods.h"
+#include "profile.h"
 #include "remix_mobile.h"
 #include "renderer.h"
 #include <algorithm>
@@ -34,7 +35,7 @@ struct remixapi_LightHandle_T { uint64_t hash; GpuLight light; bool distant; };
 namespace {
 
 struct Options {
-  bool enableRaytracing = true, zUp = false, ignoreBakedVertexColor = false, syncPresent = false;
+  bool enableRaytracing = true, zUp = false, ignoreBakedVertexColor = false, syncPresent = false, profiler = false;
   int pathMaxBounces = 1, fallbackLightMode = 1, samplesPerPixel = 1, denoisePasses = 4, maxHistory = 32, blasTriangles = 250000;
   int autoResolution = 1; float autoResolutionMs = 50;   // 0 never, 1 on GPUs without ray tracing hardware, 2 always
   float resolutionScale = 0.5f, fallbackLightAngle = 5, skyBrightness = 1, emissiveIntensity = 1, exposureBias = 0, exposure = 0.5f, vertexColorStrength = 0.6f;
@@ -170,6 +171,7 @@ template <typename F> bool withOption(const std::string& key, F&& fn) {
   RPM_OPT("rtx.tonemap.exposureBias", exposureBias) RPM_OPT("mobile.samplesPerPixel", samplesPerPixel) RPM_OPT("mobile.denoisePasses", denoisePasses)
   RPM_OPT("mobile.autoResolution", autoResolution) RPM_OPT("mobile.autoResolutionMs", autoResolutionMs)
   RPM_OPT("mobile.maxHistory", maxHistory) RPM_OPT("mobile.blasTrianglesPerFrame", blasTriangles) RPM_OPT("mobile.syncPresent", syncPresent)
+  RPM_OPT("mobile.profiler", profiler)
   RPM_OPT("rtx.skyMode", skyMode) RPM_OPT("rtx.sceneScale", sceneScale) RPM_OPT("rtx.weather.preset", weather) RPM_OPT("rtx.weather.transitionSeconds", weatherSeconds)
   RPM_OPT("rtx.autoExposure.enabled", autoExposure) RPM_OPT("rtx.autoExposure.halo.target", meterTarget) RPM_OPT("rtx.autoExposure.halo.speed", meterSpeed)
   RPM_OPT("rtx.autoExposure.halo.centreWeight", meterMiddle) RPM_OPT("rtx.autoExposure.halo.minEv", meterMinEv) RPM_OPT("rtx.autoExposure.halo.maxEv", meterMaxEv)
@@ -198,7 +200,7 @@ std::string text(const float (&v)[3]) { return text(v[0]) + ", " + text(v[1]) + 
 
 remixapi_ErrorCode setOption(const std::string& key, const char* v) {
   remixapi_ErrorCode result = OK;
-  if (withOption(key, [&](auto& field) { if (!parse(v, field)) result = BAD_ARGS; })) return result;
+  if (withOption(key, [&](auto& field) { if (!parse(v, field)) result = BAD_ARGS; })) { if (key == "mobile.profiler") profile::enable(g.opt.profiler); return result; }
   // NUMOS owns the list of the sky's own settings.
   if (const numos::SettingInfo* i = numos::findSetting(key); i && !numos::isDeprecated(*i)) return numos::setSetting(g.opt.sky, key, v) ? OK : BAD_ARGS;
   if (key == "mobile.cacheFolder") { NumosSky::setCacheFile(*v ? std::string(v) + "remix_sky.cache" : std::string()); Renderer::setCacheFile(*v ? std::string(v) + "remix_rays.cache" : std::string()); return OK; }
@@ -516,6 +518,7 @@ std::vector<std::string> dataFolders() { std::vector<std::string> out; size_t at
 
 // Throws away what the last mods brought, and reads the mods again.
 void loadMods() {
+  ScopedCpuProfileZoneN("Load mods");
   g.modsAsked = true;
   for (auto& [n, list] : g.modMeshes) for (remixapi_MeshHandle m : list) { g.renderer->destroyMesh(m->gpu); delete m; }
   for (auto& [file, hash] : g.modTextures) if (auto t = g.textures.find(hash); t != g.textures.end()) { g.renderer->destroyTexture(t->second->gpu); g.live.erase(t->second); delete t->second; g.textures.erase(t); }
@@ -574,6 +577,7 @@ void captureState(uint32_t state, const std::string& text) { std::lock_guard<std
 
 // Copies what the game drew this frame, and writes it on another thread.
 void takeCapture() {
+  ScopedCpuProfileZoneN("Export the scene");
   g.captureWanted = false; if (g.capturing.joinable()) g.capturing.join();
   const auto folders = dataFolders(); if (folders.empty()) { captureState(3, "No folder is set to save to."); return; }
   auto c = std::make_shared<usd::Capture>(); c->zUp = g.opt.zUp; c->metersPerUnit = std::strtod(std::to_string(0.01 / double(std::max(g.opt.sceneScale, 1e-6f))).c_str(), nullptr); c->game = g.game; invertAffine(&g.view[0][0], c->cameraToWorld);
@@ -622,6 +626,7 @@ float adaptResolution(float wanted) {
 }
 
 remixapi_ErrorCode renderFrame() {
+  ScopedCpuProfileZoneN("Trace the frame");
   const Options& o = g.opt;
   if (!g.renderer->ready(o.syncPresent)) return OK;   // nothing to show until the shaders are built
   g.renderer->waitIdle();

@@ -67,10 +67,19 @@ set_source_files_properties(src/runtime/numos_pack.cpp PROPERTIES OBJECT_DEPENDS
 set_source_files_properties(${NUMOS_DIR}/src/settings.cpp PROPERTIES COMPILE_OPTIONS "-include;${CMAKE_CURRENT_SOURCE_DIR}/src/runtime/float_from_chars.h")
 
 # One library: the Remix API and the Android GLES layer. A game loads it as a layer, an engine links it for the API.
-add_library(RemixPlusMobile SHARED src/runtime/renderer.cpp src/runtime/bvh.cpp src/runtime/remix_api.cpp src/usd/usd_layer.cpp src/usd/image_file.cpp src/usd/mods.cpp src/usd/capture.cpp ${SKY_FILES} ${SKY_OUT}/sky_passes.inc ${SKY_OUT}/numos_passes.inc src/layer/gles_layer.cpp src/layer/shader_reader.cpp src/menu/menu.cpp src/menu/touch_android.cpp src/app_jni.cpp src/full_remix_check.cpp
+add_library(RemixPlusMobile SHARED src/runtime/profile.cpp src/runtime/renderer.cpp src/runtime/bvh.cpp src/runtime/remix_api.cpp src/usd/usd_layer.cpp src/usd/image_file.cpp src/usd/mods.cpp src/usd/capture.cpp ${SKY_FILES} ${SKY_OUT}/sky_passes.inc ${SKY_OUT}/numos_passes.inc src/layer/gles_layer.cpp src/layer/shader_reader.cpp src/menu/menu.cpp src/menu/touch_android.cpp src/app_jni.cpp src/full_remix_check.cpp
   third_party/imgui/imgui.cpp third_party/imgui/imgui_draw.cpp third_party/imgui/imgui_tables.cpp third_party/imgui/imgui_widgets.cpp ${SHADER_INC})
 target_compile_definitions(RemixPlusMobile PRIVATE IMGUI_DISABLE_DEMO_WINDOWS IMGUI_DISABLE_DEBUG_TOOLS IMGUI_DISABLE_DEFAULT_SHELL_FUNCTIONS)
 target_include_directories(RemixPlusMobile PUBLIC include ../public/include PRIVATE ${SHADER_OUT} ${SKY_OUT} src/runtime ${NUMOS_DIR}/include ${NUMOS_DIR}/shaders ${NUMOS_DIR}/backends/vulkan ${NUMOS_DIR}/src third_party/imgui)
+# Tracy, the same version as the desktop runtime's. It records nothing and opens no port until a game's settings ask for it.
+option(REMIX_MOBILE_TRACY "Build the Tracy profiler in" ON)
+if(REMIX_MOBILE_TRACY)
+  target_sources(RemixPlusMobile PRIVATE ../src/tracy/TracyClient.cpp)
+  target_include_directories(RemixPlusMobile SYSTEM PRIVATE ../src/tracy)
+  target_compile_definitions(RemixPlusMobile PRIVATE TRACY_ENABLE TRACY_ON_DEMAND TRACY_DELAYED_INIT TRACY_MANUAL_LIFETIME TRACY_ONLY_LOCALHOST TRACY_ONLY_IPV4 TRACY_NO_BROADCAST
+    TRACY_NO_CALLSTACK TRACY_NO_SYSTEM_TRACING TRACY_NO_CONTEXT_SWITCH TRACY_NO_SAMPLING TRACY_NO_VSYNC_CAPTURE TRACY_NO_CODE_TRANSFER TRACY_NO_FRAME_IMAGE)
+  set_source_files_properties(../src/tracy/TracyClient.cpp PROPERTIES COMPILE_OPTIONS "-w")
+endif()
 target_compile_options(RemixPlusMobile PRIVATE -Wall -Wextra -Wno-missing-field-initializers)
 if(ANDROID)
   target_link_libraries(RemixPlusMobile PRIVATE vulkan log dl z)

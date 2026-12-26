@@ -75,7 +75,7 @@ If a dependency path changes (new Vulkan SDK, etc.), run `meson --reconfigure` i
 
 ### Profiling
 
-Tracy profiling is supported. Build with `-EnableTracy`, then connect [Tracy v0.8.7](https://github.com/wolfpld/tracy/releases/download/v0.8/Tracy-0.8.7z) to a running session.
+Tracy profiling is supported. Build with `-EnableTracy`, then connect [Tracy v0.8](https://github.com/wolfpld/tracy/releases/download/v0.8/Tracy-0.8.7z) to a running session.
 
 ## Commits
 

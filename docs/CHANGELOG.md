@@ -28,6 +28,14 @@ Entry format:
 - Docs: [RemixApi.md](RemixApi.md)   (only if a public doc covers it)
 ```
 
+## 2026-12-26
+
+### Remix Plus Mobile 0.7: Tracy, and a check that a fix stays with its game
+All games share one library, so a fix for one could change another unnoticed. Every push now runs ten kinds of games with the library before and after it, and fails when a game looks different or gets slower that the commit does not name in a `Games:` line. The mobile library also has the desktop's Tracy, with zones for each GPU pass, so that a single game can be recorded on a phone.
+- Options: `mobile.profiler` added, off by default. It is a developer tool, so no preset sets it.
+- Commits: the commit that adds this entry.
+- Docs: [mobile/docs/Profiling.md](../mobile/docs/Profiling.md)
+
 ## 2026-12-25
 
 ### Remix Plus Mobile 0.6.1: games no longer freeze or close at the start

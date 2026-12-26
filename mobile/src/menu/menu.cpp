@@ -313,6 +313,9 @@ void statsPage() {
   if (s.failed) line("Textures that failed", std::to_string(s.failed));
   if (!s.missing.empty()) note(s.missing);
   gap(6); if (toggle("Log shader names", flag("mobile.logDraws"))) set("mobile.logDraws", !flag("mobile.logDraws"));
+  if (toggle("Tracy profiler", flag("mobile.profiler"))) set("mobile.profiler", !flag("mobile.profiler"));
+  static const char* const states[4] = { "", "Waiting for a PC with Tracy 0.8. The app's How to use tab has the steps.", "Connected. The PC is recording.", "This game may not use the network, so a PC cannot connect to it." };
+  if (flag("mobile.profiler") || g_host->profiler() == 3) note(states[std::clamp(g_host->profiler(), 0, 3)]);
 }
 
 void restyle(float scale) {
