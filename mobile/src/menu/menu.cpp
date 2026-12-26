@@ -157,7 +157,8 @@ void qualityPage() {
   if (int k = segments("preset", names, 3, now); k >= 0) { set("rtx.resolutionScale", presets[k].scale); set("rtx.pathMaxBounces", presets[k].bounces); set("mobile.samplesPerPixel", presets[k].samples); set("mobile.denoisePasses", presets[k].passes); set("mobile.fullDetail", true); g_host->set("rtx.atmosphere.qualityLevel", std::to_string(2 - k)); return; }
   gap(6);
   if (slider("Resolution", format("%.0f%%", double(shownValue("Resolution", scale) * 100)), 0.1f, 1, 0.05f, scale, true)) set("rtx.resolutionScale", scale);
-  if (g_host->stats().hardware) { if (toggle("Full detail at low resolution", flag("mobile.fullDetail"))) set("mobile.fullDetail", !flag("mobile.fullDetail")); note("Only the light has the low resolution. Textures and edges stay sharp."); gap(4); }
+  if (toggle("Full detail at low resolution", flag("mobile.fullDetail"))) set("mobile.fullDetail", !flag("mobile.fullDetail"));
+  note(g_host->stats().hardware || !flag("mobile.skipRaster") ? "Only the light has the low resolution. Textures and edges stay sharp." : "Has no effect while the game's own 3D draw is skipped, because the details come from there."); gap(4);
   if (slider("Light bounces", format("%.0f", double(bounces)), 0, 4, 1, bounces)) set("rtx.pathMaxBounces", int(bounces));
   if (slider("Rays per pixel", format("%.0f", double(samples)), 1, 8, 1, samples)) set("mobile.samplesPerPixel", int(samples));
   if (slider("Noise filter", passes < 1 ? "Off" : format("%.0f", double(passes)), 0, 5, 1, passes)) set("mobile.denoisePasses", int(passes));

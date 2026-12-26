@@ -143,7 +143,7 @@ Set `mobile.logDraws = True` in `remix_mobile.conf` and follow the log.
 | The number of meshes keeps growing | `mobile.streamedMeshes = True` |
 | `unknown name gl_ClipDistance` | `mobile.readClipDistances = True` |
 | Objects without a texture are white | `mobile.materialColors = True`, and the uniform's name in `mobile.materialColorNames` |
-| Too slow | Lower `rtx.resolutionScale`. With ray tracing hardware the picture stays sharp, because `mobile.fullDetail` draws surfaces in the size of the screen. Then `rtx.pathMaxBounces = 0`, then try `mobile.skipRaster = True`. |
+| Too slow | Lower `rtx.resolutionScale`. The picture stays sharp, because `mobile.fullDetail` keeps textures and edges in the size of the screen. Then `rtx.pathMaxBounces = 0`, then try `mobile.skipRaster = True`. Without ray tracing hardware that turns full detail off. |
 
 The last five are off for every game, and also in the menu under Stats, How this game draws. When you know what a game needs, add a file for it to [`games/`](games): [docs/Profiling.md](docs/Profiling.md#a-fix-for-one-game).
 

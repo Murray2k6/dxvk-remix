@@ -124,6 +124,7 @@ public:
   uint32_t frameWidth() const { return m_done.detailAt ? m_done.detailWidth : m_done.width; }
   uint32_t frameHeight() const { return m_done.detailAt ? m_done.detailHeight : m_done.height; }
   uint64_t frameIndex() const { return m_done.index; }
+  uint64_t submittedFrame() const { return m_next - 1; }
   float gpuMs() const { return m_gpuMs; }
   uint64_t memoryBytes() const { return m_memoryBytes; }
   uint32_t pendingBuilds() const { return uint32_t(m_unbuilt.size()); }

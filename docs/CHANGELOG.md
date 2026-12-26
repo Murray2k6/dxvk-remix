@@ -31,11 +31,11 @@ Entry format:
 ## 2026-12-26
 
 ### Remix Plus Mobile 0.7.2: full detail at a low resolution
-Below 100%, the whole picture was traced small and stretched, so textures blurred and edges had steps. Now only the light has the low resolution. One more ray per pixel of the screen finds the surface and its texture, and takes the light of the traced pixels that show the same surface. It needs ray tracing hardware.
+Below 100%, the whole picture was traced small and stretched, so textures blurred and edges had steps. Now only the light has the low resolution. One more ray per pixel of the screen finds the surface and its texture, and takes the light of the traced pixels that show the same surface. Phones without ray tracing hardware are too slow for that ray, so there the game's own picture of the same moment tells where edges are and what the textures look like.
 - Options: added `mobile.fullDetail` (default on, because a low resolution is what every phone runs at, and it is in the menu under Quality). `rtx.resolutionScale` on phones is now 0.35 with ray tracing hardware when nobody chose a value (was 0.5), and still 0.5 without.
 - Presets of the mobile menu: Fast, Balanced and High are 25%, 35% and 60% with ray tracing hardware (were 35%, 50% and 75%), and all turn full detail on.
-- Measured on the desktop's software driver at 640 x 360, difference from the full size: 50% without 2.8%, 25% with 1.4%, 15% with 2.0%. GPU time: 50% without 50 ms, 35% with 46 ms. Not measured on a phone yet.
-- Fixed: the Tracy profiler closed the game on processors without a steady cycle counter, such as the Android emulator's.
+- Measured on the desktop's software driver at 640 x 360, difference from the full size: 50% without 2.8%, 25% with 1.4%, 15% with 2.0%. Without ray tracing hardware at 15%: 5.7% before, 3.4% now. GPU time: 50% without 50 ms, 35% with 46 ms. Not measured on a phone yet.
+- The Tracy profiler no longer ends the game on x86 processors without a steady cycle counter.
 - Commits: the commit that adds this entry.
 
 ### Remix Plus Mobile 0.7.1: PSP games in PPSSPP, and settings that belong to one game

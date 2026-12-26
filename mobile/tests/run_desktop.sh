@@ -81,9 +81,10 @@ print('emulator: bars, display and colors are right' if not bad else 'emulator W
 PY
 done; unset REMIX_DEMO_PIXELS
 # A quarter of the size, with and without the surfaces in full detail. Both are compared with the full size.
-for sky in 0 1; do
+for sky in 0 1 soft; do
+if [ $sky = soft ]; then export REMIX_MOBILE_SOFT=1; fi
 for run in "1 True" "0.25 False" "0.25 True"; do
-  set -- $run; printf "rtx.resolutionScale = $1\nmobile.fullDetail = $2\nmobile.syncPresent = True\nrtx.skyMode = $sky\n" > "$out/detail.conf"
+  set -- $run; printf "rtx.resolutionScale = $1\nmobile.fullDetail = $2\nmobile.syncPresent = True\nmobile.autoResolution = 0\nrtx.skyMode = ${sky#soft}\n" > "$out/detail.conf"
   REMIX_MOBILE_CONF="$out/detail.conf" LD_PRELOAD="$build/libRemixPlusMobilePreload.so" "$build/gles_demo" textures 24 "$out/detail-$1-$2.ppm"
 done
 python3 - "$out/detail-1-True.ppm" "$out/detail-0.25-False.ppm" "$out/detail-0.25-True.ppm" <<'PY'
@@ -92,7 +93,7 @@ full, low, sharp = (open(f, 'rb').read()[-640 * 360 * 3:] for f in sys.argv[1:])
 def error(a): return (sum((x - y) ** 2 for x, y in zip(a, full)) / len(full)) ** 0.5
 print(f'a quarter of the size: error {error(low):.1f}, in full detail {error(sharp):.1f}'); sys.exit(error(sharp) > error(low) * 0.7)
 PY
-done
+done; unset REMIX_MOBILE_SOFT
 # The same scene stored left-handed. The sun then shines from the other side, so only missing surfaces count: they show as black or sky.
 for side in "" 1; do
   REMIX_DEMO_HAND=1 REMIX_DEMO_MIRRORED=$side REMIX_MOBILE_CONF="$out/remix_mobile.conf" LD_PRELOAD="$build/libRemixPlusMobilePreload.so" "$build/gles_demo" mvp 12 "$out/handed$side.ppm"
