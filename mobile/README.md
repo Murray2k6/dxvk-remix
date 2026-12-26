@@ -68,7 +68,7 @@ The first start of a game shows it as usual for a while, until the ray tracing s
 - **Sky:** a simple sky, or Numos with the desktop's tabs: weather presets, sun and time of day, clouds, haze, night, and every Numos setting.
 - **Textures:** tap a texture and mark it as World, UI, Sky or Ignore. More categories holds the other marks of the desktop that a phone can use. Objects without a texture are in the list too, as a plain tile.
 - **Mods:** export the scene as USD, and switch Remix mods on and off. See below.
-- **Stats:** frame rate, ray tracing time, and which draws were left out and why.
+- **Stats:** frame rate, ray tracing time, which draws were left out and why, and a switch for the Tracy profiler.
 
 ### Export and replacements
 
@@ -140,6 +140,8 @@ Set `mobile.logDraws = True` in `remix_mobile.conf` and follow the log.
 | Sideways light | `rtx.zUp = True`. |
 | Too slow | Lower `rtx.resolutionScale`, then `rtx.pathMaxBounces = 0`, then try `mobile.skipRaster = True`. |
 
+To find out what makes a game slow, record it with Tracy: [docs/Profiling.md](docs/Profiling.md).
+
 Every 300 frames the log counts the draws that were left out, by reason.
 
 ## Limits
@@ -158,7 +160,10 @@ cmake -S . -B build -G Ninja && cmake --build build
 tests/run_desktop.sh build out      # writes out/*-raster.ppm and out/*-traced.ppm
 app/test/run_tests.sh LIBRARY.so     # the app: detection, patching, install and restore; needs aapt, zipalign, apksigner
 tests/touch_window/run.sh           # the Android touch window against stand-in classes; needs a JDK
+tests/compare_games.py BEFORE AFTER out   # what a change does to every kind of game
 ```
+
+Before you push a fix for one game, compare all of them, and name the game in the commit message. [docs/Profiling.md](docs/Profiling.md) says how.
 
 ## Building the app
 
@@ -167,4 +172,4 @@ The "Remix Plus Mobile" workflow builds it too, signed with a throwaway key.
 
 ## Licenses
 
-`public/include/remix/remix_c.h` is NVIDIA's and the Remix Plus authors' work under the MIT license in its header. `third_party/imgui` is Dear ImGui 1.91.9b (MIT, see its `LICENSE.txt`). `src/menu/roboto.inc` is a subset of Roboto Medium (Google, Apache License 2.0, see `third_party/Roboto-LICENSE.txt`). The rest was written for this project and contains no Remix Plus source. Not affiliated with NVIDIA or the Remix Plus project.
+`public/include/remix/remix_c.h` is NVIDIA's and the Remix Plus authors' work under the MIT license in its header. `third_party/imgui` is Dear ImGui 1.91.9b (MIT, see its `LICENSE.txt`). `src/menu/roboto.inc` is a subset of Roboto Medium (Google, Apache License 2.0, see `third_party/Roboto-LICENSE.txt`). The profiler is Tracy (3-clause BSD), from `src/tracy`. The rest was written for this project and contains no Remix Plus source. Not affiliated with NVIDIA or the Remix Plus project.

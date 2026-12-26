@@ -3,6 +3,7 @@
 #define XXH_INLINE_ALL
 #include "../../../src/util/xxHash/xxhash.h"
 #include "gles_layer.h"
+#include "../runtime/profile.h"
 #include "remix_mobile.h"
 #include "shader_reader.h"
 #include "../menu/menu.h"
@@ -32,7 +33,7 @@
 #include <GLES3/gl32.h>
 #include <GLES2/gl2ext.h>
 
-constexpr const char* kWrapperVersion = "0.6.1";
+constexpr const char* kWrapperVersion = "0.7";
 namespace rpm { void logf(const char* fmt, ...) __attribute__((format(printf, 1, 2))); void markPosedMesh(remixapi_MeshHandle mesh); bool canPresentWithin(uint32_t milliseconds); }
 using rpm::logf;
 
@@ -244,6 +245,9 @@ bool startRuntime() {
   if (e != REMIXAPI_ERROR_CODE_SUCCESS && e != REMIXAPI_ERROR_CODE_ALREADY_EXISTS) { remixapi_MobileCaps caps{}; caps.structSize = sizeof(caps); remixapi_mobile_GetCaps(&caps);
     g_problem = std::string("Ray tracing cannot run on this phone, so the game looks as usual. ") + (caps.deviceName[0] ? caps.deviceName : "The GPU") + " lacks " + caps.missing + ".";
     logf("ray tracing is off, the game renders as usual: %s lacks %s (error 0x%X)", caps.deviceName, caps.missing, unsigned(e)); return false; }
+  remixapi_MobileStats gpu{}; gpu.structSize = sizeof(gpu); remixapi_mobile_GetStats(&gpu); remixapi_MobileCaps caps{}; caps.structSize = sizeof(caps); remixapi_mobile_GetCaps(&caps);
+  rpm::profile::info(std::string("Remix Plus Mobile ") + kWrapperVersion + ", " + caps.deviceName + (gpu.rayTracingHardware ? ", ray tracing hardware" : ", software ray tracing"));
+  for (auto& [k, v] : g_config.runtime) rpm::profile::info(k + " = " + v);
   g_dataFolders = rpm_menu::sharedFolders(); if (g_dataFolders.empty()) g_dataFolders = { g_config.folder.substr(0, g_config.folder.size() - (g_config.folder.size() > 1)) };
   std::string folders, name = "game"; for (const std::string& d : g_dataFolders) folders += (folders.empty() ? "" : ";") + d;
   if (FILE* f = std::fopen("/proc/self/cmdline", "r")) { char b[256] = {}; if (std::fread(b, 1, sizeof(b) - 1, f)) name = b; std::fclose(f); name = name.substr(name.find_last_of('/') + 1); }
@@ -439,6 +443,7 @@ bool uniformValue(GLuint id, const Program& p, const std::string& path, float* o
 
 // Reads the game's shader again when a value that its answer depends on has changed.
 void understand(GLuint id, Program& p) {
+  ScopedCpuProfileZoneN("Read the game's shader");
   if (!p.opened) {
     p.opened = true; p.reader = rpm::ShaderReader::open(p.vertexSource, p.fragmentSource, &p.readProblem);
     if (g_config.dumpTextures) for (auto [text, end] : { std::pair{ &p.vertexSource, "vert" }, { &p.fragmentSource, "frag" } }) {
@@ -601,6 +606,7 @@ void addLayers(uint64_t key, const std::vector<remixapi_HardcodedVertex>& vertic
 
 // A skinned shader poses its vertices on the GPU. Running it once more as points with transform feedback returns the pose.
 bool captureSkinned(Context& c, uint32_t first, uint32_t count, GLuint& buffer) {
+  ScopedCpuProfileZoneN("Capture a character");
   GLboolean active = GL_FALSE; GLR(glGetBooleanv)(GL_TRANSFORM_FEEDBACK_ACTIVE, &active);
   if (active || int(count) > g_config.skinnedVertexLimit) return false;
   if (c.captureUsed == c.captureBuffers.size()) { GLuint b = 0; GLR(glGenBuffers)(1, &b); c.captureBuffers.emplace_back(b, 0); }
@@ -728,6 +734,7 @@ size_t sendTexture(Context& c, const StateGuard& guard, TextureObj& t, GLuint id
 
 // The texture to trace with: the current content if Remix has it, else the content before it, so a texture that changes all the time does not vanish.
 uint64_t textureFor(GLuint id, uint32_t layer) {
+  ScopedCpuProfileZoneN("Look up texture");
   auto found = allTextures().find(id); if (!id || found == allTextures().end() || !found->second.width) return 0;
   TextureObj& t = found->second; TextureObj::Layer& l = t.layers[std::min<size_t>(layer, t.layers.size() - 1)]; layer = uint32_t(&l - t.layers.data());
   // The game drew this one itself, so no upload names its content. While the game keeps drawing it, it is read again twice a second.
@@ -828,6 +835,7 @@ bool handTransform(const Record& r, const float* viewProj, const float* view, co
 
 // Puts the newest traced picture over the scene. Returns whether there is one.
 bool showPicture(Context& c) {
+  ScopedCpuProfileZoneN("Show the picture");
   remixapi_MobileFrame f{}; f.structSize = sizeof(f);
   if (remixapi_mobile_GetFrame(&f) != REMIXAPI_ERROR_CODE_SUCCESS || !f.pixels) return false;
   StateGuard guard(c);
@@ -842,6 +850,7 @@ bool showPicture(Context& c) {
 }
 
 void submitScene(Context& c) {
+  ScopedCpuProfileZoneN("Hand over the scene");
   float view[16], proj[16], viewProj[16]; double inverse[16]; bool cut;
   g_tracedNow = 0;
   // The game runs on this thread, and Android closes one that does not react to a touch for five seconds.
@@ -1003,6 +1012,7 @@ struct MenuHost final : rpm_menu::Host {
   rpm_menu::Export exported() override { remixapi_MobileCapture c{}; c.structSize = sizeof(c); remixapi_mobile_GetCapture(&c); return { int(c.state), c.meshes, c.materials, c.textures, c.instances, c.folder, c.text }; }
   rpm_menu::Mods mods() override { remixapi_MobileMods m{}; m.structSize = sizeof(m); remixapi_mobile_GetMods(&m); return { m.loading != 0, m.mods, m.materials, m.meshes, m.textures, m.problems, m.names, m.firstProblem }; }
   void reloadMods() override { apply("mobile.reloadReplacements", "1"); }
+  int profiler() override { return int(rpm::profile::state()); }
   bool preparing() override { return g_preparing; }
   std::string problem() override { return g_state == kRunning ? "" : g_state == kUntried ? "Waiting for the game to draw." : g_problem.empty() ? "Ray tracing is switched off in remix_mobile.conf (mobile.enable)." : g_problem; }
   int uiState() override { return g_remix.GetUIState ? int(g_remix.GetUIState()) : 0; }
@@ -1013,6 +1023,7 @@ const char* const kMenuVs = "attribute vec2 p; attribute vec2 t; attribute vec4 
 const char* const kMenuFs = "precision mediump float; varying highp vec2 uv; varying lowp vec4 color; uniform sampler2D t; void main() { gl_FragColor = color * texture2D(t, uv); }";
 
 void drawMenu() {
+  ScopedCpuProfileZoneN("Menu");
   EGLDisplay display = GLR(eglGetCurrentDisplay)(); EGLSurface surface = GLR(eglGetCurrentSurface)(EGL_DRAW); EGLint w = 0, h = 0;
   if (!GLR(eglQuerySurface)(display, surface, EGL_WIDTH, &w) || !GLR(eglQuerySurface)(display, surface, EGL_HEIGHT, &h) || w < 64 || h < 64) return;
   static auto last = std::chrono::steady_clock::now(); auto now = std::chrono::steady_clock::now(); const float seconds = std::chrono::duration<float>(now - last).count(); last = now;
@@ -1067,8 +1078,11 @@ void endFrame() {
     for (auto it = g_materials.begin(); it != g_materials.end();) if (it->second.second + keep < g_frame) { g_remix.DestroyMaterial(it->second.first); it = g_materials.erase(it); } else ++it;
     for (auto it = g_remixTextures.begin(); it != g_remixTextures.end();) if (it->second.second + keep * 4 < g_frame) { g_remix.DestroyTexture(it->second.first); if (auto t = g_thumbnails.find(it->first); t != g_thumbnails.end() && !g_menuHost.tagged(it->first)) { GLR(glDeleteTextures)(1, &t->second.texture); g_thumbnails.erase(t); } it = g_remixTextures.erase(it); } else ++it;
   }
+  ProfilerPlotValueI64("Draws traced", g_traced); ProfilerPlotValueI64("Draws left out", g_lastFrame.instanced + g_lastFrame.otherCamera + g_lastFrame.noShadow + g_lastFrame.noPosition + g_lastFrame.notTriangles + g_lastFrame.unresolved);
+  ProfilerPlotValueI64("Meshes", g_meshes.size()); ProfilerPlotValueI64("Textures", g_remixTextures.size());
   g_records.clear(); g_captures.clear(); c.captureUsed = 0; c.front = false;
   g_injected = false; ++g_frame;
+  ProfilerFrame();
 }
 
 // The first line is a word for the app, the rest is for whoever looks into a problem.
@@ -1119,6 +1133,7 @@ bool ownsScene(Context& c) {
 
 // Looks at one draw before it runs. Returns false when the game's own draw should be skipped.
 bool onDraw(const DrawCall& d) {
+  ScopedCpuProfileZoneN("Read a draw");
   Lock l(g_lock); Context& c = ctx();
   if (c.drawFbo) if (auto f = c.fbos.find(c.drawFbo); f != c.fbos.end() && f->second.texture) allTextures()[f->second.texture].renderedFrame = g_frame;
   if ((g_injected && c.objects == g_scene) || d.count <= 0 || d.instances == 0 || !c.program || !startRuntime() || !g_config.rayTracing) return true;

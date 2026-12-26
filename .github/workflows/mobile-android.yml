@@ -48,6 +48,37 @@ jobs:
           name: RemixPlusMobile-app
           path: mobile/RemixPlusMobile.apk
 
+  # A fix for one game must not change the others. The commit message names the games that it is meant for: "Games: unity, hand".
+  games:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - run: sudo apt-get update && sudo apt-get install -y ninja-build spirv-tools zlib1g-dev glslang-tools libvulkan-dev mesa-vulkan-drivers libegl-dev libgles-dev libcapstone-dev libtbb-dev
+      - name: Build the library before and after this push, and Tracy's tools
+        run: |
+          before=$(jq -r '.before // ""' "$GITHUB_EVENT_PATH")
+          if [ -z "$before" ] || [ -z "${before//0/}" ] || ! git fetch -q --depth 1 origin "$before"; then before=$(git rev-parse HEAD~1); fi
+          git log -1 --format='Compared with %h %s' "$before" | tee -a "$GITHUB_STEP_SUMMARY"; echo >> "$GITHUB_STEP_SUMMARY"
+          git worktree add -q --detach "$RUNNER_TEMP/before" "$before"
+          slangc=$(python3 tools/get_slang.py "$RUNNER_TEMP")
+          for folder in "$RUNNER_TEMP/before/mobile" "$PWD"; do
+            git -C "$folder" submodule update --init --depth 1 ../submodules/numos
+            cmake -S "$folder" -B "$folder/build" -G Ninja -DSLANGC="$slangc" && cmake --build "$folder/build"
+          done
+          tools/tracy/get-tracy.sh "$RUNNER_TEMP/tracy"
+      - name: Compare every game
+        run: |
+          meant=$(jq -r '.commits[]?.message // empty' "$GITHUB_EVENT_PATH"; git log -1 --format=%B); meant=$(sed -n 's/^Games: *//Ip' <<< "$meant" | paste -sd,)
+          result=0; tests/compare_games.py "$RUNNER_TEMP/before/mobile/build" build games --tools "$RUNNER_TEMP/tracy/build" --meant "$meant" || result=$?
+          cat games/games.md >> "$GITHUB_STEP_SUMMARY"; exit $result
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: games
+          path: mobile/games
+
   desktop-tests:
     runs-on: ubuntu-24.04
     steps:
