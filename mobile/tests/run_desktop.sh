@@ -55,6 +55,8 @@ for name, x0 in zip(boxes, (98, 164, 228, 292, 356, 420, 485)):
 print('textures: all 7 keep their colors and corners' if not bad else 'textures WRONG\n' + '\n'.join(bad)); sys.exit(bool(bad))
 PY
 # An emulator's picture: black bars around it, the game's display inside it, and every object with its own color. The settings come from games/.
+for pixels in "" 1; do
+if [ -n "$pixels" ]; then export REMIX_DEMO_PIXELS=1; fi
 "$build/gles_demo" psp 24 "$out/streamed-raster.ppm"
 REMIX_MOBILE_GAME=org.ppsspp.ppsspp.remixplus REMIX_MOBILE_CONF="$out/remix_mobile.conf" LD_PRELOAD="$build/libRemixPlusMobilePreload.so" "$build/gles_demo" psp 24 "$out/streamed-traced.ppm"
 python3 - "$out/streamed-raster.ppm" "$out/streamed-traced.ppm" <<'PY'
@@ -77,6 +79,7 @@ for name, hue in (('red', 0.0), ('blue', 0.63)):
     if not seen or same < seen * 0.9: bad.append(f'the {name} box: {same} of {seen} pixels are right')
 print('emulator: bars, display and colors are right' if not bad else 'emulator WRONG\n' + '\n'.join(bad)); sys.exit(bool(bad))
 PY
+done; unset REMIX_DEMO_PIXELS
 # The same scene stored left-handed. The sun then shines from the other side, so only missing surfaces count: they show as black or sky.
 for side in "" 1; do
   REMIX_DEMO_HAND=1 REMIX_DEMO_MIRRORED=$side REMIX_MOBILE_CONF="$out/remix_mobile.conf" LD_PRELOAD="$build/libRemixPlusMobilePreload.so" "$build/gles_demo" mvp 12 "$out/handed$side.ppm"

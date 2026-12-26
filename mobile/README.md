@@ -139,7 +139,7 @@ Set `mobile.logDraws = True` in `remix_mobile.conf` and follow the log.
 | The tab is there but does not react | The log says why. It needs Android 12. |
 | Sideways light | `rtx.zUp = True`. |
 | Stretched picture, the game's display is gone | `mobile.pictureInScene = True` |
-| Objects scattered or bent | `mobile.matrix.transposed = True` |
+| Objects scattered or bent | `mobile.matrix.transposed = True`. If they are upside down or beside their place, the shader may place the picture itself: `mobile.matrix.viewport` |
 | The number of meshes keeps growing | `mobile.streamedMeshes = True` |
 | `unknown name gl_ClipDistance` | `mobile.readClipDistances = True` |
 | Objects without a texture are white | `mobile.materialColors = True`, and the uniform's name in `mobile.materialColorNames` |

@@ -147,7 +147,7 @@ struct Config {
   // For single games. games/ turns them on, so that no other game changes.
   bool streamedMeshes = false, pictureInScene = false, readClipDistances = false, transposed = false, materialColors = false;
   int textureSize = 512, texturesPerFrame = 8, evictFrames = 240, skinnedVertexLimit = 65536;
-  std::vector<std::string> names[kRoles], albedoSamplers, materialColorNames; std::unordered_set<uint64_t> uiTextures;
+  std::vector<std::string> names[kRoles], albedoSamplers, materialColorNames, viewport; std::unordered_set<uint64_t> uiTextures;
   std::vector<std::pair<std::string, std::string>> runtime; std::string path, folder, menuButton = "right, 0.38";
 };
 struct Stats { uint32_t recorded = 0, instanced = 0, unresolved = 0, otherCamera = 0, noPosition = 0, notTriangles = 0, noShadow = 0; };
@@ -223,6 +223,7 @@ void readSetting(std::string s) {
   static const std::pair<const char*, Role> roles[] = { { "mobile.matrix.world", kWorld }, { "mobile.matrix.view", kView }, { "mobile.matrix.projection", kProj }, { "mobile.matrix.modelView", kModelView }, { "mobile.matrix.viewProjection", kViewProj }, { "mobile.matrix.modelViewProjection", kMvp } };
   bool mine = setOwn(k, v);
   if (k == "mobile.albedoSamplers") { g_config.albedoSamplers = split(v); mine = true; }
+  if (k == "mobile.matrix.viewport") { g_config.viewport = split(v); mine = true; }
   if (k == "mobile.materialColorNames") { g_config.materialColorNames = split(v); mine = true; }
   for (auto& r : roles) if (k == r.first) { g_config.names[r.second] = split(v); mine = true; }
   if (k == "rtx.enableRaytracing") g_config.rayTracing = isOn(v);
@@ -520,6 +521,12 @@ bool readMatrices(const Program& p, Record& r) {
   for (int i = 0; i < kRoles; ++i) got[i] = p.role[i] >= 0 && readFloats(p, p.role[i], 16, m[i]);
   // The shader multiplies these from the other side.
   if (g_config.transposed) for (Role role : { kWorld, kView, kModelView }) if (got[role]) for (int i = 0; i < 4; ++i) for (int j = 0; j < i; ++j) std::swap(m[role][i * 4 + j], m[role][j * 4 + i]);
+  // The shader places the picture itself: pixel = xy / w * scale + offset - origin, then position = ((pixel + area.xy) * area.zw - 1) * w.
+  if (g_config.viewport.size() == 4 && got[kProj]) {
+    float v[4][4] = {}; int found = 0; static const int kSize[4] = { 3, 3, 2, 4 };
+    for (int k = 0; k < 4; ++k) found += uniformValue(ctx().program, p, g_config.viewport[size_t(k)], v[k], kSize[k]);
+    if (found == 4) for (int i = 0; i < 4; ++i) for (int c = 0; c < 2; ++c) m[kProj][i * 4 + c] = m[kProj][i * 4 + c] * v[0][c] * v[3][c + 2] + m[kProj][i * 4 + 3] * ((v[1][c] - v[2][c] + v[3][c]) * v[3][c + 2] - 1);
+  }
   if (!std::any_of(got, got + kRoles, [](bool b) { return b; })) // no known names: judge by the values
     for (int index : p.mat4s) { float v[16]; if (!readFloats(p, index, 16, v)) continue; Role role = isProjection(v) ? kProj : isPerspective(v) ? kMvp : isAffine(v) && std::fabs(v[15] - 1) < 1e-4f ? kModelView : kNone; if (role != kNone && !got[role]) { got[role] = true; std::memcpy(m[role], v, 64); } }
   if (got[kViewProj]) { std::memcpy(r.viewProj, m[kViewProj], 64); r.hasViewProj = true; }
