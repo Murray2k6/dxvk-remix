@@ -30,6 +30,14 @@ Entry format:
 
 ## 2026-12-26
 
+### Remix Plus Mobile 0.7.2: full detail at a low resolution
+Below 100%, the whole picture was traced small and stretched, so textures blurred and edges had steps. Now only the light has the low resolution. One more ray per pixel of the screen finds the surface and its texture, and takes the light of the traced pixels that show the same surface. It needs ray tracing hardware.
+- Options: added `mobile.fullDetail` (default on, because a low resolution is what every phone runs at, and it is in the menu under Quality). `rtx.resolutionScale` on phones is now 0.35 with ray tracing hardware when nobody chose a value (was 0.5), and still 0.5 without.
+- Presets of the mobile menu: Fast, Balanced and High are 25%, 35% and 60% with ray tracing hardware (were 35%, 50% and 75%), and all turn full detail on.
+- Measured on the desktop's software driver at 640 x 360, difference from the full size: 50% without 2.8%, 25% with 1.4%, 15% with 2.0%. GPU time: 50% without 50 ms, 35% with 46 ms. Not measured on a phone yet.
+- Fixed: the Tracy profiler closed the game on processors without a steady cycle counter, such as the Android emulator's.
+- Commits: the commit that adds this entry.
+
 ### Remix Plus Mobile 0.7.1: PSP games in PPSSPP, and settings that belong to one game
 A tester's PSP game in PPSSPP lost most of its scene, its display and its shape. PPSSPP draws into a smaller image of its own together with the display, sends all geometry again for every frame, stores its matrices in rows, clips in the shader, and keeps the color of plain objects in the material. Since 2.0 its shader also places the picture on the screen itself. Each of these has a switch that is off, and `mobile/games/` turns them on for PPSSPP alone, so no other game changes.
 - Options (mobile only): added `mobile.pictureInScene`, `mobile.streamedMeshes`, `mobile.matrix.transposed`, `mobile.readClipDistances`, `mobile.materialColors` (all default off), `mobile.materialColorNames` and `mobile.matrix.viewport` (default empty). They say how a game draws and do not trade quality for speed, so no preset sets them.

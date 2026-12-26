@@ -10,7 +10,7 @@ Path tracing for Android games through the Remix Plus API. It lives in this fold
 
 ![The same program without and with the wrapper](docs/compare.png)
 
-Status: 0.7.1, a test build. A game on a phone with a Snapdragon 8 Gen 3 and a PSP game in PPSSPP have run with ray tracing, and both pictures had errors that later versions address. The fixes have not been confirmed on a phone. The wrapper was tested on Linux, where Mesa drew the games and a software Vulkan driver traced them, through the same layer entry points Android calls.
+Status: 0.7.2, a test build. A game on a phone with a Snapdragon 8 Gen 3 and a PSP game in PPSSPP have run with ray tracing, and both pictures had errors that later versions address. The fixes have not been confirmed on a phone. The wrapper was tested on Linux, where Mesa drew the games and a software Vulkan driver traced them, through the same layer entry points Android calls.
 
 ## What it needs
 
@@ -143,7 +143,7 @@ Set `mobile.logDraws = True` in `remix_mobile.conf` and follow the log.
 | The number of meshes keeps growing | `mobile.streamedMeshes = True` |
 | `unknown name gl_ClipDistance` | `mobile.readClipDistances = True` |
 | Objects without a texture are white | `mobile.materialColors = True`, and the uniform's name in `mobile.materialColorNames` |
-| Too slow | Lower `rtx.resolutionScale`, then `rtx.pathMaxBounces = 0`, then try `mobile.skipRaster = True`. |
+| Too slow | Lower `rtx.resolutionScale`. With ray tracing hardware the picture stays sharp, because `mobile.fullDetail` draws surfaces in the size of the screen. Then `rtx.pathMaxBounces = 0`, then try `mobile.skipRaster = True`. |
 
 The last five are off for every game, and also in the menu under Stats, How this game draws. When you know what a game needs, add a file for it to [`games/`](games): [docs/Profiling.md](docs/Profiling.md#a-fix-for-one-game).
 

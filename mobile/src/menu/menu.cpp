@@ -147,14 +147,17 @@ float shownValue(const char* text, float value) { return g_held == text ? g_held
 // ---------------------------------------------------------------- pages
 
 void qualityPage() {
-  struct Preset { float scale; int bounces, samples, passes; }; static const Preset presets[3] = { { 0.35f, 0, 1, 4 }, { 0.5f, 1, 1, 4 }, { 0.75f, 2, 1, 5 } }; static const char* const names[3] = { "Fast", "Balanced", "High" };
+  struct Preset { float scale; int bounces, samples, passes; }; static const Preset kAll[2][3] = { { { 0.35f, 0, 1, 4 }, { 0.5f, 1, 1, 4 }, { 0.75f, 2, 1, 5 } }, { { 0.25f, 0, 1, 4 }, { 0.35f, 1, 1, 4 }, { 0.6f, 2, 1, 5 } } };
+  const Preset* const presets = kAll[g_host->stats().hardware ? 1 : 0];   // with ray tracing hardware, full detail makes up for the lower resolution
+  static const char* const names[3] = { "Fast", "Balanced", "High" };
   auto value = [](const char* key, const char* name, const char* shown, float low, float high, float step) { float v = number(key); char text[48]; shownNumber(text, sizeof(text), shown, v); if (wideSlider(name, text, low, high, step, v)) set(key, step >= 1 ? std::round(v) : v); };
   auto onOff = [](const char* key, const char* name) { const bool on = flag(key); if (toggle(name, on)) set(key, !on); return on; };
   float scale = number("rtx.resolutionScale"); float bounces = number("rtx.pathMaxBounces"), samples = number("mobile.samplesPerPixel"), passes = number("mobile.denoisePasses"), history = number("mobile.maxHistory");
   int now = -1; for (int k = 0; k < 3; ++k) if (std::fabs(presets[k].scale - scale) < 0.005f && presets[k].bounces == int(bounces) && presets[k].samples == int(samples) && presets[k].passes == int(passes)) now = k;
-  if (int k = segments("preset", names, 3, now); k >= 0) { set("rtx.resolutionScale", presets[k].scale); set("rtx.pathMaxBounces", presets[k].bounces); set("mobile.samplesPerPixel", presets[k].samples); set("mobile.denoisePasses", presets[k].passes); g_host->set("rtx.atmosphere.qualityLevel", std::to_string(2 - k)); return; }
+  if (int k = segments("preset", names, 3, now); k >= 0) { set("rtx.resolutionScale", presets[k].scale); set("rtx.pathMaxBounces", presets[k].bounces); set("mobile.samplesPerPixel", presets[k].samples); set("mobile.denoisePasses", presets[k].passes); set("mobile.fullDetail", true); g_host->set("rtx.atmosphere.qualityLevel", std::to_string(2 - k)); return; }
   gap(6);
   if (slider("Resolution", format("%.0f%%", double(shownValue("Resolution", scale) * 100)), 0.1f, 1, 0.05f, scale, true)) set("rtx.resolutionScale", scale);
+  if (g_host->stats().hardware) { if (toggle("Full detail at low resolution", flag("mobile.fullDetail"))) set("mobile.fullDetail", !flag("mobile.fullDetail")); note("Only the light has the low resolution. Textures and edges stay sharp."); gap(4); }
   if (slider("Light bounces", format("%.0f", double(bounces)), 0, 4, 1, bounces)) set("rtx.pathMaxBounces", int(bounces));
   if (slider("Rays per pixel", format("%.0f", double(samples)), 1, 8, 1, samples)) set("mobile.samplesPerPixel", int(samples));
   if (slider("Noise filter", passes < 1 ? "Off" : format("%.0f", double(passes)), 0, 5, 1, passes)) set("mobile.denoisePasses", int(passes));

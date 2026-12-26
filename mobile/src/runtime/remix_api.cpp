@@ -35,10 +35,10 @@ struct remixapi_LightHandle_T { uint64_t hash; GpuLight light; bool distant; };
 namespace {
 
 struct Options {
-  bool enableRaytracing = true, zUp = false, ignoreBakedVertexColor = false, syncPresent = false, profiler = false;
+  bool enableRaytracing = true, zUp = false, ignoreBakedVertexColor = false, syncPresent = false, profiler = false, fullDetail = true;
   int pathMaxBounces = 1, fallbackLightMode = 1, samplesPerPixel = 1, denoisePasses = 4, maxHistory = 32, blasTriangles = 250000;
   int autoResolution = 1; float autoResolutionMs = 50;   // 0 never, 1 on GPUs without ray tracing hardware, 2 always
-  float resolutionScale = 0.5f, fallbackLightAngle = 5, skyBrightness = 1, emissiveIntensity = 1, exposureBias = 0, exposure = 0.5f, vertexColorStrength = 0.6f;
+  float resolutionScale = 0, fallbackLightAngle = 5, skyBrightness = 1, emissiveIntensity = 1, exposureBias = 0, exposure = 0.5f, vertexColorStrength = 0.6f;
   float fallbackLightDirection[3] = { -0.2f, -1, 0.4f }, fallbackLightRadiance[3] = { 1.6f, 1.8f, 2 };
   float skyZenith[3] = { 0.20f, 0.35f, 0.65f }, skyHorizon[3] = { 0.55f, 0.62f, 0.70f };
   // The Remix Plus sky. Most phone engines count in meters, which is a scene scale of 0.01.
@@ -171,7 +171,7 @@ template <typename F> bool withOption(const std::string& key, F&& fn) {
   RPM_OPT("rtx.tonemap.exposureBias", exposureBias) RPM_OPT("mobile.samplesPerPixel", samplesPerPixel) RPM_OPT("mobile.denoisePasses", denoisePasses)
   RPM_OPT("mobile.autoResolution", autoResolution) RPM_OPT("mobile.autoResolutionMs", autoResolutionMs)
   RPM_OPT("mobile.maxHistory", maxHistory) RPM_OPT("mobile.blasTrianglesPerFrame", blasTriangles) RPM_OPT("mobile.syncPresent", syncPresent)
-  RPM_OPT("mobile.profiler", profiler)
+  RPM_OPT("mobile.profiler", profiler) RPM_OPT("mobile.fullDetail", fullDetail)
   RPM_OPT("rtx.skyMode", skyMode) RPM_OPT("rtx.sceneScale", sceneScale) RPM_OPT("rtx.weather.preset", weather) RPM_OPT("rtx.weather.transitionSeconds", weatherSeconds)
   RPM_OPT("rtx.autoExposure.enabled", autoExposure) RPM_OPT("rtx.autoExposure.halo.target", meterTarget) RPM_OPT("rtx.autoExposure.halo.speed", meterSpeed)
   RPM_OPT("rtx.autoExposure.halo.centreWeight", meterMiddle) RPM_OPT("rtx.autoExposure.halo.minEv", meterMinEv) RPM_OPT("rtx.autoExposure.halo.maxEv", meterMaxEv)
@@ -611,6 +611,12 @@ void takeCapture() {
   g.capturing = std::thread([c, to] { std::string error; const std::string path = usd::writeCapture(to, *c, error); captureState(path.empty() ? 3 : 2, path.empty() ? error : path.substr(path.find_last_of('/') + 1)); logf("capture: %s", path.empty() ? error.c_str() : path.c_str()); });
 }
 
+float resolutionScale() {
+  const float set = g.opt.resolutionScale;
+  // Without a value of the player's: full detail makes up for a low one, and that needs ray tracing hardware.
+  return std::clamp(set > 0 ? set : g.renderer && g.renderer->hardware() ? 0.35f : 0.5f, 0.1f, 1.0f);
+}
+
 // Lowers the traced resolution until a frame takes no longer than asked for. A change of size starts the light over, so changes are rare.
 float adaptResolution(float wanted) {
   const Options& o = g.opt; const float ms = g.renderer->gpuMs();
@@ -639,8 +645,13 @@ remixapi_ErrorCode renderFrame() {
   const auto found = o.replacements ? g.mods.found() : nullptr; std::vector<GpuLight> modLights; int textureBudget = 4;
   if (found && (o.replaceMeshes || o.replaceLights) && !found->meshes.empty()) replaceMeshes(*found, modLights);
   FrameInput in{}; GpuFrame& f = in.frame;
-  const float scale = adaptResolution(std::clamp(o.resolutionScale, 0.1f, 1.0f)); g.stats.tracedWidth = uint32_t(std::lround(g.outWidth * scale)); g.stats.tracedHeight = uint32_t(std::lround(g.outHeight * scale));
+  const float scale = adaptResolution(resolutionScale()); g.stats.tracedWidth = uint32_t(std::lround(g.outWidth * scale)); g.stats.tracedHeight = uint32_t(std::lround(g.outHeight * scale));
   in.width = std::max(16u, uint32_t(std::lround(g.outWidth * scale))); in.height = std::max(16u, uint32_t(std::lround(g.outHeight * scale)));
+  // The game's surfaces in the size of the screen. A picture larger than 1080 lines gains little from more rays, and has to be copied.
+  if (o.fullDetail && scale < 0.99f && g.renderer->hardware() && !o.debugView) {
+    const float most = std::min(1.0f, 1080.0f / float(std::max(std::min(g.outWidth, g.outHeight), 1u))); const uint32_t w = uint32_t(std::lround(g.outWidth * most)), h = uint32_t(std::lround(g.outHeight * most));
+    if (w > in.width && h > in.height) { in.detailWidth = w; in.detailHeight = h; }
+  }
   in.denoisePasses = uint32_t(std::clamp(o.denoisePasses, 0, 5)); in.sync = o.syncPresent;
   if (!invertAffine(&g.view[0][0], f.camToWorld)) return BAD_ARGS;
   float viewProj[16]; mul(&g.view[0][0], &g.proj[0][0], viewProj);
@@ -834,6 +845,7 @@ remixapi_ErrorCode REMIXAPI_CALL remixapi_GetConfigValue(const char* key, char* 
   if (!key || !*key || !size) return BAD_ARGS;
   Lock l(g.lock); std::string out;
   if (const numos::SettingInfo* i = numos::findSetting(key); i && !numos::isDeprecated(*i)) out = numos::formatSetting(g.opt.sky, *i);
+  else if (std::string_view(key) == "rtx.resolutionScale") out = text(resolutionScale());   // what is in use, also when nobody chose it
   else if (!withOption(key, [&](auto& field) { out = text(field); })) {
     if (!isTextureSet(key)) return FAIL;
     if (auto it = g.textureSets.find(key); it != g.textureSets.end()) { std::set<uint64_t> sorted(it->second.begin(), it->second.end()); for (uint64_t h : sorted) { char b[24]; std::snprintf(b, sizeof(b), "%s0x%016llX", out.empty() ? "" : ", ", static_cast<unsigned long long>(h)); out += b; } }
