@@ -46,11 +46,20 @@ report = sh(f'cat /data/data/{APP}/shared_prefs/reports.xml'); [print('REPORT', 
 text = log('RemixMobile|AndroidRuntime|F/DEBUG|F/libc|ANR in'); k = text.find('F/DEBUG'); print(text[:3000]); print('CRASH', text[k:k + 5000] if k >= 0 else 'none')
 sh(f'am start -n {APP}/.MainActivity'); time.sleep(8); tap('Luanti Remix.*'); shot('app-report')
 
-sh(f'am force-stop {GAME}; mkdir -p /sdcard/Android/media/{GAME}/rtx-remix/mods'); print(adb('push', 'mod', f'/sdcard/Android/media/{GAME}/rtx-remix/mods/gold')[-120:]); sh(f'chmod -R 777 /sdcard/Android/media/{GAME}')
-sh(f'echo "mobile.profiler = True" >> /data/data/{GAME}/remix_mobile.conf')
-find('Play with Remix Plus') or (tap('Luanti Remix.*'), find('Play with Remix Plus')); play(); shot('world-with-mod'); at(887, 165); time.sleep(5); px(936, 165); time.sleep(4); shot('mods-page-with-mod'); 
+# Starts again: plain, with the mod, and with Tracy. Each crash is shown in full.
+crashes = []
+def again(name):
+    adb('logcat', '-c'); sh(f'am force-stop {GAME}'); sh(f'am start -n {APP}/.MainActivity'); time.sleep(6)
+    find('Play with Remix Plus') or (tap('Luanti Remix.*'), find('Play with Remix Plus')); play(); time.sleep(5); shot(name)
+    text = log('RemixMobile|AndroidRuntime|DEBUG|F/libc|ANR in|Luanti|luanti|minetest'); bad = 'F/DEBUG' in text; alive = sh(f'pidof {GAME}').strip(); print('AGAIN', name, 'crashed' if bad else 'ran', 'alive' if alive else 'gone', flush=True)
+    if bad or not alive: crashes.append(name); print(text[:14000], flush=True)
+again('again-plain'); again('again-plain-2')
+sh(f'mkdir -p /sdcard/Android/media/{GAME}/rtx-remix/mods'); print(adb('push', 'mod', f'/sdcard/Android/media/{GAME}/rtx-remix/mods/gold')[-120:]); sh(f'chmod -R 777 /sdcard/Android/media/{GAME}')
+again('again-with-mod'); sh(f'echo "mobile.profiler = True" >> /data/data/{GAME}/remix_mobile.conf'); again('again-with-tracy')
+shot('world-with-mod'); at(887, 165); time.sleep(5); px(936, 165); time.sleep(4); shot('mods-page-with-mod'); 
 # Tracy: only this game's port, and what the recording says.
 import subprocess
 tools = os.environ['RUNNER_TEMP'] + '/tracy/build'; done = subprocess.run(['pwsh', '-NoProfile', '-File', 'mobile/tools/Profile-Game.ps1', '-Tracy', tools, '-Seconds', '12', '-Output', 'shots/game.tracy'], capture_output=True, text=True); print('TRACY', done.returncode, (done.stdout + done.stderr)[-1500:])
 [print('TRACY', l[:220]) for l in subprocess.run([tools + '/tracy-report', 'shots/game.tracy'], capture_output=True, text=True).stdout.split('\n')]
 print('LAST', log('RemixMobile|AndroidRuntime|F/DEBUG|F/libc|ANR in')[-1500:])
+print('CRASHES', crashes); sys.exit(bool(crashes) or k >= 0)
