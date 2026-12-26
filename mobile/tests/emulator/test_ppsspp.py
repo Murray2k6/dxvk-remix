@@ -1,0 +1,29 @@
+"""A PSP game in PPSSPP, without and with Remix Plus, the way a player does it: the app installs a copy next to the original."""
+import os, sys, time
+sys.path.insert(0, os.path.dirname(__file__)); from phone import *
+APP, FIRST = 'remixplus.mobile.app', 'org.ppsspp.ppsspp'; COPY = FIRST + '.remixplus'
+print(sh('getprop ro.product.cpu.abilist'), adb('install', '-g', 'ppsspp.apk'), adb('install', '-g', 'app.apk'))
+print(sh(f'pm grant {APP} android.permission.WRITE_SECURE_SETTINGS; appops set {APP} REQUEST_INSTALL_PACKAGES allow'))
+def prepare(game):                                               # the memory stick, with OpenGL chosen as a player would in the settings
+    stick = f'/sdcard/Android/data/{game}/files'; sh(f'mkdir -p {stick}/PSP/SYSTEM {stick}/PSP/GAME/BEACH')
+    open('ppsspp.ini', 'w').write('[General]\nFirstRun = False\nEnableLogging = True\nCheckForNewVersion = False\n[Graphics]\nGraphicsBackend = 0 (OPENGL)\nInternalResolution = 2\nShowFPSCounter = 0\n[Control]\nShowTouchControls = False\n[Sound]\nEnable = False\n')
+    print(adb('push', 'ppsspp.ini', f'{stick}/PSP/SYSTEM/ppsspp.ini')[-90:], adb('push', 'EBOOT.PBP', f'{stick}/PSP/GAME/BEACH/EBOOT.PBP')[-90:]); sh(f'chmod -R 777 {stick}')
+    uid = sh(f'stat -c %u /data/data/{game}').strip(); sh(f'mkdir -p /data/data/{game}/files; printf %s {stick} > /data/data/{game}/files/memstick_dir.txt; chown -R {uid}:{uid} /data/data/{game}/files; restorecon -R /data/data/{game}/files')
+def play(game, seconds):
+    sh(f'am force-stop {game}'); adb('logcat', '-c'); print(sh(f'am start -n {game}/org.ppsspp.ppsspp.PpssppActivity --es org.ppsspp.ppsspp.Shortcuts /sdcard/Android/data/{game}/files/PSP/GAME/BEACH/EBOOT.PBP')); time.sleep(seconds)
+prepare(FIRST); play(FIRST, 45); shot('before'); sh(f'am force-stop {FIRST}')
+
+sh(f'am start -n {APP}/.MainActivity'); time.sleep(8); shot('app')
+w, h = map(int, sh('wm size').split()[-1].split('x'))
+def find(text):                                                  # scrolls the sheet until the button is there
+    for _ in range(6):
+        if tap(text, 5): return True
+        sh(f'input swipe {w // 2} {h * 3 // 4} {w // 2} {h // 3} 500'); time.sleep(1)
+    return False
+find('PPSSPP.*') or sys.exit(1); time.sleep(1); shot('sheet'); find('Install a copy') or sys.exit(1); until(lambda: any(t == 'Install' for t, _ in nodes()), 60); shot('installing')
+tap('Install|Continue', 60, True); until(lambda: COPY in sh(f'pm list packages {COPY}'), 90); time.sleep(4); shot('installed'); print('BOTH', sh(f'pm path {FIRST}; pm path {COPY}'))
+prepare(COPY); uid = sh(f'stat -c %u /data/data/{COPY}').strip()
+sh(f'printf "rtx.resolutionScale = 0.5\\nmobile.logDraws = True\\n" > /data/data/{COPY}/remix_mobile.conf; chown {uid}:{uid} /data/data/{COPY}/remix_mobile.conf; restorecon /data/data/{COPY}/remix_mobile.conf')
+play(COPY, 90); shot('after'); time.sleep(20); shot('after-later')
+text = log('RemixMobile|AndroidRuntime|F/DEBUG|F/libc|ANR in'); k = text.find('F/DEBUG'); print(text[:9000]); print('LAST', text[-1500:]); print('CRASH', text[k:k + 5000] if k >= 0 else 'none')
+report = sh(f'cat /data/data/{APP}/shared_prefs/reports.xml'); [print('REPORT', l) for l in report.replace('&#10;', '\n').split('\n')]

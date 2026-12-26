@@ -8,6 +8,7 @@ jobs:
   emulator:
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    strategy: { fail-fast: false, matrix: { game: [luanti, ppsspp-2_0_2, ppsspp-1_20_4] } }
     env:
       GH_TOKEN: ${{ github.token }}
       ANDROID_AVD_HOME: /home/runner/avd
@@ -35,7 +36,13 @@ jobs:
           sed -i 's/"arm64-v8a"/"x86_64"/g' app/src/remixplus/mobile/app/*.java; sed -i 's/for abi in arm64-v8a armeabi-v7a/for abi in x86_64/' app/build_apk.sh; mkdir -p libs/x86_64; cp build/libRemixPlusMobile.so libs/x86_64/
           export PATH="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1):$PATH" ANDROID_JAR="$(ls -d "$ANDROID_HOME"/platforms/android-[0-9]* | sort -V | tail -1)/android.jar"
           app/build_apk.sh libs throwaway.p12 throwaway ../app.apk 2>&1 | tail -3
+      - name: PPSSPP, from its own site
+        if: startsWith(matrix.game, 'ppsspp')
+        run: |
+          game=${{ matrix.game }}; curl -fsSL -A 'Mozilla/5.0' -o ppsspp.apk "https://www.ppsspp.org/files/${game#ppsspp-}/ppsspp.apk"; ls -la ppsspp.apk; sha256sum ppsspp.apk; unzip -l ppsspp.apk | grep 'lib/'
+          cp mobile/tests/emulator/EBOOT.PBP .
       - name: Game
+        if: matrix.game == 'luanti'
         run: |
           gh release view -R luanti-org/luanti --json tagName,assets -q '.tagName, .assets[].name'; gh release download -R luanti-org/luanti -p '*x86_64*.apk' -O luanti.apk; ls -la luanti.apk
           git clone -q --depth 1 https://github.com/luanti-org/minetest_game; rm -rf minetest_game/.git; cp -r mobile/tests/emulator/world world; printf 'gameid = minetest\nbackend = sqlite3\nplayer_backend = sqlite3\nauth_backend = sqlite3\nworld_name = world\n' > world/world.mt; printf 'mg_name = flat\nseed = 1234567\nmg_flags = nocaves, nodungeons, light, nodecorations, nobiomes, noores\nmgflat_ground_level = 8\n[end_of_params]\n' > world/map_meta.txt
@@ -44,7 +51,7 @@ jobs:
         run: |
           grep -E 'ERROR|version' emulator.log || true; pgrep -f 'qemu|emulator' > /dev/null && ! grep -q 'Unknown AVD' emulator.log || { ls -la ~/.android/avd ~/.config/.android/avd 2>&1 | head; exit 1; }
           timeout 400 adb wait-for-device; timeout 400 bash -c 'until [ "$(adb shell getprop sys.boot_completed | tr -d "\r")" = 1 ]; do sleep 3; done'
-          adb root; sleep 3; adb wait-for-device; adb shell 'setenforce 0; getenforce; wm size 540x1170; wm density 220; settings put global window_animation_scale 0; settings put system screen_off_timeout 1800000; input keyevent 82; getprop ro.hardware.egl'
+          adb root; sleep 3; adb wait-for-device; adb shell 'setenforce 0; getenforce; wm size ${{ matrix.game == 'luanti' && '540x1170; wm density 220' || '1080x2400; wm density 440' }}; settings put global window_animation_scale 0; settings put system screen_off_timeout 1800000; input keyevent 82; getprop ro.hardware.egl'
           adb push lvp /data/local/tmp/ | tail -1; adb shell chmod -R 755 /data/local/tmp/lvp
           sleep 5; adb shell 'settings put global hide_error_dialogs 1; settings put global anr_show_background 0; settings put secure immersive_mode_confirmations confirmed; am force-stop com.google.android.apps.nexuslauncher'
-          python3 mobile/tests/emulator/test_luanti.py
+          game=${{ matrix.game }}; python3 mobile/tests/emulator/test_${game%%-*}.py
