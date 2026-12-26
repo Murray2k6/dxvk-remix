@@ -225,6 +225,7 @@ function guide() {
       'Start the game from this app, not from the home screen.',
       'After playing, tap the game on the Games tab. It says what happened in the last run.',
       'Games that draw only with Vulkan look the same as before. They are not supported yet.',
+      'In PPSSPP, set *Settings*, *Graphics*, *Backend* to *OpenGL*, then restart it.',
       'If the light is missing or buttons look odd, mark the sky and the buttons on the menu\'s *Textures* page.',
       'To report a problem, tap *Copy report* and paste it into your message.')),
     topic('profile', 'Record a game with Tracy', list('ul',
@@ -313,6 +314,7 @@ function openGame(p, update) {
     } else if (g.original) out.push(buttons(button('Put the original back', () => askRestore(g), false, waiting())));
   } else {
     out.push(el('p.dim', 'No known anti-cheat was found, but the check cannot prove there is none. Do not use the copy for online matches.', { style: 'margin-top:14px' }));
+    if (/^org\.ppsspp\./.test(g.package)) out.push(el('p.dim', 'In PPSSPP, set Graphics, Backend to OpenGL. The wrapper does not work with Vulkan.', { style: 'margin-top:8px' }));
     if (g.engine === 'Unreal') out.push(el('p.dim', 'Unreal games often use Vulkan. The wrapper only works with OpenGL, so this one may look unchanged.', { style: 'margin-top:8px' }));
     if (!state.canInstall) out.push(el('p.bad.small', 'Allow installing games first. The button is on the main page.'));
     out.push(box(el('h2', 'Next to the original'), points('Adds a second app with Remix Plus. The game you have stays as it is, with its saves.', 'The copy starts without saves. Large data files (OBB) are copied to it.', 'Sign-in with Google or Facebook usually does not work in a copy, and some games refuse to start.'),
