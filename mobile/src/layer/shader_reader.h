@@ -27,7 +27,8 @@ public:
   // Copies up to count floats of a uniform, named as glGetActiveUniform names it. Returns false when there is no value.
   using Uniforms = std::function<bool(const std::string& name, float* out, int count)>;
 
-  static std::shared_ptr<ShaderReader> open(const std::string& vertex, const std::string& fragment, std::string* problem = nullptr);
+  // clipDistances: also read shaders that write gl_ClipDistance and gl_CullDistance.
+  static std::shared_ptr<ShaderReader> open(const std::string& vertex, const std::string& fragment, std::string* problem = nullptr, bool clipDistances = false);
   ~ShaderReader();
 
   // preferred: the sampler that its name speaks for, kept unless the shader shows that it is not a color. nameScore ranks the others.

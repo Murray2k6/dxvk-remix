@@ -30,6 +30,13 @@ Entry format:
 
 ## 2026-12-26
 
+### Remix Plus Mobile 0.7.1: PSP games in PPSSPP, and settings that belong to one game
+A tester's PSP game in PPSSPP lost most of its scene, its display and its shape. PPSSPP draws into a smaller image of its own together with the display, sends all geometry again for every frame, stores its matrices in rows, clips in the shader, and keeps the color of plain objects in the material. Each of these has a switch that is off, and `mobile/games/` turns them on for PPSSPP alone, so no other game changes.
+- Options (mobile only): added `mobile.pictureInScene`, `mobile.streamedMeshes`, `mobile.matrix.transposed`, `mobile.readClipDistances`, `mobile.materialColors` (all default off) and `mobile.materialColorNames` (default empty). They say how a game draws and do not trade quality for speed, so no preset sets them.
+- Measured: a sample PSP game in PPSSPP on the desktop, meshes after 300 frames 14905 → 127. The ten other test games: 0.00% of the picture changed.
+- Commits: the commit that adds this entry.
+- Docs: [mobile/docs/Profiling.md](../mobile/docs/Profiling.md#a-fix-for-one-game)
+
 ### Remix Plus Mobile 0.7: Tracy, and a check that a fix stays with its game
 All games share one library, so a fix for one could change another unnoticed. Every push now runs ten kinds of games with the library before and after it, and fails when a game looks different or gets slower that the commit does not name in a `Games:` line. The mobile library also has the desktop's Tracy, with zones for each GPU pass, so that a single game can be recorded on a phone.
 - Options: `mobile.profiler` added, off by default. It is a developer tool, so no preset sets it.
