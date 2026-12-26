@@ -24,7 +24,7 @@ def tap(text, wait=20, last=False):
             for t, b in seen:
                 if t == 'Wait': sh(f'input tap {(b[0] + b[2]) // 2} {(b[1] + b[3]) // 2}'); time.sleep(2)
             continue
-        hit = [b for t, b in seen if re.fullmatch(text, t, re.I)]
+        hit = [b for t, b in seen if re.fullmatch(text, t, re.I) and b[2] - b[0] > 4 and b[3] - b[1] > 4]   # a button that is scrolled away has no size
         if hit: b = hit[-1 if last else 0]; x, y = (b[0] + b[2]) // 2, (b[1] + b[3]) // 2; sh(f'input tap {x} {y}'); print('tapped', text, x, y, flush=True); time.sleep(1.5); return True
         if time.time() > end: print('NOT FOUND', text, [t for t, _ in seen if t][:40], flush=True); return False
         time.sleep(1)

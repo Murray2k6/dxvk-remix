@@ -53,7 +53,7 @@ def again(name):
     find('Play with Remix Plus') or (tap('Luanti Remix.*'), find('Play with Remix Plus')); play(); time.sleep(5); shot(name)
     text = log('RemixMobile|AndroidRuntime|DEBUG|F/libc|ANR in|Luanti|luanti|minetest'); bad = 'F/DEBUG' in text; alive = sh(f'pidof {GAME}').strip(); print('AGAIN', name, 'crashed' if bad else 'ran', 'alive' if alive else 'gone', flush=True)
     if bad or not alive: crashes.append(name); mine = '\n'.join(l for l in text.split('\n') if re.search('RemixMobile|F/DEBUG|F/libc|E/AndroidRuntime', l)); print(mine[:14000], flush=True); symbols(text)
-again('again-plain'); again('again-plain-2')
+again('again-plain'); sh(f'cp /data/data/{GAME}/remix_mobile.conf /data/local/tmp/plain.conf; echo "mobile.profiler = True" >> /data/data/{GAME}/remix_mobile.conf'); again('tracy-first'); sh(f'cat /data/local/tmp/plain.conf > /data/data/{GAME}/remix_mobile.conf')
 sh(f'mkdir -p /sdcard/Android/media/{GAME}/rtx-remix/mods'); print(adb('push', 'mod', f'/sdcard/Android/media/{GAME}/rtx-remix/mods/gold')[-120:]); sh(f'chmod -R 777 /sdcard/Android/media/{GAME}')
 again('again-with-mod'); sh(f'echo "mobile.profiler = True" >> /data/data/{GAME}/remix_mobile.conf'); again('again-with-tracy')
 shot('world-with-mod'); at(887, 165); time.sleep(5); px(936, 165); time.sleep(4); shot('mods-page-with-mod'); 
