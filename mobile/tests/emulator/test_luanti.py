@@ -47,4 +47,10 @@ text = log('RemixMobile|AndroidRuntime|F/DEBUG|F/libc|ANR in'); k = text.find('F
 sh(f'am start -n {APP}/.MainActivity'); time.sleep(8); tap('Luanti Remix.*'); shot('app-report')
 
 sh(f'am force-stop {GAME}; mkdir -p /sdcard/Android/media/{GAME}/rtx-remix/mods'); print(adb('push', 'mod', f'/sdcard/Android/media/{GAME}/rtx-remix/mods/gold')[-120:]); sh(f'chmod -R 777 /sdcard/Android/media/{GAME}')
-find('Play with Remix Plus') or (tap('Luanti Remix.*'), find('Play with Remix Plus')); play(); shot('world-with-mod'); at(887, 165); time.sleep(5); px(936, 165); time.sleep(4); shot('mods-page-with-mod'); print('LAST', log('RemixMobile|AndroidRuntime|F/DEBUG|F/libc|ANR in')[-1500:])
+sh(f'echo "mobile.profiler = True" >> /data/data/{GAME}/remix_mobile.conf')
+find('Play with Remix Plus') or (tap('Luanti Remix.*'), find('Play with Remix Plus')); play(); shot('world-with-mod'); at(887, 165); time.sleep(5); px(936, 165); time.sleep(4); shot('mods-page-with-mod'); 
+# Tracy: only this game's port, and what the recording says.
+import subprocess
+tools = os.environ['RUNNER_TEMP'] + '/tracy/build'; done = subprocess.run(['pwsh', '-NoProfile', '-File', 'mobile/tools/Profile-Game.ps1', '-Tracy', tools, '-Seconds', '12', '-Output', 'shots/game.tracy'], capture_output=True, text=True); print('TRACY', done.returncode, (done.stdout + done.stderr)[-1500:])
+[print('TRACY', l[:220]) for l in subprocess.run([tools + '/tracy-report', 'shots/game.tracy'], capture_output=True, text=True).stdout.split('\n')]
+print('LAST', log('RemixMobile|AndroidRuntime|F/DEBUG|F/libc|ANR in')[-1500:])
