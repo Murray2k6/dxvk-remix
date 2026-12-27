@@ -24,8 +24,8 @@ def find(text):                                                  # scrolls the s
 find('PPSSPP.*') or sys.exit(1); time.sleep(1); shot('sheet'); find('Install a copy') or sys.exit(1); until(lambda: any(t == 'Install' for t, _ in nodes()), 60); shot('installing')
 tap('Install|Continue', 60, True); until(lambda: COPY in sh(f'pm list packages {COPY}'), 90); time.sleep(4); shot('installed'); print('BOTH', sh(f'pm path {FIRST}; pm path {COPY}'))
 prepare(COPY, '3 (VULKAN)'); uid = sh(f'stat -c %u /data/data/{COPY}').strip()
-sh(f'printf "rtx.resolutionScale = 0.5\\nmobile.logDraws = True\\n{"" if "legacy" in FIRST else "mobile.traceVulkan = True" + chr(92) + "n"}" > /data/data/{COPY}/remix_mobile.conf; chown {uid}:{uid} /data/data/{COPY}/remix_mobile.conf; restorecon /data/data/{COPY}/remix_mobile.conf')
-adb('logcat', '-c'); find('PPSSPP.* Remix.*'); time.sleep(1); shot('copy-sheet'); find('Play with Remix Plus') or sys.exit(1); time.sleep(12); turn(True); shot('ppsspp-menu'); play(COPY, 90); shot('after'); time.sleep(20); shot('after-later')
+sh(f'printf "rtx.resolutionScale = 0.5\\nmobile.logDraws = True\\n" > /data/data/{COPY}/remix_mobile.conf; chown {uid}:{uid} /data/data/{COPY}/remix_mobile.conf; restorecon /data/data/{COPY}/remix_mobile.conf')
+adb('logcat', '-c'); find('PPSSPP.* Remix.*'); time.sleep(1); shot('copy-sheet'); find('Play with Remix Plus') or sys.exit(1); time.sleep(12); turn(True); shot('ppsspp-menu'); play(COPY, 100); shot('after'); time.sleep(80); shot('after-later')
 text = log('RemixMobile|AndroidRuntime|F/DEBUG|F/libc|ANR in'); k = text.find('F/DEBUG'); print(text[:9000]); print('LAST', text[-1500:]); print('CRASH', text[k:k + 5000] if k >= 0 else 'none')
 traced = re.findall(r'frame \d+: (\d+) traced', text); print('TRACED', traced)
 report = sh(f'cat /data/data/{APP}/shared_prefs/reports.xml'); [print('REPORT', l) for l in report.replace('&#10;', '\n').split('\n')]
@@ -34,4 +34,4 @@ print('WITH REMIX', log('PPSSPP *\\(|RemixMobile.*ulkan|vulkan *\\(')[:6000]); p
 def small(name):                                                 # a screenshot, small enough that only the light and the colors count
     import glob; path = [p for p in glob.glob(os.environ.get('SHOTS', 'shots') + '/*-' + name + '.png')][0]; return subprocess.run(['convert', path, '-resize', '60x27!', '-depth', '8', 'rgb:-'], capture_output=True).stdout
 import subprocess; a, b = small('before'), small('after-later'); changed = sum(abs(x - y) for x, y in zip(a, b)) / max(len(a), 1); print('PICTURE CHANGED BY %.1f' % changed)
-sys.exit(k >= 0 or 'shaders are ready' not in text or ('legacy' not in FIRST and 'reading the game through' not in text) or '>traced' not in report or changed < 5)   # a crash, no ray tracing, or a picture that looks as before
+sys.exit(k >= 0 or 'shaders are ready' not in text or 'reading the game through' not in text or '>traced' not in report or changed < 5)   # a crash, no ray tracing, or a picture that looks as before

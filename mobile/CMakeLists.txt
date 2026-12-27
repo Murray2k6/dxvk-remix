@@ -100,6 +100,8 @@ add_library(VkLayer_RemixPlus MODULE src/vulkan/vulkan_layer.c)
 set_target_properties(VkLayer_RemixPlus PROPERTIES C_VISIBILITY_PRESET hidden LIBRARY_OUTPUT_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
 set(VULKAN_LAYER ${CMAKE_CURRENT_BINARY_DIR}/libVkLayer_RemixPlus.so)
 target_compile_options(VkLayer_RemixPlus PRIVATE -Wall -Wextra -Os)
+# Its functions have the names of those in libvulkan.so, and it has to use its own.
+target_link_options(VkLayer_RemixPlus PRIVATE -Wl,-Bsymbolic)
 if(ANDROID)
   target_link_libraries(VkLayer_RemixPlus PRIVATE log dl)
   target_link_options(VkLayer_RemixPlus PRIVATE -Wl,-z,max-page-size=16384 -Wl,--no-undefined -s)

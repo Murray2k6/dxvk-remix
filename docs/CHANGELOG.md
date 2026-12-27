@@ -30,6 +30,28 @@ Entry format:
 
 ## 2026-12-27
 
+### Remix Plus Mobile 0.8.2: Vulkan games are traced in PC emulators, and PPSSPP keeps Vulkan
+PC emulators such as LDPlayer translate ARM games, and Android's Vulkan loader cannot call a layer of ARM code there. PPSSPP on Vulkan stayed unchanged because of that. The wrapper now catches the calls to Vulkan in the game's own libraries, as it already did for OpenGL ES. PPSSPP on Vulkan has been checked in LDPlayer 14 and is no longer sent to OpenGL ES. Without ray tracing hardware, the rays draw the details of Vulkan games in full resolution when the GPU has the time.
+- Options: `mobile.traceVulkan` is on in PPSSPP's own settings file. Its default stays off.
+- Commits: the commit that adds this entry.
+- Docs: [Emulators.md](../mobile/docs/Emulators.md)
+
+### Remix Plus Mobile: Shell Beach, a game to try it with
+A small game with the same rules on Android and on the PSP: walk along the beach, pick up shells, stay away from the rolling rocks. On Android a touch switches it between Vulkan and OpenGL ES, so both ways through the wrapper can be tried with one app. On the PSP it runs in PPSSPP.
+- Options: none.
+- Commits: the commit that adds this entry.
+- Docs: [SampleGame.md](../mobile/docs/SampleGame.md)
+
+### Remix Plus Mobile: PPSSPP's own picture placement is understood on Vulkan
+PPSSPP applies the PSP's viewport inside its Vulkan shaders and rounds the depth there. The shader reader took such shaders for ones that place their vertices freely, and found no camera. It now ignores the depth where it is rounded and applies the same viewport to the traced picture.
+- Options: none.
+- Commits: the commit that adds this entry.
+
+### Remix Plus Mobile 0.8.1: Vulkan games start on Android
+Android only hands a layer the game's device when the layer is also listed for devices. In 0.8.0 it was not, and it then refused to create the device, so games with nothing but Vulkan did not start. Now it is listed, and without the link the game gets its device untouched.
+- Options: none.
+- Commits: the commit that adds this entry.
+
 ### Remix Plus Mobile 0.8.0: PPSSPP Legacy and VR get PPSSPP's settings
 A player reported that PPSSPP looks the same with the wrapper. The settings that PPSSPP needs were only for the normal and the Gold edition, and the other two have package names of their own. Not confirmed to be that player's case.
 - Options: none.

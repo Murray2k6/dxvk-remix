@@ -48,6 +48,20 @@ jobs:
           name: RemixPlusMobile-app
           path: mobile/RemixPlusMobile.apk
 
+  # Shell Beach, a small game to try the app with.
+  sample-game:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          export PATH="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1):$PATH" ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME"
+          export ANDROID_JAR="$(ls -d "$ANDROID_HOME"/platforms/android-[0-9]* | sort -V | tail -1)/android.jar"
+          tests/game/build_apk.sh throwaway.p12 throwaway ShellBeach.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ShellBeach
+          path: mobile/ShellBeach.apk
+
   # A fix for one game must not change the others. The commit message names the games that it is meant for: "Games: unity, hand".
   games:
     runs-on: ubuntu-24.04

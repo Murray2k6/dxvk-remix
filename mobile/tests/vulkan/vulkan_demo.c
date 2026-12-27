@@ -2,7 +2,9 @@
 // usage: vulkan_demo FRAMES OUT.ppm [SHOWN.ppm]     OUT is the last frame as the game drew it, SHOWN the same one after vkQueuePresentKHR
 // REMIX_DEMO_ENGINE names the engine. REMIX_DEMO_REVERSED=1 has depths from 1 to 0, REMIX_DEMO_FLIPPED=1 a viewport upside down.
 // REMIX_DEMO_IMAGE=1 draws scene and display into an image of its own and copies that to the screen. REMIX_DEMO_COMPUTE=1 bends one box in a
-// compute shader, so that only the GPU knows its shape.
+// compute shader, so that only the GPU knows its shape. REMIX_DEMO_CHAIN=1 keeps object, camera and lens apart.
+#define _GNU_SOURCE
+#include <dlfcn.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -26,6 +28,9 @@ static const uint32_t kHudFrag[] = {
 #include "demo_hud.frag.inc"
 };
 
+static const uint32_t kChainVert[] = {
+#include "demo_chain.vert.inc"
+};
 static const uint32_t kBend[] = {
 #include "demo_bend.comp.inc"
 };
@@ -134,7 +139,13 @@ static void multiply(const float* a, const float* b, float* out) {      // out =
   memcpy(out, r, sizeof(r));
 }
 
-static void camera(float t, int reversed, int flipped, float* out) {
+static void rows(const float* m, float* out) {                         // the first three rows, one after the other
+  for (int i = 0; i < 12; ++i) {
+    out[i] = m[i % 4 * 4 + i / 4];
+  }
+}
+
+static void camera(float t, int reversed, int flipped, int apart, float* out) {
   const float eye[3] = { 5.5f * sinf(t), 2.6f, 5.5f * cosf(t) }, back[3] = { eye[0] / 6.08f, eye[1] / 6.08f, eye[2] / 6.08f };
   const float len = sqrtf(back[0] * back[0] + back[2] * back[2]), right[3] = { back[2] / len, 0, -back[0] / len };
   const float up[3] = { back[1] * right[2] - back[2] * right[1], back[2] * right[0] - back[0] * right[2], back[0] * right[1] - back[1] * right[0] };
@@ -145,6 +156,11 @@ static void camera(float t, int reversed, int flipped, float* out) {
   }
   const float n = 0.1f, f = 100, s = 1 / tanf(0.5f), z = f / (n - f), w = n * f / (n - f);
   const float projection[16] = { s * H / W, 0, 0, 0, 0, flipped ? s : -s, 0, 0, 0, 0, reversed ? -1 - z : z, -1, 0, 0, reversed ? -w : w, 0 };
+  if (apart) {
+    memcpy(out, projection, sizeof(projection));
+    rows(view, out + 16);
+    return;
+  }
   multiply(projection, view, out);
 }
 
@@ -176,14 +192,27 @@ static VkPipeline pipeline(VkRenderPass pass, VkPipelineLayout layout, VkShaderM
   return p;
 }
 
+// With REMIX_TEST_VULKAN, the wrapper is loaded only now, when the game has begun with Vulkan already.
+static void wrapperArrives(const char* after) {
+  const char* const when = getenv("REMIX_TEST_VULKAN");
+  void (*load)(void) = NULL;
+  if (when && !strcmp(when, after)) {
+    *(void**)&load = dlsym(RTLD_DEFAULT, "remix_test_load");
+  }
+  if (load) {
+    load();
+  }
+}
+
 int main(int argc, char** argv) {
-  const int frames = argc > 1 ? atoi(argv[1]) : 60, reversed = getenv("REMIX_DEMO_REVERSED") != NULL, flipped = getenv("REMIX_DEMO_FLIPPED") != NULL, own = getenv("REMIX_DEMO_IMAGE") != NULL, bend = getenv("REMIX_DEMO_COMPUTE") != NULL;
+  const int frames = argc > 1 ? atoi(argv[1]) : 60, reversed = getenv("REMIX_DEMO_REVERSED") != NULL, flipped = getenv("REMIX_DEMO_FLIPPED") != NULL, own = getenv("REMIX_DEMO_IMAGE") != NULL, bend = getenv("REMIX_DEMO_COMPUTE") != NULL, chain = getenv("REMIX_DEMO_CHAIN") != NULL;
   const char* const pace = getenv("REMIX_DEMO_PACE");
   const VkApplicationInfo app = { .sType = VK_STRUCTURE_TYPE_APPLICATION_INFO, .pApplicationName = "demo", .pEngineName = getenv("REMIX_DEMO_ENGINE") ? getenv("REMIX_DEMO_ENGINE") : "DemoEngine", .apiVersion = VK_API_VERSION_1_1 };
   const char* const instanceExtensions[] = { "VK_KHR_surface", "VK_EXT_headless_surface" };
   const VkInstanceCreateInfo ii = { .sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO, .pApplicationInfo = &app, .enabledExtensionCount = 2, .ppEnabledExtensionNames = instanceExtensions };
   VkInstance instance;
   CHECK(vkCreateInstance(&ii, NULL, &instance));
+  wrapperArrives("instance");
   uint32_t n = 1;
   if (vkEnumeratePhysicalDevices(instance, &n, &g_gpu) < 0 || !n) {
     return puts("no GPU"), 1;
@@ -197,6 +226,7 @@ int main(int argc, char** argv) {
   const char* const swapchainExtension = "VK_KHR_swapchain";
   const VkDeviceCreateInfo di = { .sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, .queueCreateInfoCount = 1, .pQueueCreateInfos = &qi, .enabledExtensionCount = 1, .ppEnabledExtensionNames = &swapchainExtension };
   CHECK(vkCreateDevice(g_gpu, &di, NULL, &g_device));
+  wrapperArrives("device");
   vkGetDeviceQueue(g_device, 0, 0, &g_queue);
   const VkCommandPoolCreateInfo pi = { .sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO };
   CHECK(vkCreateCommandPool(g_device, &pi, NULL, &g_pool));
@@ -299,7 +329,7 @@ int main(int argc, char** argv) {
   VkDescriptorSet sets[4];
   CHECK(vkAllocateDescriptorSets(g_device, &dai, sets));
   for (int i = 0; i < 4; ++i) {
-    const VkDescriptorBufferInfo bi = { uniforms.buffer, i < 3 ? (VkDeviceSize)(kStep * (1 + kObjects) * i) : 0, 80 };
+    const VkDescriptorBufferInfo bi = { uniforms.buffer, i < 3 ? (VkDeviceSize)(kStep * (1 + kObjects) * i) : 0, 128 };
     const VkDescriptorImageInfo im = { .imageView = pictureView, .imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL }, sm = { .sampler = sampler };
     const VkWriteDescriptorSet w[3] = { { .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = sets[i], .descriptorCount = 1, .descriptorType = i < 3 ? VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER : VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, .pBufferInfo = &bi },
       { .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = sets[i], .dstBinding = 1, .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, .pImageInfo = &im }, { .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = sets[i], .dstBinding = 2, .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_SAMPLER, .pImageInfo = &sm } };
@@ -311,7 +341,7 @@ int main(int argc, char** argv) {
   VkPipelineLayout sceneLayout, hudLayout;
   CHECK(vkCreatePipelineLayout(g_device, &pl0, NULL, &sceneLayout));
   CHECK(vkCreatePipelineLayout(g_device, &pl1, NULL, &hudLayout));
-  const VkPipeline scene = pipeline(pass, sceneLayout, module(kSceneVert, sizeof(kSceneVert)), module(kSceneFrag, sizeof(kSceneFrag)), 0, reversed, flipped), hud = pipeline(pass, hudLayout, module(kHudVert, sizeof(kHudVert)), module(kHudFrag, sizeof(kHudFrag)), 1, reversed, flipped);
+  const VkPipeline scene = pipeline(pass, sceneLayout, module(chain ? kChainVert : kSceneVert, chain ? sizeof(kChainVert) : sizeof(kSceneVert)), module(kSceneFrag, sizeof(kSceneFrag)), 0, reversed, flipped), hud = pipeline(pass, hudLayout, module(kHudVert, sizeof(kHudVert)), module(kHudFrag, sizeof(kHudFrag)), 1, reversed, flipped);
   const VkDescriptorSetLayoutBinding cb[2] = { { 0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL }, { 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL } };
   const VkDescriptorSetLayoutCreateInfo cl = { .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, .bindingCount = 2, .pBindings = cb };
   VkDescriptorSetLayout bendSetLayout;
@@ -346,14 +376,18 @@ int main(int argc, char** argv) {
     const int slot = frame % 3;
     char* const u = (char*)uniforms.map + kStep * (1 + kObjects) * slot;
     const float light[4] = { 0.48f, 0.8f, 0.36f, 0 };
-    camera(0.6f + 0.002f * (float)frame, reversed, flipped, (float*)u);
-    memcpy(u + 64, light, 16);
+    camera(0.6f + 0.002f * (float)frame, reversed, flipped, chain, (float*)u);
+    memcpy(u + (chain ? 112 : 64), light, 16);
     static const float place[kObjects][8] = { { 0, -1.5f, 0, 6, 0.5f, 6, 1, 1 }, { -2.2f, 0, 0.4f, 1, 1, 1, 1, 0 }, { 0.6f, -0.3f, -1.4f, 0.7f, 0.7f, 0.7f, 0, 1 }, { 1.8f, -0.4f, 1.2f, 0.6f, 0.6f, 0.6f, 0.4f, 0.6f }, { 0, 0.9f, 0, 0.35f, 0.35f, 0.35f, 1, 0.5f } };
     for (int o = 0; o < kObjects; ++o) {
       const float a = o == 4 ? 0.03f * (float)frame : 0.5f * (float)o, s = sinf(a), k = cosf(a);
       const float* const q = place[o];
       const float world[20] = { q[3] * k, 0, -q[3] * s, 0, 0, q[4], 0, 0, q[5] * s, 0, q[5] * k, 0, q[0], q[1], q[2], 1, q[6], q[7], o ? 0.3f : 1, 1 };
       memcpy(u + kStep * (1 + o), world, sizeof(world));
+      if (chain) {
+        rows(world, (float*)(u + kStep * (1 + o)));
+        memcpy(u + kStep * (1 + o) + 48, world + 16, 16);
+      }
     }
     const VkCommandBuffer c = begin();
     const VkClearValue clear[2] = { { .color = { .float32 = { 0.2f, 0.3f, 0.5f, 1 } } }, { .depthStencil = { reversed ? 0.0f : 1.0f, 0 } } };

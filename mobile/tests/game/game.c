@@ -267,7 +267,8 @@ void gameScene(Scene* s, const char* api, float aspect) {
   for (int i = 0; i < kRocks; ++i) {
     draw(s, kBall, kStone, NULL, g.rocks[i].x, height(g.rocks[i].x, g.rocks[i].z) + 0.62f, g.rocks[i].z, atan2f(g.rocks[i].dx, g.rocks[i].dz), g.rocks[i].roll, 0.7f, 0.7f, 0.7f, 1, 0.55f, 0.45f, 1);
   }
-  if (g.playing && !(g.hurt > 0 && (int)(g.hurt * 10) & 1)) {
+  // After a hit it blinks. The protection at the start does not show, because at a low frame rate one would look for the character.
+  if (g.playing && !(g.lives < 3 && g.hurt > 0 && (int)(g.hurt * 10) & 1)) {
     const float c = cosf(g.heading), n = sinf(g.heading), step = sinf(g.walk) * 0.7f, body[16] = { c, 0, -n, 0, 0, 1, 0, 0, n, 0, c, 0, g.x, ground, g.z, 1 };
     draw(s, kBox, kCloth, body, 0, 1.05f, 0, 0, 0, 0.55f, 0.7f, 0.32f, 0.2f, 0.45f, 0.95f, 1);
     draw(s, kBox, kCloth, body, 0, 1.62f, 0, 0, 0, 0.36f, 0.36f, 0.36f, 0.95f, 0.75f, 0.6f, 1);

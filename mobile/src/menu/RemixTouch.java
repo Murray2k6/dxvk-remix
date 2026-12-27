@@ -78,7 +78,7 @@ public final class RemixTouch implements Runnable, View.OnTouchListener {
     if (told || rounds < 400 || game == null) return;    // a loading screen may come first
     if (text.startsWith("no-opengl") && largestSurface(game) != null) {
       told = true;
-      Toast.makeText(game.getContext(), "Remix Plus is loaded, but this game does not draw with OpenGL ES. It most likely uses Vulkan, which is not supported yet.", Toast.LENGTH_LONG).show();
+      Toast.makeText(game.getContext(), "Remix Plus is loaded, but this game does not draw with OpenGL ES. It may draw with Vulkan in a way that Remix Plus cannot follow yet.", Toast.LENGTH_LONG).show();
     } else if (!text.startsWith("no-")) {
       told = true;
     }

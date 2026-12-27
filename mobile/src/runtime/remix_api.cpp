@@ -80,7 +80,7 @@ struct State {
   PFN_remixapi_BridgeCallback beginScene = nullptr, endScene = nullptr, present = nullptr;
   std::string dataFolders, game; usd::Mods mods; bool modsAsked = false; std::unordered_map<std::string, uint64_t> modTextures; std::unordered_map<uint64_t, std::vector<remixapi_MeshHandle>> modMeshes; std::vector<std::unique_ptr<remixapi_MaterialHandle_T>> modMaterials;
   std::thread capturing; std::mutex captureLock; remixapi_MobileCapture capture{}; bool captureWanted = false;
-  remixapi_MobileStats stats{}; float autoScale = 1, slowness = 0; int sinceResize = 0; bool measured = false; uint32_t care = 0; std::string failure;
+  remixapi_MobileStats stats{}; float autoScale = 1, slowness = 0; int sinceResize = 0; bool detailWithoutPicture = false, detailOn = false, detailTooSlow = false; bool measured = false; uint32_t care = 0; std::string failure;
 };
 State& g = *new State;                                                // never destroyed: a game that ends does not wait for our threads
 
@@ -640,6 +640,18 @@ float adaptResolution(float wanted) {
   g.sinceResize = 0; g.autoScale = std::clamp(now, 0.05f, 1.0f); return std::min(g.autoScale, wanted);
 }
 
+// Without ray tracing hardware, the wrapper sharpens the picture with the game's own. For a Vulkan game that picture is out of reach, so the
+// rays have to do it, but only on a GPU that has the time.
+bool detailByRays(float scale) {
+  const Options& o = g.opt; if (g.renderer->hardware()) return true;
+  if (!g.detailWithoutPicture) return false;
+  if (o.syncPresent || o.autoResolution <= 0) return true;
+  const float target = std::max(o.autoResolutionMs, 1.0f);
+  if (g.detailOn && g.sinceResize > 12 && g.slowness > target) { g.detailOn = false; g.detailTooSlow = true; g.sinceResize = 0; }
+  else if (!g.detailOn && !g.detailTooSlow && g.measured && g.sinceResize > 30 && scale >= resolutionScale() - 0.001f && g.slowness < target * 0.3f) { g.detailOn = true; g.sinceResize = 0; }
+  return g.detailOn;
+}
+
 remixapi_ErrorCode renderFrame() {
   ScopedCpuProfileZoneN("Trace the frame");
   const Options& o = g.opt;
@@ -657,7 +669,7 @@ remixapi_ErrorCode renderFrame() {
   const float scale = adaptResolution(resolutionScale()); g.stats.tracedWidth = uint32_t(std::lround(g.outWidth * scale)); g.stats.tracedHeight = uint32_t(std::lround(g.outHeight * scale));
   in.width = std::max(16u, uint32_t(std::lround(g.outWidth * scale))); in.height = std::max(16u, uint32_t(std::lround(g.outHeight * scale)));
   // The game's surfaces in the size of the screen. A picture larger than 1080 lines gains little from more rays, and has to be copied.
-  if (o.fullDetail && scale < 0.99f && g.renderer->hardware() && !o.debugView) {
+  if (o.fullDetail && scale < 0.99f && !o.debugView && detailByRays(scale)) {
     const float most = std::min(1.0f, 1080.0f / float(std::max(std::min(g.outWidth, g.outHeight), 1u))); const uint32_t w = uint32_t(std::lround(g.outWidth * most)), h = uint32_t(std::lround(g.outHeight * most));
     if (w > in.width && h > in.height) { in.detailWidth = w; in.detailHeight = h; }
   }
@@ -935,6 +947,8 @@ uint64_t frameWithoutDetail() {
   Lock l(g.lock);
   return g.renderer && g.opt.fullDetail && !g.opt.debugView && !g.renderer->hardware() ? g.renderer->submittedFrame() : 0;
 }
+// The game's own picture cannot be used for the details.
+void detailWithoutPicture() { Lock l(g.lock); g.detailWithoutPicture = true; }
 // Whether Present() would start a frame without keeping its caller for much longer than this.
 bool canPresentWithin(uint32_t milliseconds) {
   Lock l(g.lock); const bool wait = g.opt.syncPresent;
