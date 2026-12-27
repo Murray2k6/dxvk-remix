@@ -90,11 +90,7 @@ endif()
 set_source_files_properties(src/vulkan/embedded_layer.cpp PROPERTIES OBJECT_DEPENDS ${VULKAN_LAYER} COMPILE_DEFINITIONS "REMIX_MOBILE_VULKAN_LAYER=\"${VULKAN_LAYER}\"")
 
 # One library: the Remix API and the Android GLES layer. A game loads it as a layer, an engine links it for the API.
-<<<<<<< HEAD
-add_library(RemixPlusMobile SHARED src/runtime/profile.cpp src/runtime/renderer.cpp src/runtime/bvh.cpp src/runtime/remix_api.cpp src/usd/usd_layer.cpp src/usd/image_file.cpp src/usd/mods.cpp src/usd/capture.cpp ${SKY_FILES} ${SKY_OUT}/sky_passes.inc ${SKY_OUT}/numos_passes.inc src/layer/gles_layer.cpp src/layer/shader_reader.cpp src/layer/translated.cpp src/menu/menu.cpp src/menu/touch_android.cpp src/app_jni.cpp src/full_remix_check.cpp
-=======
 add_library(RemixPlusMobile SHARED src/runtime/profile.cpp src/runtime/renderer.cpp src/runtime/bvh.cpp src/runtime/remix_api.cpp src/usd/usd_layer.cpp src/usd/image_file.cpp src/usd/mods.cpp src/usd/capture.cpp ${SKY_FILES} ${SKY_OUT}/sky_passes.inc ${SKY_OUT}/numos_passes.inc src/layer/gles_layer.cpp src/layer/shader_reader.cpp src/layer/translated.cpp src/menu/menu.cpp src/menu/touch_android.cpp src/app_jni.cpp src/full_remix_check.cpp src/vulkan/embedded_layer.cpp
->>>>>>> feat/20261224-remix-plus-mobile
   third_party/imgui/imgui.cpp third_party/imgui/imgui_draw.cpp third_party/imgui/imgui_tables.cpp third_party/imgui/imgui_widgets.cpp ${SHADER_INC})
 add_dependencies(RemixPlusMobile VkLayer_RemixPlus)
 target_compile_definitions(RemixPlusMobile PRIVATE IMGUI_DISABLE_DEMO_WINDOWS IMGUI_DISABLE_DEBUG_TOOLS IMGUI_DISABLE_DEFAULT_SHELL_FUNCTIONS)

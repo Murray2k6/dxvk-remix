@@ -61,13 +61,10 @@ const RemixHook kHooks[] = {
 #undef FORWARD
 };
 
-<<<<<<< HEAD
-=======
 // The Vulkan layer counts the starts in which it sent the game to OpenGL ES. This one got there. See src/vulkan/vulkan_layer.c.
 bool g_fromVulkan = false;
 void arrivedFromVulkan() { static bool done = false; if (done) return; done = true; if (const char *answer = std::getenv("REMIX_MOBILE_VULKAN_ANSWER"), *mark = std::getenv("REMIX_MOBILE_VULKAN_MARK"); answer && mark && !std::strcmp(answer, "opengl")) { g_fromVulkan = true; std::remove(mark); logf("the game asked for Vulkan and draws with OpenGL ES now"); } }
 
->>>>>>> feat/20261224-remix-plus-mobile
 // With a translator, the game's calls to OpenGL are caught in its own libraries. Those to EGL come from Android as well, and arrive as usual.
 int g_caught = 0;
 void catchGameCalls() {
@@ -1312,10 +1309,7 @@ std::string reportText() {
   if (g_state == kOff) line("problem: %s", g_problem.empty() ? "switched off in the settings file" : g_problem.c_str());
   line("frames: %llu by the game, %llu by Android's windows, %llu traced", static_cast<unsigned long long>(g_gameFrames), static_cast<unsigned long long>(g_androidFrames), static_cast<unsigned long long>(g_tracedFrames));
   if (!g_glName.empty()) line("OpenGL: %s", g_glName.c_str());
-<<<<<<< HEAD
-=======
   if (g_fromVulkan) line("the game asked for Vulkan and was sent to OpenGL ES");
->>>>>>> feat/20261224-remix-plus-mobile
   if (rpm::isTranslated()) line("runs through a translator, %d calls caught", g_caught);
   if (g_state == kRunning) {
     remixapi_MobileStats s{}; s.structSize = sizeof(s); remixapi_mobile_GetStats(&s); remixapi_MobileCaps caps{}; caps.structSize = sizeof(caps); remixapi_mobile_GetCaps(&caps);
