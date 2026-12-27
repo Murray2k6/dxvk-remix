@@ -37,7 +37,7 @@ namespace {
 struct Options {
   bool enableRaytracing = true, zUp = false, ignoreBakedVertexColor = false, syncPresent = false, profiler = false, fullDetail = true, premultipliedAlpha = false;
   int pathMaxBounces = 1, fallbackLightMode = 1, samplesPerPixel = 1, denoisePasses = 4, maxHistory = 32, blasTriangles = 250000;
-  int autoResolution = 1; float autoResolutionMs = 50;   // 0 never, 1 on GPUs without ray tracing hardware, 2 always
+  int autoResolution = 2; float autoResolutionMs = 50;   // 0 never, 1 on GPUs without ray tracing hardware, 2 always
   float resolutionScale = 0, fallbackLightAngle = 5, skyBrightness = 1, emissiveIntensity = 1, exposureBias = 0, exposure = 0.5f, vertexColorStrength = 0.6f;
   float fallbackLightDirection[3] = { -0.2f, -1, 0.4f }, fallbackLightRadiance[3] = { 1.6f, 1.8f, 2 };
   float skyZenith[3] = { 0.20f, 0.35f, 0.65f }, skyHorizon[3] = { 0.55f, 0.62f, 0.70f };
@@ -80,7 +80,7 @@ struct State {
   PFN_remixapi_BridgeCallback beginScene = nullptr, endScene = nullptr, present = nullptr;
   std::string dataFolders, game; usd::Mods mods; bool modsAsked = false; std::unordered_map<std::string, uint64_t> modTextures; std::unordered_map<uint64_t, std::vector<remixapi_MeshHandle>> modMeshes; std::vector<std::unique_ptr<remixapi_MaterialHandle_T>> modMaterials;
   std::thread capturing; std::mutex captureLock; remixapi_MobileCapture capture{}; bool captureWanted = false;
-  remixapi_MobileStats stats{}; float autoScale = 1, slowness = 0; int sinceResize = 0; bool detailWithoutPicture = false, detailOn = false, detailTooSlow = false; bool measured = false; uint32_t care = 0; std::string failure;
+  remixapi_MobileStats stats{}; float autoScale = 1, slowness = 0; int sinceResize = 0; bool detailWithoutPicture = false; int detailStep = 0, detailMost = 3; uint64_t detailRetry = 0; bool measured = false; uint32_t care = 0; std::string failure;
 };
 State& g = *new State;                                                // never destroyed: a game that ends does not wait for our threads
 
@@ -243,6 +243,7 @@ remixapi_ErrorCode REMIXAPI_CALL Startup(const remixapi_StartupInfo* info) {
   if (g.renderer) return REMIXAPI_ERROR_CODE_ALREADY_EXISTS;
   auto r = std::make_unique<Renderer>(); std::string error;
   if (!r->init(error)) { logf("Startup failed: %s", error.c_str()); return REMIXAPI_ERROR_CODE_HRESULT_NO_REQUIRED_GPU_FEATURES; }
+  if (g.care) r->buildGently();
   g.renderer = std::move(r);
   return OK;
 }
@@ -327,6 +328,22 @@ remixapi_ErrorCode REMIXAPI_CALL DestroyMaterial(remixapi_MaterialHandle h) {
 
 // ---------------------------------------------------------------- meshes
 
+// Ray tracing hardware can hang on numbers that are none, and on matrices that cannot be inverted. Games draw both, and nothing shows on the screen.
+bool isUsable(const float* p) { for (int i = 0; i < 3; ++i) if (!(std::fabs(p[i]) < 1e15f)) return false; return true; }
+
+// Gives an object that is squeezed flat a trace of thickness. Returns false when nothing but a line or a point is left of it.
+bool makeInvertible(float (&m)[3][4]) {
+  double axis[3][3], size[3], most = 0; for (int c = 0; c < 3; ++c) { size[c] = 0; for (int r = 0; r < 3; ++r) { axis[c][r] = double(m[r][c]); size[c] += axis[c][r] * axis[c][r]; } size[c] = std::sqrt(size[c]); most = std::max(most, size[c]); }
+  if (!(most > 1e-15) || !(most < 1e15)) return false;
+  auto cross = [](const double* a, const double* b, double* o) { o[0] = a[1] * b[2] - a[2] * b[1]; o[1] = a[2] * b[0] - a[0] * b[2]; o[2] = a[0] * b[1] - a[1] * b[0]; };
+  double n[3][3], area[3]; int widest = 0; for (int c = 0; c < 3; ++c) { cross(axis[(c + 1) % 3], axis[(c + 2) % 3], n[c]); area[c] = std::sqrt(n[c][0] * n[c][0] + n[c][1] * n[c][1] + n[c][2] * n[c][2]); if (area[c] > area[widest]) widest = c; }
+  if (!(area[widest] > 1e-8 * most * most)) return false;
+  const double volume = std::fabs(n[widest][0] * axis[widest][0] + n[widest][1] * axis[widest][1] + n[widest][2] * axis[widest][2]);
+  if (volume > 1e-5 * most * area[widest]) return true;
+  for (int r = 0; r < 3; ++r) m[r][widest] += float(n[widest][r] / area[widest] * most * 1e-4);
+  return true;
+}
+
 uint64_t meshName(const std::vector<Vertex>& vertices, const std::vector<uint32_t>& indices) {
   std::vector<float> p; p.reserve(vertices.size() * 3); for (const Vertex& v : vertices) p.insert(p.end(), v.pos, v.pos + 3);
   return XXH3_64bits_withSeed(p.data(), p.size() * 4, XXH3_64bits(indices.data(), indices.size() * 4));
@@ -345,11 +362,19 @@ remixapi_ErrorCode REMIXAPI_CALL CreateMesh(const remixapi_MeshInfo* info, remix
     uint64_t count = in.indices_values ? in.indices_count : in.vertices_count;
     if (!in.vertices_values || !in.vertices_count || in.vertices_count > 0xffffffffull || count < 3 || count % 3) return BAD_ARGS;
     ranges.push_back({ uint32_t(vertices.size()), uint32_t(in.vertices_count), uint32_t(indices.size()), uint32_t(count) });
+    std::vector<bool> broken;
     for (uint64_t i = 0; i < in.vertices_count; ++i) {
-      const auto& v = in.vertices_values[i];
+      auto v = in.vertices_values[i]; if (!isUsable(v.position)) { if (broken.empty()) broken.resize(size_t(in.vertices_count)); broken[size_t(i)] = true; for (float& x : v.position) x = 0; }
+      for (float& x : v.texcoord) if (!(std::fabs(x) < 1e15f)) x = 0;
+      for (float& x : v.normal) if (!(std::fabs(x) < 1e15f)) x = 0;
       vertices.push_back({ { v.position[0], v.position[1], v.position[2] }, packNormal(v.normal), { v.texcoord[0], v.texcoord[1] }, v.color, 0 });
     }
     for (uint64_t i = 0; i < count; ++i) { uint32_t x = in.indices_values ? in.indices_values[i] : uint32_t(i); if (x >= in.vertices_count) return BAD_ARGS; indices.push_back(x); }
+    if (!broken.empty()) {                                            // leave out the triangles with such a corner
+      auto& range = ranges.back(); size_t to = range.firstIndex; for (size_t i = range.firstIndex; i + 2 < indices.size(); i += 3) if (!broken[indices[i]] && !broken[indices[i + 1]] && !broken[indices[i + 2]]) for (size_t k = 0; k < 3; ++k) indices[to++] = indices[i + k];
+      if (to == range.firstIndex) { for (int k = 0; k < 3; ++k) indices[to++] = 0; }   // one that has no size
+      indices.resize(to); range.indexCount = uint32_t(to - range.firstIndex);
+    }
     materials.push_back(in.material);
   }
   Mesh* gpu = g.renderer->createMesh(vertices, indices, std::move(ranges));
@@ -404,7 +429,7 @@ remixapi_ErrorCode REMIXAPI_CALL DrawInstance(const remixapi_InstanceInfo* info)
   noteIgnored(REMIXAPI_FUNCTION_DRAW_INSTANCE, info->pNext);
   for (auto& row : info->transform.matrix) for (float v : row) if (!std::isfinite(v)) return BAD_ARGS;
   DrawnInstance d{}; d.mesh = info->mesh; d.category = info->categoryFlags; d.doubleSided = info->doubleSided;
-  std::memcpy(d.transform, info->transform.matrix, sizeof(d.transform));
+  std::memcpy(d.transform, info->transform.matrix, sizeof(d.transform)); if (!makeInvertible(d.transform)) return OK;
   if (auto* o = find<remixapi_InstanceInfoMaterialOverrideEXT>(info->pNext, REMIXAPI_STRUCT_TYPE_INSTANCE_INFO_MATERIAL_OVERRIDE_EXT)) d.overrideMaterial = alive(o->material) ? o->material : nullptr;
   if (auto* b = find<remixapi_InstanceInfoBlendEXT>(info->pNext, REMIXAPI_STRUCT_TYPE_INSTANCE_INFO_BLEND_EXT)) { d.hasBlend = true; d.blend = *b; }
   // The nth draw of a mesh continues the nth draw of the frame before, which gives motion vectors.
@@ -617,6 +642,9 @@ float resolutionScale() {
   return std::clamp(set > 0 ? set : g.renderer && g.renderer->hardware() ? 0.35f : 0.5f, 0.1f, 1.0f);
 }
 
+// How long the GPU may trace a frame, in milliseconds. A GPU with ray tracing hardware has to do it in half of the time.
+float longestTrace() { return std::max(g.opt.autoResolutionMs * (g.renderer->hardware() ? 0.5f : 1.0f), 1.0f); }
+
 // Lowers the traced resolution until a frame takes no longer than asked for. A change of size starts the light over, so changes are rare.
 float adaptResolution(float wanted) {
   const Options& o = g.opt; const float ms = g.renderer->gpuMs();
@@ -627,29 +655,34 @@ float adaptResolution(float wanted) {
   if (!g.measured) {
     g.autoScale = kStart;
     if (ms <= 0 || ++g.sinceResize < 4) return std::min(wanted, kStart);
-    g.measured = true; g.sinceResize = 0; g.slowness = 0; g.autoScale = std::clamp(kStart * std::sqrt(0.8f * std::max(o.autoResolutionMs, 1.0f) / ms), 0.05f, 1.0f);
+    g.measured = true; g.sinceResize = 0; g.slowness = 0; g.autoScale = std::clamp(kStart * std::sqrt(0.8f * longestTrace() / ms), 0.05f, 1.0f);
     return std::min(g.autoScale, wanted);
   }
   float now = std::min(g.autoScale, wanted); if (ms <= 0) return now;
   g.slowness = g.sinceResize ? g.slowness + (ms - g.slowness) * 0.2f : ms;
   if (++g.sinceResize < 12) return now;
-  const float target = std::max(o.autoResolutionMs, 1.0f);
+  const float target = longestTrace();
+  if (g.slowness > target * 1.2f && g.detailStep) return now;         // the detail goes first
   if (g.slowness > target * 1.2f && now > 0.05f) now *= std::max(std::sqrt(target / g.slowness), 0.4f);
   else if (g.slowness < target * 0.5f && now < wanted && g.sinceResize > 120) now *= 1.25f;
   else return now;
   g.sinceResize = 0; g.autoScale = std::clamp(now, 0.05f, 1.0f); return std::min(g.autoScale, wanted);
 }
 
-// Without ray tracing hardware, the wrapper sharpens the picture with the game's own. For a Vulkan game that picture is out of reach, so the
-// rays have to do it, but only on a GPU that has the time.
-bool detailByRays(float scale) {
-  const Options& o = g.opt; if (g.renderer->hardware()) return true;
-  if (!g.detailWithoutPicture) return false;
-  if (o.syncPresent || o.autoResolution <= 0) return true;
-  const float target = std::max(o.autoResolutionMs, 1.0f);
-  if (g.detailOn && g.sinceResize > 12 && g.slowness > target) { g.detailOn = false; g.detailTooSlow = true; g.sinceResize = 0; }
-  else if (!g.detailOn && !g.detailTooSlow && g.measured && g.sinceResize > 30 && scale >= resolutionScale() - 0.001f && g.slowness < target * 0.3f) { g.detailOn = true; g.sinceResize = 0; }
-  return g.detailOn;
+// The size, as a share of the screen's, in which rays draw the surfaces once more. This costs more than all of the light when the screen
+// is large, so it grows only while the GPU has time left, and shrinks before the light does. Where it is off, the wrapper sharpens the picture
+// with the game's own. For a Vulkan game that is out of reach.
+float detailSize(float scale) {
+  const Options& o = g.opt; const bool hardware = g.renderer->hardware();
+  if (!hardware && !g.detailWithoutPicture) return 0;
+  if (o.syncPresent || o.autoResolution <= 0 || (o.autoResolution == 1 && hardware)) return 1;
+  constexpr float kSizes[] = { 0, 0.5f, 0.7f, 1 }; const float target = longestTrace();
+  if (g.care) g.detailMost = 0;                                        // this GPU gave up before
+  else if (g.detailMost < 3 && g.frame > g.detailRetry) g.detailMost = 3;
+  g.detailStep = std::min(g.detailStep, g.detailMost);
+  if (g.detailStep && g.sinceResize > 12 && g.slowness > target) { g.detailMost = --g.detailStep; g.detailRetry = g.frame + 1800; g.sinceResize = 0; }
+  else if (g.detailStep < g.detailMost && g.measured && g.sinceResize > 30 && scale >= resolutionScale() - 0.001f && g.slowness < target * 0.4f) { ++g.detailStep; g.sinceResize = 0; }
+  return kSizes[g.detailStep];
 }
 
 remixapi_ErrorCode renderFrame() {
@@ -669,8 +702,8 @@ remixapi_ErrorCode renderFrame() {
   const float scale = adaptResolution(resolutionScale()); g.stats.tracedWidth = uint32_t(std::lround(g.outWidth * scale)); g.stats.tracedHeight = uint32_t(std::lround(g.outHeight * scale));
   in.width = std::max(16u, uint32_t(std::lround(g.outWidth * scale))); in.height = std::max(16u, uint32_t(std::lround(g.outHeight * scale)));
   // The game's surfaces in the size of the screen. A picture larger than 1080 lines gains little from more rays, and has to be copied.
-  if (o.fullDetail && scale < 0.99f && !o.debugView && detailByRays(scale)) {
-    const float most = std::min(1.0f, 1080.0f / float(std::max(std::min(g.outWidth, g.outHeight), 1u))); const uint32_t w = uint32_t(std::lround(g.outWidth * most)), h = uint32_t(std::lround(g.outHeight * most));
+  if (const float share = o.fullDetail && scale < 0.99f && !o.debugView ? detailSize(scale) : 0.0f; share > 0) {
+    const float most = share * std::min(1.0f, 1080.0f / float(std::max(std::min(g.outWidth, g.outHeight), 1u))); const uint32_t w = uint32_t(std::lround(g.outWidth * most)), h = uint32_t(std::lround(g.outHeight * most));
     if (w > in.width && h > in.height) { in.detailWidth = w; in.detailHeight = h; }
   }
   in.denoisePasses = uint32_t(std::clamp(o.denoisePasses, 0, 5)); in.sync = o.syncPresent;
@@ -940,12 +973,14 @@ namespace rpm {
 std::string presentError() { Lock l(g.lock); return g.failure; }
 // The next Startup() asks less of the GPU: a smaller picture in smaller jobs, and the second time also the simple sky.
 void askLessOfGpu() { Lock l(g.lock); ++g.care; }
+// The next Startup() traces with a compute shader. That is another way through the driver, so what went wrong before counts less.
+void leaveRayHardware() { Lock l(g.lock); Renderer::leaveRayHardware(); g.care = std::min(g.care, 1u); }
 void markPosedMesh(remixapi_MeshHandle h) { markPosed(h); }
 // The number of the frame that Present() has just started, if its picture will need the details of the game's own. Otherwise 0.
-// With ray tracing hardware, the renderer draws the details itself.
+// A frame whose details the rays draw needs no such picture.
 uint64_t frameWithoutDetail() {
   Lock l(g.lock);
-  return g.renderer && g.opt.fullDetail && !g.opt.debugView && !g.renderer->hardware() ? g.renderer->submittedFrame() : 0;
+  return g.renderer && g.opt.fullDetail && !g.opt.debugView && !g.renderer->submittedDetail() ? g.renderer->submittedFrame() : 0;
 }
 // The game's own picture cannot be used for the details.
 void detailWithoutPicture() { Lock l(g.lock); g.detailWithoutPicture = true; }

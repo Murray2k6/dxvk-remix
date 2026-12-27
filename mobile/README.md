@@ -10,7 +10,7 @@ Path tracing for Android games through the Remix Plus API. It lives in this fold
 
 ![The same program without and with the wrapper](docs/compare.png)
 
-Status: 0.8.5, a test build. A game on a phone with a Snapdragon 8 Gen 3 and a PSP game in PPSSPP have run with ray tracing, and both pictures had errors that later versions address. The fixes have not been confirmed on a phone. The wrapper was tested on Linux, where Mesa drew the games and a software Vulkan driver traced them, through the same layer entry points Android calls.
+Status: 0.8.6, a test build. A game on a phone with a Snapdragon 8 Gen 3 and a PSP game in PPSSPP have run with ray tracing, and both pictures had errors that later versions address. The fixes have not been confirmed on a phone. The wrapper was tested on Linux, where Mesa drew the games and a software Vulkan driver traced them, through the same layer entry points Android calls.
 
 ## What it needs
 
@@ -143,6 +143,9 @@ Set `mobile.logDraws = True` in `remix_mobile.conf` and follow the log.
 | The ground is missing or far away, other objects are in place | `mobile.movingOrigin = True` |
 | Nothing is traced, and the report names no matrices | `mobile.matrix.find = True` runs the game's shaders to find the camera |
 | Everything is black | `mobile.skyFirst = True`, for games that draw a sky dome around the camera before the world |
+| Objects are missing, and the report counts many triangles as other camera | `mobile.otherCameras = True` |
+| Nothing is traced in an emulator that places the vertices itself | `mobile.projectedVertices = True`, and `mobile.fieldOfView` if corners look bent. See [Projected.md](docs/Projected.md) |
+| Slow, or the GPU gave up | Leave "Adapt when slow" on Always, and lower "Longest ray tracing time" in the menu. A phone with ray tracing hardware gets half of that time. `mobile.softwareRays = True` leaves the hardware alone, for a driver whose ray tracing is broken |
 | Parts of an object are in the same place | `mobile.matrix.perVertex = True` |
 | Water or glass is too dark | `mobile.premultipliedAlpha = True` |
 | Water is missing | `mobile.shaderOpacity = True` |

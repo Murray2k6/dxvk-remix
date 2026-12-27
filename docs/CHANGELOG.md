@@ -30,6 +30,19 @@ Entry format:
 
 ## 2026-12-27
 
+### Remix Plus Mobile 0.8.6: faster on phones with ray tracing hardware, fewer GPU resets, and more RetroArch cores
+A phone with an Adreno 750 needed 82 ms for a frame, reset its GPU four times in a PSP game, and ray tracing was then switched off. On hardware, nothing lowered the load: the resolution did not adapt, and a second pass traced the surfaces for the whole screen, up to 1080 lines, also after a reset. Not confirmed on that phone yet.
+- The resolution adapts to the GPU's speed with ray tracing hardware too. The detail pass starts off, grows while there is time, and goes first when there is none. While it is off, the game's own picture sharpens the traced one, as without hardware.
+- After a reset, tracing goes on in hardware, without the detail pass and with simpler trees that are built one after the other. Four resets switch it off only when they follow each other closely.
+- Vertices that are no numbers and objects without any size no longer reach the hardware, and the shaders check each ray. Both can hang a GPU.
+- Measured on the desktop's software driver with ray queries, test scene `textures` at 640 x 360 with the default settings: 62 ms before, 16 ms after.
+- PSP games keep parts of an object in the view, or change the depth range between objects. Such objects were left out as drawn with another camera. They are traced now.
+- Cores that project the vertices themselves can be traced: the scene is rebuilt from the distances, and the camera's movement is found by comparing frames. Checked with a test scene, not with a real core yet.
+- The Textures page lists every texture that a game draws with, also those of its display.
+- Options: added `mobile.otherCameras` (default off, on in the settings file for PPSSPP), `mobile.projectedVertices` and `mobile.fieldOfView` (default off and 60, on in the settings file for RetroArch), and `mobile.softwareRays` (default off, leaves the ray tracing hardware alone). All are in the menu under Stats. Default flipped: `mobile.autoResolution` 1 → 2, always. They say how a game draws or what a driver can do, so the graphics presets leave them alone.
+- Commits: the commit that adds this entry.
+- Docs: [Projected.md](../mobile/docs/Projected.md)
+
 ### Remix Plus Mobile 0.8.5: RetroArch with cores that draw 3D by matrices
 RetroArch is traced, on phones and in PC emulators, with every core whose shaders place the vertices with a matrix. Checked with the Craft core. Cores that project the vertices on the CPU, such as those for the N64, Dreamcast and PS1, are not traced yet.
 - In a PC emulator, a game that also has PC libraries ran those, and the wrapper was never loaded. Copies leave them out now. A core that was downloaded by the earlier copy is a PC file and has to be downloaded again.

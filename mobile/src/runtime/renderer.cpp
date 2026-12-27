@@ -15,6 +15,7 @@
 #endif
 
 namespace {
+bool s_withoutHardware = false;            // the player chose so
 const uint32_t kTraceSpv[] = {
 #include "pathtrace.comp.inc"
 };
@@ -132,6 +133,7 @@ void inspect(VkPhysicalDevice phys, rpm::DeviceInfo& info, uint32_t& family) {
   info.maxTextures = std::min(room, 2048u);
   need(info.maxTextures >= 16, "16 sampled images per stage");
   info.hardware = info.missing.empty(); info.supported = family != ~0u && props.limits.maxPerStageDescriptorStorageBuffers >= 4;
+  if (s_withoutHardware) info.hardware = false;
   if (const char* force = std::getenv("REMIX_MOBILE_SOFT")) { info.hardware = false; info.images &= force[0] != '2'; }   // for tests
   if (!info.supported) info.missing = "a graphics and compute queue";
   if (!info.hardware) info.maxTextures = kSoftTextures;
@@ -516,6 +518,8 @@ Mesh* Renderer::createMesh(const std::vector<Vertex>& vertices, const std::vecto
   return mesh;
 }
 
+void Renderer::leaveRayHardware() { s_withoutHardware = true; }
+
 void Renderer::destroyMesh(Mesh* mesh) {
   m_unbuilt.erase(std::remove(m_unbuilt.begin(), m_unbuilt.end(), mesh), m_unbuilt.end());
   m_building.erase(std::remove(m_building.begin(), m_building.end(), mesh), m_building.end());
@@ -807,7 +811,7 @@ void Renderer::buildMeshes(uint32_t budget) {
     for (const SurfaceRange& s : mesh->surfaces) { geo.push_back({ VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR, nullptr, VK_GEOMETRY_TYPE_TRIANGLES_KHR, {}, 0 }); counts.push_back(s.indexCount / 3);
       auto& t = geo.back().geometry.triangles; t = { VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_TRIANGLES_DATA_KHR }; t.vertexFormat = VK_FORMAT_R32G32B32_SFLOAT; t.vertexStride = sizeof(Vertex); t.maxVertex = s.vertexCount - 1; t.indexType = VK_INDEX_TYPE_UINT32; }
     VkAccelerationStructureBuildGeometryInfoKHR bi{ VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_GEOMETRY_INFO_KHR };
-    bi.type = VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR; bi.flags = VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR; bi.geometryCount = uint32_t(geo.size()); bi.pGeometries = geo.data();
+    bi.type = VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR; bi.flags = m_gentle ? VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_BUILD_BIT_KHR : VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR; bi.geometryCount = uint32_t(geo.size()); bi.pGeometries = geo.data();
     VkAccelerationStructureBuildSizesInfoKHR sz{ VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_SIZES_INFO_KHR };
     m_asSizes(m_dev, VK_ACCELERATION_STRUCTURE_BUILD_TYPE_DEVICE_KHR, &bi, counts.data(), &sz);
     if (!createBuffer(sz.accelerationStructureSize, VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR, MemKind::Gpu, mesh->asBuffer)) continue;
@@ -835,7 +839,7 @@ bool Renderer::recordBlasBuilds() {
       geos[i].push_back(g); counts.push_back(s.indexCount / 3); ranges[i].push_back({ s.indexCount / 3, 0, 0, 0 });
     }
     auto& bi = infos[i]; bi = { VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_GEOMETRY_INFO_KHR };
-    bi.type = VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR; bi.flags = VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR; bi.mode = VK_BUILD_ACCELERATION_STRUCTURE_MODE_BUILD_KHR;
+    bi.type = VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR; bi.flags = m_gentle ? VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_BUILD_BIT_KHR : VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR; bi.mode = VK_BUILD_ACCELERATION_STRUCTURE_MODE_BUILD_KHR;
     bi.dstAccelerationStructure = m->blas; bi.geometryCount = uint32_t(geos[i].size()); bi.pGeometries = geos[i].data(); rangePtrs[i] = ranges[i].data();
     VkAccelerationStructureBuildSizesInfoKHR sz{ VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_SIZES_INFO_KHR };
     m_asSizes(m_dev, VK_ACCELERATION_STRUCTURE_BUILD_TYPE_DEVICE_KHR, &bi, counts.data(), &sz);
@@ -843,7 +847,12 @@ bool Renderer::recordBlasBuilds() {
   }
   if (!reserve(m_scratch, total, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, MemKind::Gpu, m_scratchAlign)) return false;
   for (size_t i = 0; i < n; ++i) infos[i].scratchData.deviceAddress = m_scratch.address + scratch[i];
-  m_buildAS(m_cmd, uint32_t(n), infos.data(), rangePtrs.data());
+  if (!m_gentle) m_buildAS(m_cmd, uint32_t(n), infos.data(), rangePtrs.data());
+  else for (size_t i = 0; i < n; ++i) {
+    m_buildAS(m_cmd, 1, &infos[i], &rangePtrs[i]);
+    barrier(VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR, VK_ACCESS_ACCELERATION_STRUCTURE_WRITE_BIT_KHR,
+            VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR, VK_ACCESS_ACCELERATION_STRUCTURE_READ_BIT_KHR | VK_ACCESS_ACCELERATION_STRUCTURE_WRITE_BIT_KHR);
+  }
   m_building.clear();
   barrier(VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR, VK_ACCESS_ACCELERATION_STRUCTURE_WRITE_BIT_KHR,
           VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR, VK_ACCESS_ACCELERATION_STRUCTURE_READ_BIT_KHR | VK_ACCESS_ACCELERATION_STRUCTURE_WRITE_BIT_KHR);

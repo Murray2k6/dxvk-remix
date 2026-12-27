@@ -1,12 +1,16 @@
 // A program that draws a menu, then loads a library and starts it within the same frame, like an emulator with its cores.
 // The library draws a scene into an image, with a matrix whose name says nothing: a sky dome, the depth cleared, a floor and a wall
-// with holes marked by a color. usage: late_core LIBRARY FRAMES OUT.ppm
+// with holes marked by a color. With LATE_CAMERAS set, the floor has the camera in its own matrix, and the wall another depth range,
+// as in games for the PSP. With LATE_SCREEN set, the vertices are already
+// projected when OpenGL gets them, as from emulators of the N64, and LATE_WALK moves and turns the camera. usage: late_core LIBRARY FRAMES OUT.ppm
 #include <GLES3/gl3.h>
 #include <math.h>
 #include <stdint.h>
+#include <stdlib.h>
 
 #ifdef LATE_CORE
-static GLuint worldProgram, skyProgram, worldTexture, skyTexture, buffers[2];
+static GLuint screenProgram, splitProgram, worldProgram, skyProgram, worldTexture, skyTexture, buffers[2];
+static float g_world[(80 * 80 + 1) * 6][5];
 
 static GLuint makeProgram(const char* vs, const char* fs) {
   const GLuint program = glCreateProgram();
@@ -51,6 +55,8 @@ __attribute__((visibility("default"))) void coreStart(void) {
   static const char* const kSkyFs = "precision mediump float; uniform sampler2D picture; uniform float hour; varying vec2 at; void main() { gl_FragColor = texture2D(picture, vec2(hour, at.t)); }";
   worldProgram = makeProgram(kWorldVs, kWorldFs);
   skyProgram = makeProgram(kWorldVs, kSkyFs);
+  screenProgram = makeProgram("attribute vec4 position; attribute vec2 uv; varying vec2 at; void main() { gl_Position = position; at = uv; }", kWorldFs);
+  splitProgram = makeProgram("attribute vec4 position; attribute vec2 uv; uniform mat4 u_world, u_view, u_proj; varying vec2 at; void main() { gl_Position = u_proj * u_view * u_world * position; at = uv; }", kWorldFs);
 
   uint8_t pixels[32 * 32 * 4];
   for (int i = 0; i < 32 * 32; ++i) {
@@ -73,7 +79,7 @@ __attribute__((visibility("default"))) void coreStart(void) {
   }
   // A floor of many tiles, so that the world has more triangles than the sky, and a wall on it.
   enum { kTiles = 80 };
-  static float world[(kTiles * kTiles + 1) * 6][5];
+  float (*const world)[5] = g_world;
   int m = 0;
   for (int t = 0; t <= kTiles * kTiles; ++t) {
     static const float quad[6][2] = { { 0, 0 }, { 0, 1 }, { 1, 1 }, { 0, 0 }, { 1, 1 }, { 1, 0 } };
@@ -88,7 +94,40 @@ __attribute__((visibility("default"))) void coreStart(void) {
   glBindBuffer(GL_ARRAY_BUFFER, buffers[0]);
   glBufferData(GL_ARRAY_BUFFER, sizeof(dome), dome, GL_STATIC_DRAW);
   glBindBuffer(GL_ARRAY_BUFFER, buffers[1]);
-  glBufferData(GL_ARRAY_BUFFER, sizeof(world), world, GL_STATIC_DRAW);
+  glBufferData(GL_ARRAY_BUFFER, sizeof(g_world), g_world, GL_STATIC_DRAW);
+}
+
+static void drawPart(const float* matrix, int camera, int first, int count) {
+  static const float kNone[16] = { 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1 };
+  const float n = 0.1f, f = camera ? 1000 : 100, p[16] = { matrix[0], 0, 0, 0, 0, matrix[5], 0, 0, 0, 0, -(f + n) / (f - n), -1, 0, 0, -2 * f * n / (f - n), 0 };
+  const float eye[16] = { 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, matrix[12] / matrix[0], matrix[13] / matrix[5], -matrix[15], 1 };
+  glUniformMatrix4fv(glGetUniformLocation(splitProgram, "u_proj"), 1, GL_FALSE, p);
+  glUniformMatrix4fv(glGetUniformLocation(splitProgram, "u_view"), 1, GL_FALSE, camera ? eye : kNone);
+  glUniformMatrix4fv(glGetUniformLocation(splitProgram, "u_world"), 1, GL_FALSE, camera ? kNone : eye);
+  glDrawArrays(GL_TRIANGLES, first, count);
+}
+
+// Projects the world on the CPU, in parts as a console would draw them. The shader learns nothing about the camera.
+static int g_frame;
+static void drawProjected(float back, float turn) {
+  static float out[(80 * 80 + 1) * 6][6];
+  const int count = (80 * 80 + 1) * 6;
+  const float s = 1.5f, c = cosf(turn), d = sinf(turn);
+  for (int i = 0; i < count; ++i) {
+    const float *v = g_world[i], x = v[0], y = v[1] - 1.6f, z = v[2] - back, right = c * x + d * z, ahead = -d * x + c * z, w = -ahead;
+    const float p[6] = { right * s * 9 / 16, y * s, (ahead * -(100.1f / 99.9f) - 20 / 99.9f), w, v[3], v[4] };
+    for (int k = 0; k < 6; ++k) out[i][k] = p[k];
+  }
+  glUseProgram(screenProgram);
+  glActiveTexture(GL_TEXTURE0);
+  glBindTexture(GL_TEXTURE_2D, worldTexture);
+  glUniform1i(glGetUniformLocation(screenProgram, "picture"), 0);
+  glBindBuffer(GL_ARRAY_BUFFER, 0);
+  glEnableVertexAttribArray(0);
+  glEnableVertexAttribArray(1);
+  glVertexAttribPointer(0, 4, GL_FLOAT, GL_FALSE, 24, out[0]);
+  glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 24, &out[0][4]);
+  for (int at = 0; at < count; at += 80 * 6 * 4) glDrawArrays(GL_TRIANGLES, at, count - at < 80 * 6 * 4 ? count - at : 80 * 6 * 4);
 }
 
 static void draw(GLuint program, GLuint texture, GLuint buffer, int count, int stride, int size, const float* eye) {
@@ -106,7 +145,12 @@ static void draw(GLuint program, GLuint texture, GLuint buffer, int count, int s
   glEnableVertexAttribArray(1);
   glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, stride, 0);
   glVertexAttribPointer(1, size, GL_FLOAT, GL_FALSE, stride, (void*)12);   // with 4 numbers, the last vertex ends behind the buffer
-  glDrawArrays(GL_TRIANGLES, 0, count);
+  if (program == splitProgram) {
+    drawPart(p, 0, 0, count - 6);
+    drawPart(p, 1, count - 6, 6);
+  } else {
+    glDrawArrays(GL_TRIANGLES, 0, count);
+  }
 }
 
 __attribute__((visibility("default"))) void coreDraw(void) {
@@ -114,9 +158,15 @@ __attribute__((visibility("default"))) void coreDraw(void) {
   glEnable(GL_DEPTH_TEST);
   glClearColor(0, 0, 0, 1);
   glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+  if (getenv("LATE_SCREEN")) {
+    const float t = getenv("LATE_WALK") ? g_frame++ : 0;
+    drawProjected(t * -0.03f, t * 0.006f);
+    glDisable(GL_DEPTH_TEST);
+    return;
+  }
   draw(skyProgram, skyTexture, buffers[0], kDome, 20, 4, kOrigin);
   glClear(GL_DEPTH_BUFFER_BIT);
-  draw(worldProgram, worldTexture, buffers[1], (80 * 80 + 1) * 6, 20, 2, kEye);
+  draw(getenv("LATE_CAMERAS") ? splitProgram : worldProgram, worldTexture, buffers[1], (80 * 80 + 1) * 6, 20, 2, kEye);
   glDisable(GL_DEPTH_TEST);
 }
 #else

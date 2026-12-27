@@ -173,15 +173,38 @@ done
 { sed 's/ *#.*//' games/com.retroarch*.conf; cat "$out/translated.conf"; } > "$out/core.conf"
 core() { REMIX_MOBILE_LATE_LIBRARY=late_scene REMIX_MOBILE_CONF="$out/core.conf" LD_PRELOAD="$2" "$build/late_core" "$build/liblate_scene.so" 24 "$out/core-$1.ppm"; }
 core game ""; core phone "$build/libRemixPlusMobilePreload.so"; REMIX_MOBILE_TRANSLATED=1 core emulator "$build/libRemixPlusMobilePreload.so" 2> "$out/core.txt"; grep "just loaded" "$out/core.txt"
+{ cat "$out/core.conf"; echo "mobile.otherCameras = True"; } > "$out/cameras.conf"; sed -i "s/^mobile.matrix.find.*//" "$out/cameras.conf"
+LATE_CAMERAS=1 REMIX_MOBILE_CONF="$out/cameras.conf" LD_PRELOAD="$build/libRemixPlusMobilePreload.so" "$build/late_core" "$build/liblate_scene.so" 24 "$out/core-cameras.ppm"
+# As from a core that projects the vertices on the CPU. The scene is rebuilt from their distances, and stays where it is while the camera moves.
+{ cat "$out/core.conf"; echo "mobile.fieldOfView = 67"; } > "$out/screen.conf"
+for run in "" 1; do for see in on off; do
+  preload=$([ $see = off ] || echo "$build/libRemixPlusMobilePreload.so"); if [ -n "$run" ]; then export LATE_WALK=1; fi
+  LATE_SCREEN=1 REMIX_MOBILE_CONF="$out/screen.conf" LD_PRELOAD="$preload" "$build/late_core" "$build/liblate_scene.so" 60 "$out/screen$run-$see.ppm"; unset LATE_WALK
+done; done
 python3 - "$out" <<'PY'
 import sys
-game, phone, emulator = (open(f'{sys.argv[1]}/core-{n}.ppm', 'rb').read()[-640 * 360 * 3:] for n in ('game', 'phone', 'emulator'))
+def read(n): return open(f'{sys.argv[1]}/{n}.ppm', 'rb').read()[-640 * 360 * 3:]
+one, still, still_game, walk, walk_game = (read(n) for n in ('core-cameras', 'screen-on', 'screen-off', 'screen1-on', 'screen1-off'))
+off = sum(abs(a - b) for a, b in zip(one[640 * 235 * 3:], still[640 * 235 * 3:])) / (640 * 125 * 3)
+def missing(on, game):   # the floor of the game that shows sky, or the other way round
+    wrong = n = 0
+    for i in range(640 * 200 * 3, len(game), 3):
+        floor = game[i + 1] > 1.4 * game[i + 2]; n += floor; wrong += floor and not on[i + 1] > 1.15 * on[i + 2] and max(on[i:i + 3]) > 60
+    return wrong / max(n, 1)
+gone = missing(still, still_game), missing(walk, walk_game); print(f'projected vertices: {off:.1f} of 255 from the picture with matrices, {gone[0]:.1%} and {gone[1]:.1%} of the floor is missing')
+sys.exit(off > 3 or max(gone) > 0.02)
+PY
+python3 - "$out" <<'PY'
+import sys
+game, phone, emulator, cameras = (open(f'{sys.argv[1]}/core-{n}.ppm', 'rb').read()[-640 * 360 * 3:] for n in ('game', 'phone', 'emulator', 'cameras'))
 def at(d, x, y): return d[(y * 640 + x) * 3:(y * 640 + x) * 3 + 3]
 # The exposure can differ, so only the shade of the sky counts.
 same = max(abs(a - b) for a, b in zip(phone, emulator)); pink = sum(p[0] > 1.6 * p[1] and p[2] > 1.6 * p[1] for p in (phone[i:i + 3] for i in range(0, len(phone), 3)))
 sky = max(abs(at(game, 40, y)[k] / at(game, 40, y)[2] - at(phone, 40, y)[k] / max(at(phone, 40, y)[2], 1)) for y in (10, 60, 110) for k in (0, 1)); floor = sum(abs(a - b) for a, b in zip(game[640 * 250 * 3:], phone[640 * 250 * 3:])) / (640 * 110 * 3)
+other = sum(abs(a - b) for a, b in zip(phone[640 * 235 * 3:], cameras[640 * 235 * 3:])) / (640 * 125 * 3)
+print(f'several cameras: {other:.1f} of 255 from the picture with one')
 print(f'core loaded late: {same} of 255 between phone and emulator, the color of the sky off by {sky:.0%}, {pink} pixels of the marker color, floor changed by {floor:.0f}')
-sys.exit(same > 6 or sky > 0.08 or pink > 50 or floor < 5)
+sys.exit(same > 6 or sky > 0.08 or pink > 50 or floor < 5 or other > 3)
 PY
 # A quarter of the size, with and without the surfaces in full detail. Both are compared with the full size.
 for sky in 0 1 soft; do

@@ -6,6 +6,7 @@
 #include "mirror.h"
 #include "../runtime/profile.h"
 #include "remix_mobile.h"
+#include "camera_motion.h"
 #include "shader_reader.h"
 #include "translated.h"
 #include "../menu/menu.h"
@@ -36,8 +37,8 @@
 #include <GLES3/gl32.h>
 #include <GLES2/gl2ext.h>
 
-constexpr const char* kWrapperVersion = "0.8.5";
-namespace rpm { void logf(const char* fmt, ...) __attribute__((format(printf, 1, 2))); void markPosedMesh(remixapi_MeshHandle mesh); bool canPresentWithin(uint32_t milliseconds); std::string presentError(); void askLessOfGpu(); void detailWithoutPicture(); }
+constexpr const char* kWrapperVersion = "0.8.6";
+namespace rpm { void logf(const char* fmt, ...) __attribute__((format(printf, 1, 2))); void markPosedMesh(remixapi_MeshHandle mesh); void leaveRayHardware(); bool canPresentWithin(uint32_t milliseconds); std::string presentError(); void askLessOfGpu(); void detailWithoutPicture(); }
 namespace rpm { uint64_t frameWithoutDetail(); }
 using rpm::logf;
 
@@ -125,6 +126,7 @@ struct TextureObj {
   Sampling sampling;
   struct Layer { uint64_t hash = 0, sent = 0; bool failed = false; }; // what the game uploaded last, and what Remix has
   std::vector<Layer> layers = std::vector<Layer>(1); uint32_t width = 0, height = 0; GLenum internal = 0, target = 0; uint64_t renderedFrame = 0; bool keyed = false; uint8_t key[3] = {};   // keyed: this color stands for nothing
+  uint64_t usedFrame = 0, shownHash = 0, shownSince = 0;              // for the menu, while its list of textures is open
 };
 struct Attrib { bool on = false, norm = false, integer = false; GLuint buffer = 0, divisor = 0; GLint size = 4; GLenum type = GL_FLOAT; GLsizei stride = 0; const void* ptr = nullptr; GLuint binding = 0, relative = 0; };
 constexpr GLuint kAttribs = 16; constexpr GLuint kUnits = 32;
@@ -171,17 +173,17 @@ struct Context {
 
 // Triangles that use different layers of an array texture become one mesh per layer. The mesh of the whole draw then only lists them.
 struct SceneMesh { remixapi_MeshHandle handle = nullptr; uint64_t used = 0, born = 0; uint32_t triangles = 0, layer = 0; float radius = 0; std::vector<uint64_t> parts; std::vector<int> tiles; };
-struct Capture { GLuint buffer; uint32_t count; std::vector<remixapi_HardcodedVertex> vertices; std::vector<uint32_t> indices; };
+struct Capture { bool projected = false, placed = false; uint64_t name = 0, look = 0; GLuint buffer; uint32_t count; std::vector<remixapi_HardcodedVertex> vertices; std::vector<uint32_t> indices; };
 struct Record {
   uint64_t mesh = 0; float clip[16], world[16], viewProj[16], view[16], proj[16], modelView[16]; bool hasWorld = false, hasViewProj = false, hasViewAndProj = false, hasModelView = false;
-  uint64_t mark = 0; uint32_t triangles = 0, layer = 0; GLuint texture = 0, program = 0; Sampling sampling; float tint[4], uv[6], alphaRef = 0.5f; bool additive = false, blend = false, cutout = false, doubleSided = false, sky = false, front = false; GLenum src = GL_ONE, dst = GL_ZERO; int capture = -1;
+  uint64_t mark = 0; uint32_t triangles = 0, layer = 0; GLuint texture = 0, program = 0; Sampling sampling; float tint[4], uv[6], alphaRef = 0.5f; bool additive = false, blend = false, cutout = false, doubleSided = false, sky = false, front = false; GLenum src = GL_ONE, dst = GL_ZERO; int capture = -1; GLuint fbo = 0;
 };
 
 struct Config {
   bool enable = true, menu = true, rayTracing = true, skipRaster = false, logDraws = false, dumpTextures = false, captureSkinned = true, autoSky = true, vertexColors = true;
   // For single games. games/ turns them on, so that no other game changes.
-  bool streamedMeshes = false, pictureInScene = false, readClipDistances = false, transposed = false, materialColors = false, movingOrigin = false, perVertex = false, shaderOpacity = false, premultipliedAlpha = false, traceVulkan = false, findMatrices = false, skyFirst = false;
-  int blockTextures = 0, textureSize = 512, texturesPerFrame = 8, evictFrames = 240, skinnedVertexLimit = 65536;
+  bool streamedMeshes = false, pictureInScene = false, readClipDistances = false, transposed = false, materialColors = false, movingOrigin = false, perVertex = false, shaderOpacity = false, premultipliedAlpha = false, traceVulkan = false, findMatrices = false, skyFirst = false, projectedVertices = false, otherCameras = false, softwareRays = false;
+  int blockTextures = 0, fieldOfView = 60, textureSize = 512, texturesPerFrame = 8, evictFrames = 240, skinnedVertexLimit = 65536;
   std::vector<std::string> names[kRoles], albedoSamplers, materialColorNames, viewport; std::unordered_set<uint64_t> uiTextures;
   std::vector<std::pair<std::string, std::string>> runtime; std::string path, folder, menuButton = "right, 0.38";
 };
@@ -204,9 +206,9 @@ uint64_t g_gameFrames = 0, g_androidFrames = 0, g_tracedFrames = 0; std::string 
 // With mobile.pictureInScene: the image that the game draws its scene into, the part of it that the scene covers, and how many 3D draws came before
 // the game's display in the last frame.
 struct SceneTarget { GLuint fbo = 0; GLint area[4] = {}; } g_target; size_t g_lastRecords = 0;
-uint64_t g_frame = 1; bool g_injected = false, g_configLoaded = false; EGLint g_surfaceW = 0, g_surfaceH = 0;
+uint64_t g_frame = 1, g_listOpen = 0; bool g_injected = false, g_configLoaded = false; EGLint g_surfaceW = 0, g_surfaceH = 0;
 Stats g_lastTotals, g_lastFrame; uint32_t g_traced = 0, g_tracedNow = 0; bool g_kept = false, g_keptNow = false; bool g_cutNext = false; std::string g_problem; bool g_havePicture = false, g_preparing = false;
-int g_gpuFailures = 0; std::string g_gpuFailure;                             // how often the GPU gave up in this run, and what it said last
+int g_gpuFailures = 0, g_failuresInARow = 0; uint64_t g_failedAt = 0; std::string g_gpuFailure;                             // how often the GPU gave up in this run, and what it said last
 
 // A Vulkan game, see mirror.h.
 struct Mirror { bool on = false; int width = 0, height = 0, turn = 0; bool flipped = true, reversedDepth = false; rpm::mirror::Seen seen = rpm::mirror::Seen::kUnknown; GLuint fbo = 0, texture = 0; int fboW = 0, fboH = 0; int box[4] = {}; } g_mirror;
@@ -234,12 +236,12 @@ std::vector<std::string> split(const std::string& s) { std::vector<std::string> 
 bool* boolSetting(const std::string& k) {
   Config& c = g_config; static const std::unordered_map<std::string, bool*> t = { { "mobile.enable", &c.enable }, { "mobile.menu", &c.menu }, { "mobile.skipRaster", &c.skipRaster }, { "mobile.logDraws", &c.logDraws }, { "mobile.dumpTextures", &c.dumpTextures },
     { "mobile.captureSkinned", &c.captureSkinned }, { "mobile.autoSky", &c.autoSky }, { "mobile.vertexColors", &c.vertexColors },
-    { "mobile.streamedMeshes", &c.streamedMeshes }, { "mobile.pictureInScene", &c.pictureInScene }, { "mobile.readClipDistances", &c.readClipDistances }, { "mobile.matrix.transposed", &c.transposed }, { "mobile.materialColors", &c.materialColors }, { "mobile.movingOrigin", &c.movingOrigin }, { "mobile.matrix.perVertex", &c.perVertex }, { "mobile.shaderOpacity", &c.shaderOpacity }, { "mobile.traceVulkan", &c.traceVulkan }, { "mobile.matrix.find", &c.findMatrices }, { "mobile.skyFirst", &c.skyFirst } };
+    { "mobile.streamedMeshes", &c.streamedMeshes }, { "mobile.pictureInScene", &c.pictureInScene }, { "mobile.readClipDistances", &c.readClipDistances }, { "mobile.matrix.transposed", &c.transposed }, { "mobile.materialColors", &c.materialColors }, { "mobile.movingOrigin", &c.movingOrigin }, { "mobile.matrix.perVertex", &c.perVertex }, { "mobile.shaderOpacity", &c.shaderOpacity }, { "mobile.traceVulkan", &c.traceVulkan }, { "mobile.matrix.find", &c.findMatrices }, { "mobile.skyFirst", &c.skyFirst }, { "mobile.projectedVertices", &c.projectedVertices }, { "mobile.otherCameras", &c.otherCameras }, { "mobile.softwareRays", &c.softwareRays } };
   auto it = t.find(k); return it == t.end() ? nullptr : it->second;
 }
 struct IntSetting { int* value; int low, high; };
 const IntSetting* intSetting(const std::string& k) {
-  Config& c = g_config; static const std::unordered_map<std::string, IntSetting> t = { { "mobile.textureSize", { &c.textureSize, 16, 4096 } }, { "mobile.blockTextures", { &c.blockTextures, 0, 64 } }, { "mobile.texturesPerFrame", { &c.texturesPerFrame, 1, 1000 } }, { "mobile.evictFrames", { &c.evictFrames, 2, 1000000 } }, { "mobile.skinnedVertexLimit", { &c.skinnedVertexLimit, 0, 100000000 } } };
+  Config& c = g_config; static const std::unordered_map<std::string, IntSetting> t = { { "mobile.textureSize", { &c.textureSize, 16, 4096 } }, { "mobile.blockTextures", { &c.blockTextures, 0, 64 } }, { "mobile.fieldOfView", { &c.fieldOfView, 10, 150 } }, { "mobile.texturesPerFrame", { &c.texturesPerFrame, 1, 1000 } }, { "mobile.evictFrames", { &c.evictFrames, 2, 1000000 } }, { "mobile.skinnedVertexLimit", { &c.skinnedVertexLimit, 0, 100000000 } } };
   auto it = t.find(k); return it == t.end() ? nullptr : &it->second;
 }
 bool isOn(const std::string& v) { return v == "True" || v == "true" || v == "1"; }
@@ -310,6 +312,7 @@ bool startRuntime() {
   if (g_state != kUntried) return g_state == kRunning;
   g_state = kOff; loadConfig();
   if (!g_config.enable) return false;
+  if (g_config.softwareRays) rpm::leaveRayHardware();
   remixapi_InitializeLibraryInfo init{ REMIXAPI_STRUCT_TYPE_INITIALIZE_LIBRARY_INFO, nullptr, REMIXAPI_VERSION_MAKE(REMIXAPI_VERSION_MAJOR, REMIXAPI_VERSION_MINOR, REMIXAPI_VERSION_PATCH) };
   remixapi_StartupInfo start{}; start.sType = REMIXAPI_STRUCT_TYPE_STARTUP_INFO;
   if (remixapi_InitializeLibrary(&init, &g_remix) != REMIXAPI_ERROR_CODE_SUCCESS) return false;
@@ -1161,6 +1164,16 @@ bool handTransform(const Record& r, const float* viewProj, const float* view, co
   return true;
 }
 
+// With mobile.otherCameras: the place of an object that was drawn into the same picture with another view, but through the same lens.
+bool besideCamera(const Record& r, const float* view, const float* proj, float* world) {
+  if (!r.hasViewAndProj || !r.hasWorld || r.fbo != g_target.fbo) return false;
+  for (int i : { 0, 5, 8, 9, 11 }) if (std::fabs(r.proj[i] - proj[i]) > 1e-3f * std::max(std::fabs(proj[i]), 0.1f)) return false;
+  double back[16]; if (!invert(view, back)) return false;
+  float before[16]; mul(r.world, r.view, before);
+  for (int i = 0; i < 4; ++i) for (int j = 0; j < 4; ++j) { double sum = 0; for (int k = 0; k < 4; ++k) sum += double(before[i * 4 + k]) * back[k * 4 + j]; world[i * 4 + j] = float(sum); }
+  return true;
+}
+
 // Keeps the game's own picture of the frame that has just been handed over, until that is traced.
 void keepDetail(Context& c) {
   if (g_mirror.on) return;
@@ -1208,15 +1221,53 @@ bool showPicture(Context& c) {
 void restartAfterFailure() {
   constexpr int kTries = 4;
   remixapi_MobileStats s{}; s.structSize = sizeof(s); remixapi_mobile_GetStats(&s); remixapi_MobileCaps caps{}; caps.structSize = sizeof(caps); remixapi_mobile_GetCaps(&caps); char at[480];
-  std::snprintf(at, sizeof(at), " at %u x %u with %u objects, %.0f MB, %.0f ms, %s", s.tracedWidth, s.tracedHeight, s.instances, double(s.deviceMemoryBytes) / 1048576, double(s.gpuMilliseconds), caps.deviceName);
-  g_gpuFailure = rpm::presentError() + at; ++g_gpuFailures; logf("the GPU gave up, %d of %d: %s", g_gpuFailures, kTries, g_gpuFailure.c_str());
+  std::snprintf(at, sizeof(at), " at %u x %u with %u objects, %.0f MB, %.0f ms, %s, %s", s.tracedWidth, s.tracedHeight, s.instances, double(s.deviceMemoryBytes) / 1048576, double(s.gpuMilliseconds), caps.deviceName, s.rayTracingHardware ? "with its own ray tracing" : "with a compute shader");
+  g_gpuFailure = rpm::presentError() + at; ++g_gpuFailures; g_failuresInARow = g_frame - g_failedAt > 1800 ? 1 : g_failuresInARow + 1; g_failedAt = g_frame; logf("the GPU gave up, %d of %d: %s", g_failuresInARow, kTries, g_gpuFailure.c_str());
   g_remix.Shutdown(); g_meshes.clear(); g_remixTextures.clear(); g_materials.clear(); g_wanted.clear(); g_havePicture = false; g_preparing = true; g_cutNext = true;
-  if (g_gpuFailures < kTries) {
-    rpm::askLessOfGpu(); remixapi_StartupInfo start{}; start.sType = REMIXAPI_STRUCT_TYPE_STARTUP_INFO;
+  if (g_failuresInARow < kTries) {
+    rpm::askLessOfGpu();
+    remixapi_StartupInfo start{}; start.sType = REMIXAPI_STRUCT_TYPE_STARTUP_INFO;
     if (g_remix.Startup(&start) == REMIXAPI_ERROR_CODE_SUCCESS) return;
   }
   g_problem = "The GPU gave up on ray tracing " + std::to_string(g_gpuFailures) + (g_gpuFailures == 1 ? " time" : " times") + ", so it is off until the game starts again. Copy the report in the Remix Plus app and send it, it says why.";
   logf("ray tracing is off"); g_state = kOff; g_preparing = false;
+}
+
+// With mobile.projectedVertices. Some emulators move the vertices themselves, so that a shader gets them as they lie on the screen, with
+// their distance. Whether a kind of draw has distances is known after the first time, from the positions that the GPU returns.
+std::unordered_map<uint64_t, bool> g_hasDepth;
+uint64_t lookOf(const Context& c, const Program& p, const Record& r) { auto t = allTextures().find(r.texture); const uint64_t what[4] = { p.mark, t == allTextures().end() ? 0 : t->second.layers[0].hash, uint64_t(c.depthTest) << 1 | uint64_t(c.depthMask), uint64_t(c.blend) << 32 | c.src << 16 | c.dst }; return hashBytes(what, sizeof(what), 0x6c6f6f6bull); }
+bool seemsProjected(const Context& c, const Program& p, const Record& r) { const auto it = g_hasDepth.find(lookOf(c, p, r)); return it == g_hasDepth.end() || it->second; }
+
+// Turns what the GPU returned for projected vertices into places in the world. Draws without distances belong to the display.
+rpm::CameraMotion g_motion;
+void placeProjected() {
+  ScopedCpuProfileZoneN("Place projected vertices");
+  GLint bound = 0; GLR(glGetIntegerv)(GL_COPY_READ_BUFFER_BINDING, &bound); std::vector<std::vector<float>> places; std::vector<rpm::CameraMotion::Draw> draws; std::vector<Record*> with; std::unordered_map<uint64_t, uint32_t> often; bool any = false;
+  for (Record& r : g_records) {
+    if (r.capture < 0 || !g_captures[size_t(r.capture)].projected) continue;
+    Capture& cap = g_captures[size_t(r.capture)]; any = true; next_glBindBuffer(GL_COPY_READ_BUFFER, cap.buffer);
+    const auto* p = static_cast<const float*>(next_glMapBufferRange(GL_COPY_READ_BUFFER, 0, GLsizeiptr(cap.count) * 16, GL_MAP_READ_BIT)); if (!p) { r.capture = -1; continue; }
+    float nearest = 1e30f, farthest = -1e30f; std::vector<float> at(size_t(cap.count) * 3);
+    for (uint32_t i = 0; i < cap.count; ++i) { const float* q = p + i * 4; nearest = std::min(nearest, q[3]); farthest = std::max(farthest, q[3]); at[i * 3] = q[0] / r.proj[0]; at[i * 3 + 1] = q[1] / r.proj[5]; at[i * 3 + 2] = -q[3]; }
+    next_glUnmapBuffer(GL_COPY_READ_BUFFER);
+    if (g_hasDepth.size() > 20000) g_hasDepth.clear();
+    // One polygon that faces the camera has one distance too. Only a distance of 1 says that there is none.
+    if (!(farthest - nearest > 1e-4f * std::fabs(farthest)) && std::fabs(farthest - 1) < 1e-4f) { g_hasDepth.emplace(cap.look, false); r.capture = -1; r.mesh = 0; continue; }
+    g_hasDepth[cap.look] = true;
+    uint64_t name = hashBytes(cap.indices.data(), cap.indices.size() * 4, cap.look); for (const auto& v : cap.vertices) name = hashBytes(v.texcoord, 8, name); name = hashValue(often[name]++, name);
+    places.push_back(std::move(at)); with.push_back(&r); draws.push_back({ name, places.back().data(), cap.count, cap.indices.data(), cap.indices.size() });
+  }
+  next_glBindBuffer(GL_COPY_READ_BUFFER, GLuint(bound));
+  if (!any) return;
+  char zUp[8] = {}; uint32_t size = sizeof(zUp); bool cut = false; if (remixapi_GetConfigValue("rtx.zUp", zUp, &size) != REMIXAPI_ERROR_CODE_SUCCESS) zUp[0] = 0;
+  const rpm::Pose camera = g_motion.follow(draws, zUp[0] == 'T', cut); if (cut) g_cutNext = true;
+  float view[16] = {}; view[15] = 1; for (int i = 0; i < 3; ++i) { for (int j = 0; j < 3; ++j) { view[i * 4 + j] = float(camera.turn[i * 3 + j]); view[12 + i] -= float(camera.turn[j * 3 + i] * camera.shift[j]); } }
+  for (size_t d = 0; d < with.size(); ++d) {
+    Record& r = *with[d]; Capture& cap = g_captures[size_t(r.capture)]; std::memcpy(r.view, view, 64); mul(r.view, r.proj, r.viewProj); std::memcpy(r.clip, r.viewProj, 64); cap.placed = true;
+    for (uint32_t i = 0; i < cap.count; ++i) for (int k = 0; k < 3; ++k) cap.vertices[i].position[k] = float(camera.turn[k * 3] * double(places[d][i * 3]) + camera.turn[k * 3 + 1] * double(places[d][i * 3 + 1]) + camera.turn[k * 3 + 2] * double(places[d][i * 3 + 2]) + camera.shift[k]);
+  }
+  g_records.erase(std::remove_if(g_records.begin(), g_records.end(), [](const Record& r) { return r.capture < 0 && !r.mesh; }), g_records.end());
 }
 
 // Some games draw their sky as a small dome around the camera, and clear the depth before the world. It would lie in front of everything.
@@ -1232,6 +1283,7 @@ void submitScene(Context& c) {
   float view[16], proj[16], viewProj[16]; double inverse[16]; bool cut;
   g_tracedNow = 0; g_keptNow = false;
   if (g_config.skyFirst) markFirstDrawsAsSky();
+  if (g_config.projectedVertices) placeProjected();
   // The game runs on this thread, and Android closes one that does not react to a touch for five seconds.
   // So a frame that the GPU is slow with, such as the first one, is left to finish, and the last picture stays.
   if (!rpm::canPresentWithin(g_havePicture ? 250 : 15)) { g_preparing = !g_havePicture; if (g_havePicture) showPicture(c); g_keptNow = g_havePicture; return; }
@@ -1250,15 +1302,19 @@ void submitScene(Context& c) {
   for (Record& r : g_records) {
     float world[16]; remixapi_MeshHandle mesh = nullptr; const bool sameCamera = r.hasViewProj && nearlyEqual(viewProj, r.viewProj);
     const bool hand = r.front && r.capture < 0 && handTransform(r, viewProj, view, proj, closer, world); // drawn over the scene, often with a field of view of its own
-    if (!hand && r.hasViewProj && !sameCamera) { ++g_stats.otherCamera; became(r, kOtherCamera); continue; }
+    // Some games put a part of the object into the view, or use another depth range. What counts is where the object lies before the lens.
+    const bool moved = !hand && !sameCamera && g_config.otherCameras && r.capture < 0 && besideCamera(r, view, proj, world);
+    if (!hand && !moved && r.hasViewProj && !sameCamera) { ++g_stats.otherCamera; became(r, kOtherCamera); continue; }
     if (r.capture >= 0) {
-      Capture& cap = g_captures[size_t(r.capture)]; next_glBindBuffer(GL_COPY_READ_BUFFER, cap.buffer);
+      Capture& cap = g_captures[size_t(r.capture)]; if (!cap.placed) {
+      next_glBindBuffer(GL_COPY_READ_BUFFER, cap.buffer);
       auto* p = static_cast<const float*>(next_glMapBufferRange(GL_COPY_READ_BUFFER, 0, GLsizeiptr(cap.count) * 16, GL_MAP_READ_BIT)); if (!p) continue;
       for (uint32_t i = 0; i < cap.count; ++i) { // clip space back to the world
         double q[4]; for (int k = 0; k < 4; ++k) q[k] = p[i * 4] * inverse[k] + p[i * 4 + 1] * inverse[4 + k] + p[i * 4 + 2] * inverse[8 + k] + p[i * 4 + 3] * inverse[12 + k];
         auto& v = cap.vertices[i]; for (int k = 0; k < 3; ++k) v.position[k] = std::fabs(q[3]) > 1e-12 ? float(q[k] / q[3]) : 0; v.normal[0] = v.normal[1] = v.normal[2] = 0;
       }
       next_glUnmapBuffer(GL_COPY_READ_BUFFER);
+      }
       std::vector<float> sums(cap.vertices.size() * 3, 0.0f); // the posed normals never leave the shader, so make smooth ones
       for (size_t i = 0; i < cap.indices.size(); i += 3) { const float *a = cap.vertices[cap.indices[i]].position, *b = cap.vertices[cap.indices[i + 1]].position, *d = cap.vertices[cap.indices[i + 2]].position; float e[3], f[3]; for (int k = 0; k < 3; ++k) { e[k] = b[k] - a[k]; f[k] = d[k] - a[k]; } float n[3] = { e[1] * f[2] - e[2] * f[1], e[2] * f[0] - e[0] * f[2], e[0] * f[1] - e[1] * f[0] }; for (int j = 0; j < 3; ++j) for (int k = 0; k < 3; ++k) sums[cap.indices[i + size_t(j)] * 3 + size_t(k)] += n[k]; }
       for (size_t i = 0; i < cap.vertices.size(); ++i) std::memcpy(cap.vertices[i].normal, &sums[i * 3], 12);
@@ -1266,7 +1322,7 @@ void submitScene(Context& c) {
       static const float I[16] = { 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1 }; std::memcpy(world, I, 64);
     } else {
       auto it = g_meshes.find(r.mesh); if (it == g_meshes.end()) continue; mesh = it->second.handle;
-      if (hand) {}
+      if (hand || moved) {}
       else if (sameCamera && r.hasWorld) std::memcpy(world, r.world, 64);
       else if (!withoutCamera(r.clip, inverse, world)) { ++g_stats.otherCamera; became(r, kOtherCamera); continue; }
     }
@@ -1385,6 +1441,13 @@ struct MenuHost final : rpm_menu::Host {
       seen.insert(hash); out.push_back({ hash, t.texture, t.width, t.height, tag == tags.end() ? rpm_menu::kWorld : tag->second });
     }
     for (auto& [mark, u] : g_untextured) { auto tag = tags.find(mark); if (tag == tags.end() && u.frame + 120 < g_frame) continue; if (seen.insert(mark).second) out.push_back({ mark, 0, 0, 0, tag == tags.end() ? rpm_menu::kWorld : tag->second, u.color }); }
+    // The rest of what the game draws with. A texture with new content all the time, such as a video, has no name that stays.
+    g_listOpen = g_frame;
+    for (auto& [id, t] : allTextures()) {
+      const uint64_t hash = t.layers[0].hash; if (t.target != GL_TEXTURE_2D || !t.width || t.renderedFrame || !hash || t.sheet) continue;
+      if (t.shownHash != hash) { t.shownHash = hash; t.shownSince = g_frame; }
+      if (t.usedFrame + 120 > g_frame && t.shownSince + 15 < g_frame && seen.insert(hash).second) { auto tag = tags.find(hash); out.push_back({ hash, id, t.width, t.height, tag == tags.end() ? rpm_menu::kWorld : tag->second }); }
+    }
     for (auto& [id, t] : allTextures()) if (t.target == GL_TEXTURE_2D && t.width) if (auto tag = tags.find(t.layers[0].hash); tag != tags.end() && seen.insert(tag->first).second) out.push_back({ tag->first, id, t.width, t.height, tag->second });
     std::sort(out.begin(), out.end(), [](auto& a, auto& b) { return a.width * a.height != b.width * b.height ? a.width * a.height > b.width * b.height : a.hash < b.hash; }); // a stable order, so nothing moves under the finger
     return out;
@@ -1533,17 +1596,35 @@ bool ownsScene(Context& c) {
   return true;
 }
 
+void aimAtPicture(const Context& c) { g_target.fbo = c.drawFbo; std::memcpy(g_target.area, c.viewport, sizeof(g_target.area)); }
+
+// The menu lists every texture that the game draws with, also those of its display and those that no object shows.
+void noteTextures(Context& c) {
+  const auto p = programs().find(c.program); if (p == programs().end()) return;
+  for (int s : p->second.samplers) if (auto u = p->second.units.find(s); u != p->second.units.end() && u->second >= 0 && u->second < GLint(kUnits)) if (const GLuint id = c.tex2D[u->second]) if (auto t = allTextures().find(id); t != allTextures().end()) t->second.usedFrame = g_frame;
+}
+
+// Such vertices say nothing about the lens, so the field of view is a setting.
+void assumedCamera(const Context& c, Record& r) {
+  const float up = 1 / std::tan(float(g_config.fieldOfView) * 0.00872664626f), aspect = c.viewport[2] > 0 && c.viewport[3] > 0 ? float(c.viewport[2]) / float(c.viewport[3]) : 4.0f / 3, n = 0.1f, f = 10000;
+  static const float I[16] = { 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1 }; std::memcpy(r.view, I, 64);
+  const float proj[16] = { up / aspect, 0, 0, 0, 0, up, 0, 0, 0, 0, -(f + n) / (f - n), -1, 0, 0, -2 * f * n / (f - n), 0 };
+  for (float* m : { r.proj, r.viewProj, r.clip }) std::memcpy(m, proj, 64);
+  r.hasViewProj = r.hasViewAndProj = true; r.hasWorld = r.hasModelView = false;
+}
+
 // Looks at one draw before it runs. Returns false when the game's own draw should be skipped.
 bool onDraw(const DrawCall& d) {
   ScopedCpuProfileZoneN("Read a draw");
   Lock l(g_lock); Context& c = ctx();
   if (c.drawFbo) if (auto f = c.fbos.find(c.drawFbo); f != c.fbos.end() && f->second.texture) allTextures()[f->second.texture].renderedFrame = g_frame;
+  if (g_listOpen + 2 > g_frame) noteTextures(c);
   if ((g_injected && c.objects == g_scene) || d.count <= 0 || d.instances == 0 || !c.program || !startRuntime() || !g_config.rayTracing) return true;
   auto found = programs().find(c.program); if (found == programs().end() || !found->second.linked) return true;
   Program& p = found->second;
   auto textureAt = [&](int sampler) -> GLuint { auto u = p.units.find(sampler); return u != p.units.end() && u->second >= 0 && u->second < GLint(kUnits) ? (p.uniforms[size_t(sampler)].type == GL_SAMPLER_2D_ARRAY ? c.texArray : c.tex2D)[u->second] : 0; };
   auto left = [&](Outcome o) { p.outcomes[o] += uint64_t(d.count) / 3 * uint64_t(std::max(d.instances, 1)); };
-  Record r; r.program = c.program; r.texture = p.sampler >= 0 ? textureAt(p.sampler) : 0;
+  Record r; r.program = c.program; r.fbo = c.drawFbo; r.texture = p.sampler >= 0 ? textureAt(p.sampler) : 0;
   auto tex = allTextures().find(r.texture); 
   if (!p.mark) {
     p.mark = hashBytes(p.fragmentSource.data(), p.fragmentSource.size(), hashBytes(p.vertexSource.data(), p.vertexSource.size(), hashBytes(p.about.data(), p.about.size(), 0x756e74657874ull))) | 1;
@@ -1551,7 +1632,9 @@ bool onDraw(const DrawCall& d) {
   }
   const bool uiTagged = tex != allTextures().end() ? tex->second.layers[0].hash && g_config.uiTextures.count(tex->second.layers[0].hash) : g_config.uiTextures.count(p.mark) != 0;
   if (findsMatrices()) learnMatrices(c.program, p);
-  const bool perspective = !uiTagged && readMatrices(p, r) && !(!c.depthTest && c.blend);
+  bool perspective = !uiTagged && readMatrices(p, r) && !(!c.depthTest && c.blend);
+  const bool projected = !perspective && !uiTagged && g_config.projectedVertices && p.capture && c.depthTest && r.texture != 0 && seemsProjected(c, p, r);   // what shows the picture has no depth test
+  if (projected) { assumedCamera(c, r); perspective = true; }
   g_mirror.seen = perspective ? rpm::mirror::Seen::kScene : rpm::mirror::Seen::kFlat;
   if (!perspective) {
     left(kFlat);
@@ -1592,12 +1675,14 @@ bool onDraw(const DrawCall& d) {
   // Android decides the front of a triangle on the screen, and a ray in the mesh's own space.
   const bool clockwise = (c.frontFace == GL_CW) != (c.cull && c.cullFace == GL_FRONT), flip = clockwise != isMirrored(r.clip); const Vao& vao = c.vaos[c.vao];
 
-  if (p.skinned && p.capture) {
-    Capture cap; uint32_t first = 0;
+  if ((p.skinned || projected) && p.capture) {
+    Capture cap; uint32_t first = 0; cap.projected = projected; if (projected) cap.look = lookOf(c, p, r);
     const bool flipPosed = clockwise != isMirrored(r.hasViewProj ? r.viewProj : r.clip); // the posed vertices come back in world space
     if (!readGeometry(c, p, d, flipPosed, cap.vertices, cap.indices, first)) { ++g_stats.noShadow; left(kNoData); return true; }
     cap.count = uint32_t(cap.vertices.size());
-    if (captureSkinned(c, first, cap.count, cap.buffer)) { r.capture = int(g_captures.size()); r.triangles = uint32_t(cap.indices.size() / 3); g_captures.push_back(std::move(cap)); g_records.push_back(r); return !g_config.skipRaster; }
+    if (captureSkinned(c, first, cap.count, cap.buffer)) {
+      if (g_config.pictureInScene) aimAtPicture(c);
+      r.capture = int(g_captures.size()); r.triangles = uint32_t(cap.indices.size() / 3); g_captures.push_back(std::move(cap)); g_records.push_back(r); return !g_config.skipRaster; }
   }
 
   // A mesh is known by the buffers behind it and their version, so an unchanged draw costs a hash and no vertex reads.
@@ -1633,7 +1718,7 @@ bool onDraw(const DrawCall& d) {
     else if (sheet && !indices.empty()) addTiles(it->second, key, vertices, indices, r, *sheet);
     else addMesh(it->second, key, vertices, indices);
   }
-  if (g_config.pictureInScene) { g_target.fbo = c.drawFbo; std::memcpy(g_target.area, c.viewport, sizeof(g_target.area)); }
+  if (g_config.pictureInScene) aimAtPicture(c);
   SceneMesh& mesh = g_meshes[key]; mesh.used = g_frame; auto record = [&](uint64_t k, const SceneMesh& m) { if (!m.handle || (listed && !pickMatrix(c.program, p, m.layer, r))) return; r.mesh = k; r.triangles = m.triangles; r.layer = listed ? 0 : m.layer; g_records.push_back(r); };
   if (mesh.parts.empty()) { if (!mesh.handle) return true; record(key, mesh); }
   for (uint64_t part : mesh.parts) if (auto m = g_meshes.find(part); m != g_meshes.end()) { m->second.used = g_frame; record(part, m->second); }
@@ -1718,7 +1803,7 @@ void hook_glAttachShader(GLuint p, GLuint s) { next_glAttachShader(p, s); Lock l
 void hook_glTransformFeedbackVaryings(GLuint p, GLsizei n, const GLchar* const* v, GLenum m) { next_glTransformFeedbackVaryings(p, n, v, m); Lock l(g_lock); programs()[p].appFeedback = n > 0; }
 void hook_glLinkProgram(GLuint id) {
   next_glLinkProgram(id); Lock l(g_lock); Program& p = programs()[id]; p.capture = false; reflect(id, p);
-  if (p.linked && p.skinned && !p.appFeedback && g_config.captureSkinned && ctx().version >= 3) { // relink so gl_Position can be read back
+  if (p.linked && ((p.skinned && g_config.captureSkinned) || g_config.projectedVertices) && !p.appFeedback && ctx().version >= 3) { // relink so gl_Position can be read back
     const char* out = "gl_Position"; next_glTransformFeedbackVaryings(id, 1, &out, GL_INTERLEAVED_ATTRIBS); next_glLinkProgram(id);
     GLint ok = 0; GLR(glGetProgramiv)(id, GL_LINK_STATUS, &ok);
     if (ok) p.capture = true; else { next_glTransformFeedbackVaryings(id, 0, nullptr, GL_INTERLEAVED_ATTRIBS); next_glLinkProgram(id); }

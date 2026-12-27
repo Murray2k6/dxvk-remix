@@ -313,6 +313,10 @@ void readingSection() {
     onOff("mobile.matrix.transposed", "Matrices in rows", "Turn this on if objects are scattered or bent.");
     onOff("mobile.matrix.find", "Find the matrices", "Turn this on if nothing is traced. The shaders are run to see which value is the camera, whatever it is called.");
     onOff("mobile.skyFirst", "Sky drawn first", "Turn this on if everything is black. The game then draws a sky dome around the camera before the world.");
+    onOff("mobile.otherCameras", "Several cameras", "Turn this on if the report counts many triangles as other camera, or objects are missing.");
+    onOff("mobile.projectedVertices", "Points already on the screen", "For emulators that place the points themselves. The scene is rebuilt from their distances. New, so expect faults.");
+    if (flag("mobile.projectedVertices")) { float lens = number("mobile.fieldOfView"); if (slider("Field of view", format("%.0f\xC2\xB0", double(lens)), 30, 110, 1, lens)) set("mobile.fieldOfView", int(lens)); note("Shadows and corners look bent when this is wrong."); gap(4); }
+    onOff("mobile.softwareRays", "Without ray tracing hardware", "Traces with a compute shader. Only for a driver whose ray tracing is broken. Save, then start the game again.");
     onOff("mobile.movingOrigin", "World around the player", "Turn this on if the ground is missing or far away, and other objects are where they belong.");
     onOff("mobile.matrix.perVertex", "Matrices in a list", "Turn this on if the parts of an object are all in the same place.");
     onOff("mobile.premultipliedAlpha", "Colors times alpha", "Turn this on if water or glass is too dark.");

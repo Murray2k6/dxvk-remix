@@ -97,6 +97,7 @@ public:
   void shutdown();
   // Where finished shaders are kept, so that the next start does not have to build them again.
   static void setCacheFile(const std::string& path);
+  static void leaveRayHardware();        // from the next start on
   // Builds the shaders on threads of its own, because a phone can take many seconds for them. The first call starts that.
   // Returns whether render() can be called.
   bool ready(bool wait);
@@ -126,6 +127,8 @@ public:
   uint32_t frameHeight() const { return m_done.detailAt ? m_done.detailHeight : m_done.height; }
   uint64_t frameIndex() const { return m_done.index; }
   uint64_t submittedFrame() const { return m_next - 1; }
+  bool submittedDetail() const { return m_pending.detailWidth != 0; }   // rays draw the surfaces of that frame in detail
+  void buildGently() { m_gentle = true; }                               // for a GPU that gave up: one tree after the other, and simple ones
   float gpuMs() const { return m_gpuMs; }
   const std::string& error() const { return m_error; }   // the last call that failed, and with what
   uint64_t memoryBytes() const { return m_memoryBytes; }
@@ -182,6 +185,7 @@ private:
   std::shared_ptr<PipelineBuild> m_build; std::chrono::steady_clock::time_point m_submitted{}; bool m_pipelinesReady = false;
   VkPipeline m_trace = VK_NULL_HANDLE, m_temporal = VK_NULL_HANDLE, m_compose[2]{}, m_bloom[4]{}, m_detail[2]{}; std::array<VkPipeline, 5> m_atrous{};
 
+  bool m_gentle = false;
   bool m_soft = false, m_images = true; Arena m_scene, m_texels; uint32_t m_tablesAt = 0, m_tablesWords = 0; Buffer m_screen; std::vector<uint32_t> m_textureTable; bool m_full = false;
   uint32_t m_width = 0, m_height = 0, m_detailWidth = 0, m_detailHeight = 0;
   std::unique_ptr<NumosSky> m_sky; Image m_environment, m_cloudShadow; float m_radianceScale = 1, m_pendingScale = 1; Meter m_meter;

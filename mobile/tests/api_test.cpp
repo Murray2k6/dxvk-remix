@@ -118,6 +118,14 @@ int main(int argc, char** argv) {
   R.RemoveTextureHash("rtx.ignoreTextures", "0xABCDEF0123456789"); frame(1); remixapi_mobile_GetStats(&st); CHECK(st.instances == 4);
   std::printf("gpu %.1f ms, cpu %.1f ms, %.1f MB\n", st.gpuMilliseconds, st.cpuMilliseconds, st.deviceMemoryBytes / 1048576.0);
 
+  // What can hang ray tracing hardware does not reach it: broken corners, and objects without any size. A flat object stays.
+  remixapi_HardcodedVertex broken[6]{}; const float corners[6][3] = { { 0, 0, 0 }, { NAN, 1, 0 }, { 1, INFINITY, 0 }, { 0, 0, 0 }, { .1f, 0, 0 }, { 0, .1f, 0 } }; for (int i = 0; i < 6; ++i) { std::memcpy(broken[i].position, corners[i], 12); broken[i].texcoord[0] = i ? 0 : NAN; broken[i].color = 0xffffffff; }
+  remixapi_MeshInfoSurfaceTriangles part{}; part.vertices_values = broken; part.vertices_count = 6; remixapi_MeshInfo info{}; info.sType = REMIXAPI_STRUCT_TYPE_MESH_INFO; info.hash = 0xbad; info.surfaces_values = &part; info.surfaces_count = 1;
+  remixapi_MeshHandle badMesh = nullptr; CHECK(R.CreateMesh(&info, &badMesh) == REMIXAPI_ERROR_CODE_SUCCESS); frame(1);
+  remixapi_InstanceInfo squeezed{}; squeezed.sType = REMIXAPI_STRUCT_TYPE_INSTANCE_INFO; squeezed.mesh = badMesh; CHECK(R.DrawInstance(&squeezed) == REMIXAPI_ERROR_CODE_SUCCESS); f = frame(1); remixapi_mobile_GetStats(&st); CHECK(st.instances == 4);
+  squeezed.transform.matrix[0][0] = squeezed.transform.matrix[1][1] = 1; CHECK(R.DrawInstance(&squeezed) == REMIXAPI_ERROR_CODE_SUCCESS); f = frame(1); remixapi_mobile_GetStats(&st); CHECK(st.instances == 5);
+  R.DestroyMesh(badMesh); CHECK(f.pixels != nullptr);
+
   // Struct discovery.
   uint32_t rev = 9; R.QueryStructSupport(REMIXAPI_FUNCTION_CREATE_MATERIAL, REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_PORTAL_EXT, &rev); CHECK(rev == 0);
   remixapi_MaterialInfoPortalEXT portal{}; portal.sType = REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_PORTAL_EXT; remixapi_MaterialInfo pm{}; pm.sType = REMIXAPI_STRUCT_TYPE_MATERIAL_INFO; pm.pNext = &portal; pm.hash = 55; remixapi_MaterialHandle ph{}; R.CreateMaterial(&pm, &ph);

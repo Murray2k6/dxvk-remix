@@ -138,7 +138,11 @@ bool alphaPass(uint s, uint prim, vec2 bary) {
   return (m.flags & MAT_ALPHA_MASK) == ALPHA_TEST ? a >= m.alphaRef : rnd() < a;
 }
 
+// A direction that is no direction can hang ray tracing hardware. Comparisons with such a number are false.
+bool isRay(vec3 o, vec3 d) { float l = dot(d, d); return l > 0.5 && l < 2.0 && dot(o, o) < 1e30; }
+
 bool occluded(vec3 o, vec3 d, float tmax) {
+  if (!isRay(o, d) || !(tmax > 0.0)) return false;
   rayQueryEXT q;
   rayQueryInitializeEXT(q, tlas, RAY_FIRST_HIT, MASK_WORLD, o, 0.0, d, tmax);
   while (rayQueryProceedEXT(q))
@@ -205,6 +209,7 @@ void describe(uint s, uint prim, vec2 bary, mat4x3 toWorld, mat4x3 toObject, flo
 }
 
 bool traceSurface(vec3 o, vec3 d, uint mask, uint rayFlags, float coneWidth, out Hit h) {
+  if (!isRay(o, d)) return false;
   rayQueryEXT q;
   rayQueryInitializeEXT(q, tlas, rayFlags, mask, o, 0.0, d, 1e30);
   while (rayQueryProceedEXT(q))
@@ -258,6 +263,7 @@ Layer layers[LAYERS];
 int layerCount = 0;
 
 bool traceCamera(vec3 o, vec3 d, float coneWidth, out Hit h) {
+  if (!isRay(o, d)) return false;
   rayQueryEXT q;
   rayQueryInitializeEXT(q, tlas, RAY_CULL_BACK, MASK_EYE, o, 0.0, d, F.surface2.z > 0.0 ? F.surface2.z : 1e30);
   while (rayQueryProceedEXT(q)) {
@@ -414,7 +420,7 @@ bool look(vec3 o, vec3 d, float cone, out Hit h, out vec3 base, out float throug
     vec4 c = layers[i].color; base += through * c.a * (min(c.rgb, vec3(0.95)) * layerLight(o + d * layers[i].t, layers[i].normal, layers[i].t) + layers[i].emission); through *= 1.0 - c.a;
   }
 
-  if ((F.counts.w & FLAG_HAS_ADDITIVE) != 0u) {      // additive glows and particles in front of the surface
+  if ((F.counts.w & FLAG_HAS_ADDITIVE) != 0u && isRay(o, d)) {      // additive glows and particles in front of the surface
     rayQueryEXT q;
     rayQueryInitializeEXT(q, tlas, RAY_NO_OPAQUE, MASK_ADDITIVE, o, 0.0, d, hit ? h.t : 1e30);
     while (rayQueryProceedEXT(q)) {

@@ -93,7 +93,7 @@ Instance categories with an effect: `SKY`, `IGNORE`, `HIDDEN`, `WORLD_UI` (shows
 
 ## Without ray tracing hardware
 
-When `VK_KHR_ray_query` or something that it needs is missing, the same shaders are used with a tracer of their own (`src/runtime/shaders/soft_trace.glsl`) and trees built on the CPU (`src/runtime/bvh.cpp`). The picture is the same, and slower. `mobile.autoResolution` then lowers the traced size until a frame takes no longer than `mobile.autoResolutionMs`. For tests, the environment variable `REMIX_MOBILE_SOFT=1` forces this path, and `2` also keeps the picture in one buffer, for GPUs with fewer than 8 storage images.
+When `VK_KHR_ray_query` or something that it needs is missing, the same shaders are used with a tracer of their own (`src/runtime/shaders/soft_trace.glsl`) and trees built on the CPU (`src/runtime/bvh.cpp`). The picture is the same, and slower. `mobile.autoResolution` lowers the traced size until a frame takes no longer than `mobile.autoResolutionMs`, or half of that with ray tracing hardware. For tests, the environment variable `REMIX_MOBILE_SOFT=1` forces this path, and `2` also keeps the picture in one buffer, for GPUs with fewer than 8 storage images.
 
 ## Captures and mods
 
