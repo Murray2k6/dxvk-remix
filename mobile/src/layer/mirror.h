@@ -34,7 +34,8 @@ void depthCleared(uint32_t target);
 Seen draw(const Draw& d);
 // The menu as it is now, blended over nothing. Empty when there is none.
 struct Menu { int x = 0, y = 0, width = 0, height = 0; std::vector<uint8_t> pixels; };
-void endFrame(int width, int height, Menu& menu);
+// turn: how many quarters the game turns its picture clockwise, because the screen shows it turned back. The menu comes as one sees it.
+void endFrame(int width, int height, int turn, Menu& menu);
 void size(int width, int height);
 bool pictureInScene();                                                // the picture belongs into the image with the scene, below what follows there
 bool wantsPicture();                                                  // ray tracing runs, so the game's own scene is to be covered

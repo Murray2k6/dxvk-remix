@@ -225,10 +225,13 @@ RPM_VK(void, CmdExecuteCommands, VkCommandBuffer h, uint32_t n, const VkCommandB
 
 // ---------------------------------------------------------------- the queue and the screen
 
+// Some drivers hand out another handle for the same queue each time, so the ones that the game gets are the ones to know.
+RPM_VK(void, GetDeviceQueue, VkDevice h, uint32_t family, uint32_t index, VkQueue* out) { RPM_DEVICE(h); d.n.GetDeviceQueue(h, family, index, out); if (*out) d.families[*out] = family; }
+RPM_VK(void, GetDeviceQueue2, VkDevice h, const VkDeviceQueueInfo2* i, VkQueue* out) { RPM_DEVICE(h); d.n.GetDeviceQueue2(h, i, out); if (*out && !i->flags) d.families[*out] = i->queueFamilyIndex; }
 RPM_VK(VkResult, QueueSubmit, VkQueue q, uint32_t n, const VkSubmitInfo* s, VkFence f) { RPM_DEVICE(q); std::vector<VkCommandBuffer> all; for (uint32_t i = 0; i < n; ++i) all.insert(all.end(), s[i].pCommandBuffers, s[i].pCommandBuffers + s[i].commandBufferCount); submitted(d, q, all); const VkResult r = d.n.QueueSubmit(q, n, s, f); if (r == VK_SUCCESS) readBack(d, q); return r; }
 RPM_VK(VkResult, QueueSubmit2, VkQueue q, uint32_t n, const VkSubmitInfo2* s, VkFence f) { RPM_DEVICE(q); std::vector<VkCommandBuffer> all; for (uint32_t i = 0; i < n; ++i) for (uint32_t k = 0; k < s[i].commandBufferInfoCount; ++k) all.push_back(s[i].pCommandBufferInfos[k].commandBuffer); submitted(d, q, all); const VkResult r = d.n.QueueSubmit2(q, n, s, f); if (r == VK_SUCCESS) readBack(d, q); return r; }
 
-RPM_VK(VkResult, CreateSwapchainKHR, VkDevice h, const VkSwapchainCreateInfoKHR* i, const VkAllocationCallbacks* a, VkSwapchainKHR* out) { RPM_DEVICE(h); const VkResult r = d.n.CreateSwapchainKHR(h, i, a, out); if (r == VK_SUCCESS) { d.swapchains[*out] = { i->imageFormat, i->imageExtent.width, i->imageExtent.height, {} }; g_width = int(i->imageExtent.width); g_height = int(i->imageExtent.height); logf("Vulkan: the game draws into %d x %d, format %d", g_width, g_height, int(i->imageFormat)); } return r; }
+RPM_VK(VkResult, CreateSwapchainKHR, VkDevice h, const VkSwapchainCreateInfoKHR* i, const VkAllocationCallbacks* a, VkSwapchainKHR* out) { RPM_DEVICE(h); const VkResult r = d.n.CreateSwapchainKHR(h, i, a, out); if (r == VK_SUCCESS) { d.swapchains[*out] = { i->imageFormat, i->imageExtent.width, i->imageExtent.height, {}, i->preTransform == VK_SURFACE_TRANSFORM_ROTATE_90_BIT_KHR ? 1 : i->preTransform == VK_SURFACE_TRANSFORM_ROTATE_180_BIT_KHR ? 2 : i->preTransform == VK_SURFACE_TRANSFORM_ROTATE_270_BIT_KHR ? 3 : 0 }; g_width = int(i->imageExtent.width); g_height = int(i->imageExtent.height); logf("Vulkan: the game draws into %d x %d, format %d", g_width, g_height, int(i->imageFormat)); } return r; }
 RPM_VK(VkResult, GetSwapchainImagesKHR, VkDevice h, VkSwapchainKHR s, uint32_t* n, VkImage* images) {
   RPM_DEVICE(h); const VkResult r = d.n.GetSwapchainImagesKHR(h, s, n, images); Swapchain* o = find(d.swapchains, s);
   if ((r == VK_SUCCESS || r == VK_INCOMPLETE) && images && o) { o->images.assign(images, images + *n); for (uint32_t i = 0; i < *n; ++i) { Image& m = d.images[images[i]]; if (!m.serial) m.serial = ++g_serial; m.format = o->format; m.width = o->width; m.height = o->height; m.screen = true; } }
@@ -246,15 +249,16 @@ RPM_VK(VkResult, QueuePresentKHR, VkQueue q, const VkPresentInfoKHR* i) {
   RPM_DEVICE(q); Swapchain* s = i->swapchainCount ? find(d.swapchains, i->pSwapchains[0]) : nullptr; VkSemaphore done = VK_NULL_HANDLE;
   if (s && i->pImageIndices[0] < s->images.size()) {
     mirror::Menu menu; g_reader.run([&] {
-      mirror::endFrame(int(s->width), int(s->height), menu); g_wantsPicture = mirror::wantsPicture();
+      mirror::endFrame(int(s->width), int(s->height), s->turn, menu); g_wantsPicture = mirror::wantsPicture();
       if (g_frame % 60 == 0) for (auto it = g_ranges.begin(); it != g_ranges.end();) if (it->second.used + 240 < g_frame) { mirror::deleteBuffer(it->second.id); it = g_ranges.erase(it); } else ++it;
     });
     done = drawMenu(d, q, *s, s->images[i->pImageIndices[0]], menu, *i);
   }
   // A game can draw its display into the image with the scene, and then only copy that to the screen.
   { uint32_t in = 0, most = 0; for (auto& [target, n2] : g_sceneIn) if (n2 > most) { most = n2; in = target; } if (most) g_displayInScene = std::clamp(g_displayInScene + (in && g_flatIn.count(in) && !g_flatIn.count(0) ? 1 : -1), 0, 16); g_sceneIn.clear(); g_flatIn.clear(); }
-  ++g_frame; g_lastSceneDraws = g_sceneDraws; g_sceneDraws = 0; g_injected = false; g_readBudget = size_t(1) << 20;
+  ++g_frame; g_lastSceneDraws = g_sceneDraws; g_sceneDraws = 0; const bool wasInjected = g_injected; g_injected = false; g_readBudget = size_t(1) << 20;
   for (size_t k = 0; k < d.later.size();) if (d.later[k].first <= g_frame) { d.later[k].second(); d.later.erase(d.later.begin() + long(k)); } else ++k;
+  if (g_frame % 300 == 0) logf("Vulkan: frame %llu, %u 3D draws, picture %s, in %s, menu %s", static_cast<unsigned long long>(g_frame), g_lastSceneDraws, wasInjected ? "drawn" : g_wantsPicture ? "ready but not drawn" : "not ready", g_inScene ? "the scene's image" : "the screen", done ? "drawn" : "not drawn");
   if (!done) return d.n.QueuePresentKHR(q, i);
   VkPresentInfoKHR own = *i; own.waitSemaphoreCount = 1; own.pWaitSemaphores = &done; return d.n.QueuePresentKHR(q, &own);
 }
@@ -272,7 +276,7 @@ std::unordered_map<std::string, PFN_vkVoidFunction> hooks() {
   RPM_HOOK(CmdSetViewport) RPM_HOOK(CmdSetScissor) RPM_HOOK(CmdSetLineWidth) RPM_HOOK(CmdSetDepthBias) RPM_HOOK(CmdSetBlendConstants) RPM_HOOK(CmdSetDepthBounds) RPM_HOOK(CmdSetStencilCompareMask) RPM_HOOK(CmdSetStencilWriteMask) RPM_HOOK(CmdSetStencilReference)
   RPM_HOOK(CmdBeginRenderPass) RPM_HOOK2(CmdBeginRenderPass2, KHR) RPM_HOOK(CmdNextSubpass) RPM_HOOK2(CmdNextSubpass2, KHR) RPM_HOOK(CmdEndRenderPass) RPM_HOOK2(CmdEndRenderPass2, KHR) RPM_HOOK2(CmdBeginRendering, KHR) RPM_HOOK2(CmdEndRendering, KHR) RPM_HOOK(CmdClearAttachments)
   RPM_HOOK(CmdDraw) RPM_HOOK(CmdDrawIndexed) RPM_HOOK(CmdCopyBuffer) RPM_HOOK2(CmdCopyBuffer2, KHR) RPM_HOOK(CmdUpdateBuffer) RPM_HOOK(CmdCopyBufferToImage) RPM_HOOK2(CmdCopyBufferToImage2, KHR) RPM_HOOK(CmdExecuteCommands)
-  RPM_HOOK(QueueSubmit) RPM_HOOK2(QueueSubmit2, KHR) RPM_HOOK(CreateSwapchainKHR) RPM_HOOK(GetSwapchainImagesKHR) RPM_HOOK(DestroySwapchainKHR) RPM_HOOK(QueuePresentKHR)
+  RPM_HOOK(GetDeviceQueue) RPM_HOOK(GetDeviceQueue2) RPM_HOOK(QueueSubmit) RPM_HOOK2(QueueSubmit2, KHR) RPM_HOOK(CreateSwapchainKHR) RPM_HOOK(GetSwapchainImagesKHR) RPM_HOOK(DestroySwapchainKHR) RPM_HOOK(QueuePresentKHR)
 #undef RPM_HOOK
 #undef RPM_HOOK2
   return m;

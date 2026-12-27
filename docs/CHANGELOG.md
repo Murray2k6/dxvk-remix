@@ -30,6 +30,17 @@ Entry format:
 
 ## 2026-12-27
 
+### Remix Plus Mobile: Shell Beach, a game to try it with
+A small game with the same rules on Android and on the PSP: walk along the beach, pick up shells, stay away from the rolling rocks. On Android a touch switches it between Vulkan and OpenGL ES, so both ways through the wrapper can be tried with one app. On the PSP it runs in PPSSPP.
+- Options: none.
+- Commits: the commit that adds this entry.
+- Docs: [SampleGame.md](../mobile/docs/SampleGame.md)
+
+### Remix Plus Mobile: PPSSPP's own picture placement is understood on Vulkan
+PPSSPP applies the PSP's viewport inside its Vulkan shaders and rounds the depth there. The shader reader took such shaders for ones that place their vertices freely, and found no camera. It now ignores the depth where it is rounded and applies the same viewport to the traced picture.
+- Options: none.
+- Commits: the commit that adds this entry.
+
 ### Remix Plus Mobile 0.8.1: Vulkan games start on Android
 Android only hands a layer the game's device when the layer is also listed for devices. In 0.8.0 it was not, and it then refused to create the device, so games with nothing but Vulkan did not start. Now it is listed, and without the link the game gets its device untouched.
 - Options: none.

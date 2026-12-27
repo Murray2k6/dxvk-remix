@@ -819,8 +819,8 @@ bool ShaderReader::tints(const Uniforms& uniforms, const std::string& name, cons
   return true;
 }
 
-bool ShaderReader::clip(const Uniforms& uniforms, const std::string& position, double out[16], std::vector<std::string>& names) const {
-  static constexpr double kAt[5][3] = { { 0, 0, 0 }, { 1, 0, 0 }, { 0, 1, 0 }, { 0, 0, 1 }, { 3, -2, 5 } }; double seen[5][4];
+bool ShaderReader::clip(const Uniforms& uniforms, const std::string& position, double out[16], bool& depth, std::vector<std::string>& names) const {
+  depth = true; static constexpr double kAt[5][3] = { { 0, 0, 0 }, { 1, 0, 0 }, { 0, 1, 0 }, { 0, 0, 1 }, { 3, -2, 5 } }; double seen[5][4];
   for (int i = 0; i < 5; ++i) {
     Machine v(m->vertex, uniforms, names); bool found = false;
     for (const Global& g : m->vertex.globals) if (g.role == Global::In) {
@@ -829,13 +829,14 @@ bool ShaderReader::clip(const Uniforms& uniforms, const std::string& position, d
     }
     if (!found) return false;
     v.run(); const auto p = v.globals.find("gl_Position");
-    if (p == v.globals.end() || p->second.count() != 4 || !p->second.known()) return false;
-    for (int k = 0; k < 4; ++k) seen[i][k] = p->second.v[k];
+    if (p == v.globals.end() || p->second.count() != 4 || (p->second.lost & 11u)) return false;
+    depth &= !(p->second.lost & 4u) && std::isfinite(p->second.v[2]);
+    for (int k = 0; k < 4; ++k) seen[i][k] = k == 2 && !depth ? 0 : p->second.v[k];
   }
   double size = 1e-6; for (auto& row : seen) for (double x : row) { if (!std::isfinite(x)) return false; size = std::max(size, std::fabs(x)); }
   for (int k = 0; k < 4; ++k) {
     double sum = seen[0][k]; for (int i = 0; i < 3; ++i) { out[i * 4 + k] = seen[i + 1][k] - seen[0][k]; sum += out[i * 4 + k] * kAt[4][i]; } out[12 + k] = seen[0][k];
-    if (std::fabs(sum - seen[4][k]) > 1e-5 * size) return false;                // bent by wind, or skinned
+    if (std::fabs(sum - seen[4][k]) > 1e-5 * size) { if (k != 2) return false; depth = false; }                // bent by wind, or skinned
   }
   return true;
 }

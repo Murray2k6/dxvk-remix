@@ -149,7 +149,7 @@ struct Program {
   uint64_t mark = 0;                                                  // names the program in the texture lists, for draws without a texture
   rpm::ShaderFacts facts; uint64_t factsKey = 0; std::map<uint64_t, rpm::ShaderFacts> readBefore; std::map<std::string, int> attributes; std::unordered_map<std::string, int> uniformByName; int uvAt[2] = { 0, 1 }; uint64_t askAgain = 0; int asked = 0;
   bool moves = false; double movedBy[3] = {}; uint64_t movedKey = 0; std::vector<std::string> movedUniforms;   // with mobile.movingOrigin
-  int learned = 0, tries = 0, tintTries = 0; bool tintAlpha = true; uint32_t turned = 0; bool byRun = false; std::vector<std::string> clipUniforms; uint64_t clipKey = 0, learnAt = 0; float clipNow[16] = {};   // for shaders without names, see learnMatrices()
+  int learned = 0, tries = 0, tintTries = 0; bool tintAlpha = true; uint32_t turned = 0; bool byRun = false, ownViewport = false; std::vector<std::string> clipUniforms; uint64_t clipKey = 0, learnAt = 0; float clipNow[16] = {}; bool clipDepth = true;   // for shaders without names, see learnMatrices()
   int matrixIndex = -1; std::string matrixIndexName; std::map<uint32_t, int> elements;   // the attribute that picks a matrix, with mobile.matrix.perVertex
   Program() { std::fill(std::begin(role), std::end(role), -1); }
 };
@@ -208,7 +208,7 @@ Stats g_lastTotals, g_lastFrame; uint32_t g_traced = 0, g_tracedNow = 0; bool g_
 int g_gpuFailures = 0; std::string g_gpuFailure;                             // how often the GPU gave up in this run, and what it said last
 
 // A Vulkan game, see mirror.h.
-struct Mirror { bool on = false; int width = 0, height = 0; bool flipped = true, reversedDepth = false; rpm::mirror::Seen seen = rpm::mirror::Seen::kUnknown; GLuint fbo = 0, texture = 0; int fboW = 0, fboH = 0; int box[4] = {}; } g_mirror;
+struct Mirror { bool on = false; int width = 0, height = 0, turn = 0; bool flipped = true, reversedDepth = false; rpm::mirror::Seen seen = rpm::mirror::Seen::kUnknown; GLuint fbo = 0, texture = 0; int fboW = 0, fboH = 0; int box[4] = {}; } g_mirror;
 
 Context& ctx() {
   if (!t_ctx) { Lock l(g_lock); t_ctx = &g_contexts[GLR(eglGetCurrentContext) ? GLR(eglGetCurrentContext)() : EGL_NO_CONTEXT]; }
@@ -565,9 +565,10 @@ void understand(GLuint id, Program& p) {
 }
 
 // Vulkan turns the picture upside down and has depths from 0 to 1, or from 1 to 0. This makes the matrix one for OpenGL.
-void toOpenGl(float* m) {
+void toOpenGl(float* m, bool depth = true) {
   for (int i = 0; i < 4; ++i) {
     if (g_mirror.flipped) m[i * 4 + 1] = -m[i * 4 + 1];
+    if (!depth) continue;
     m[i * 4 + 2] = g_mirror.reversedDepth ? m[i * 4 + 3] - 2 * m[i * 4 + 2] : 2 * m[i * 4 + 2] - m[i * 4 + 3];
   }
 }
@@ -584,16 +585,34 @@ bool readMatrix(GLuint id, const Program& p, int index, float* out) {
   return true;
 }
 
+// The shader places the picture itself: pixel = xy / w * scale + offset - origin, then position = ((pixel + area.xy) * area.zw - 1) * w.
+bool placedByShader(GLuint id, const Program& p, float* m) {
+  float v[4][4] = {}; static const int kSize[4] = { 3, 3, 2, 4 };
+  for (size_t k = 0; k < 4; ++k) if (!uniformValue(id, p, g_config.viewport[k], v[k], kSize[k])) return false;
+  for (int i = 0; i < 4; ++i) for (int c = 0; c < 2; ++c) m[i * 4 + c] = m[i * 4 + c] * v[0][c] * v[3][c + 2] + m[i * 4 + 3] * ((v[1][c] - v[2][c] + v[3][c]) * v[3][c + 2] - 1);
+  return true;
+}
+
 // What the shader does to a position, by running it. Returns false when that is no matrix.
 bool runForClip(GLuint id, Program& p, float* out) {
   uint64_t key = 0x636c6970ull; for (const std::string& u : p.clipUniforms) { float v[16] = {}; uniformValue(id, p, u, v, 16); key = hashBytes(v, sizeof(v), key); }
   if (p.clipKey == key && !p.clipUniforms.empty()) { std::memcpy(out, p.clipNow, 64); return true; }
   std::string position; for (auto& [name, loc] : p.attributes) if (loc == p.position) position = name;
-  double m[16]; std::vector<std::string> names;
-  if (!p.reader->clip([&](const std::string& n, float* v, int count) { return uniformValue(id, p, n, v, count); }, position, m, names)) return false;
+  double m[16]; std::vector<std::string> names; bool depth = true;
+  if (!p.reader->clip([&](const std::string& n, float* v, int count) { return uniformValue(id, p, n, v, count); }, position, m, depth, names)) return false;
+  // Without the depth of the shader, one that begins right in front of the eye stands in.
+  p.clipDepth = depth; if (!depth) for (int i = 0; i < 4; ++i) m[i * 4 + 2] = m[i * 4 + 3] - (i == 3 ? 0.1 : 0);
   for (int i = 0; i < 16; ++i) out[i] = p.clipNow[i] = float(m[i]);
   p.clipUniforms = std::move(names); p.clipKey = 0x636c6970ull; for (const std::string& u : p.clipUniforms) { float v[16] = {}; uniformValue(id, p, u, v, 16); p.clipKey = hashBytes(v, sizeof(v), p.clipKey); }
   return true;
+}
+
+// Whether the code of a shader reads this member of a block.
+bool usesMember(const std::string& source, const std::string& name) {
+  const size_t dot = name.rfind('.'); if (dot == std::string::npos) return true;
+  const std::string member = name.substr(dot, name.find('[', dot) - dot);
+  for (size_t at = source.find(member); at != std::string::npos; at = source.find(member, at + 1)) if (const char next = at + member.size() < source.size() ? source[at + member.size()] : ' '; !std::isalnum(uint8_t(next)) && next != '_') return true;
+  return false;
 }
 
 // Finds out which uniforms are the matrices of a shader without names. The shader shows where a vertex ends up, and the matrix of the camera
@@ -601,23 +620,37 @@ bool runForClip(GLuint id, Program& p, float* out) {
 void learnMatrices(GLuint id, Program& p) {
   constexpr int kFound = 1, kFlatOnly = 2;
   if (p.learned == kFound || g_frame < p.learnAt) return;
-  if (p.role[kMvp] >= 0 || p.role[kViewProj] >= 0 || (p.role[kProj] >= 0 && (p.role[kModelView] >= 0 || p.role[kView] >= 0) && !g_config.transposed)) { p.learned = kFound; return; }
+  for (size_t i = 0; i < p.uniforms.size(); ++i) if (const Uniform& u = p.uniforms[i]; isMatrix(u) && (u.type == GL_FLOAT_MAT3x4 || u.type == GL_FLOAT_MAT4x3)) if (const Role r = roleOf(u.name); r != kNone && p.role[r] < 0) p.role[r] = int(i);
+  // A block of uniforms lists all of its members, also those that this shader leaves alone.
+  for (int& role : p.role) if (role >= 0 && p.uniforms[size_t(role)].block >= 0 && !usesMember(p.vertexSource, p.uniforms[size_t(role)].name)) role = -1;
+  if (p.role[kMvp] >= 0 || p.role[kViewProj] >= 0 || (p.role[kProj] >= 0 && (p.role[kModelView] >= 0 || p.role[kView] >= 0))) {
+    // Such a shader can also throw away what is outside of the screen, so running it would not help. Its own formula is known.
+    float probe[16] = {}; p.ownViewport = g_config.viewport.size() == 4 && p.role[kProj] >= 0 && placedByShader(id, p, probe); p.learned = kFound; return;
+  }
   if (!p.opened) { p.opened = true; p.reader = rpm::ShaderReader::open(p.vertexSource, p.fragmentSource, &p.readProblem, true); if (!p.reader && g_config.logDraws) logf("program %u: its shader was not read: %s", id, p.readProblem.c_str()); }
   p.learnAt = g_frame + (++p.tries < 5 ? 1 : 120);
   float clip[16]; double inverse[16];
   try { if (!p.reader || !runForClip(id, p, clip)) { p.learned = kFlatOnly; return; } } catch (const std::exception& e) { p.readProblem = e.what(); if (g_config.logDraws) logf("program %u: its shader was not run: %s", id, e.what()); p.reader.reset(); p.learned = kFlatOnly; return; }
   if (!isPerspective(clip)) { p.learned = kFlatOnly; return; }
-  auto same = [](const float* a, const float* b) { float d = 0, n = 1e-6f; for (int i = 0; i < 16; ++i) { d = std::max(d, std::fabs(a[i] - b[i])); n = std::max(n, std::fabs(b[i])); } return d < 1e-4f * n; };
+  auto close = [&](const float* a, const float* b, bool depth) { float d = 0, n = 1e-6f; for (int i = 0; i < 16; ++i) if (depth || i % 4 != 2) { d = std::max(d, std::fabs(a[i] - b[i])); n = std::max(n, std::fabs(b[i])); } return d < 1e-4f * n; };
+  auto same = [&](const float* a, const float* b) { return close(a, b, true); };
   auto turn = [](float* m) { for (int i = 0; i < 4; ++i) for (int j = 0; j < i; ++j) std::swap(m[i * 4 + j], m[j * 4 + i]); };
-  struct Candidate { int index; bool turned; float m[16]; }; std::vector<Candidate> all;
+  struct Candidate { int index; bool turned; float m[16]; bool placed = false; }; std::vector<Candidate> all;
   for (size_t i = 0; i < p.uniforms.size(); ++i) if (const Uniform& u = p.uniforms[i]; isMatrix(u)) {
-    Candidate c{ int(i), false, {} }; if (!readMatrix(id, p, int(i), c.m)) continue; all.push_back(c); if (u.type == GL_FLOAT_MAT3x4 || u.type == GL_FLOAT_MAT4x3 || u.size == 3) continue; turn(c.m); c.turned = true; all.push_back(c);
+    Candidate c{ int(i), false, {}, false }; if (!readMatrix(id, p, int(i), c.m)) continue; all.push_back(c); if (g_config.viewport.size() == 4 && isPerspective(c.m)) if (Candidate own = c; placedByShader(id, p, own.m)) { own.placed = true; all.push_back(own); }
+    if (u.type == GL_FLOAT_MAT3x4 || u.type == GL_FLOAT_MAT4x3 || u.size == 3) continue; turn(c.m); c.turned = true; all.push_back(c);
   }
   const Candidate *camera = nullptr, *world = nullptr, *view = nullptr; float left[16]; std::fill(std::begin(p.role), std::end(p.role), -1);
-  for (const Candidate& c : all) if (!camera && same(c.m, clip)) { p.role[kMvp] = c.index; p.turned = c.turned << kMvp; p.learned = kFound; }
+  for (const Candidate& c : all) if (!camera && close(c.m, clip, p.clipDepth)) { p.role[kMvp] = c.index; p.turned = c.turned << kMvp; p.learned = kFound; }
   for (const Candidate& c : all) {
     if (p.learned == kFound || !isPerspective(c.m) || !invert(c.m, inverse)) continue;
     double x[16], most = 0; for (int i = 0; i < 4; ++i) for (int j = 0; j < 4; ++j) { x[i * 4 + j] = 0; for (int k = 0; k < 4; ++k) x[i * 4 + j] += double(clip[i * 4 + k]) * inverse[k * 4 + j]; if (j < 3) most = std::max(most, std::fabs(x[i * 4 + j])); }
+    if (!p.clipDepth) {                                                // three equations for three numbers in each row, without the depth
+      double e[3][3], back[3][3]; static const int at[3] = { 0, 1, 3 }; for (int i = 0; i < 3; ++i) for (int j = 0; j < 3; ++j) e[i][j] = double(c.m[i * 4 + at[j]]);
+      const double det = e[0][0] * (e[1][1] * e[2][2] - e[1][2] * e[2][1]) - e[0][1] * (e[1][0] * e[2][2] - e[1][2] * e[2][0]) + e[0][2] * (e[1][0] * e[2][1] - e[1][1] * e[2][0]); if (!(std::fabs(det) > 1e-20)) continue;
+      for (int i = 0; i < 3; ++i) for (int j = 0; j < 3; ++j) back[j][i] = (e[(i + 1) % 3][(j + 1) % 3] * e[(i + 2) % 3][(j + 2) % 3] - e[(i + 1) % 3][(j + 2) % 3] * e[(i + 2) % 3][(j + 1) % 3]) / det;
+      for (int i = 0; i < 4; ++i) { double r[3]; for (int j = 0; j < 3; ++j) r[j] = double(clip[i * 4 + at[j]]) - (i == 3 ? double(c.m[12 + at[j]]) : 0); for (int j = 0; j < 3; ++j) x[i * 4 + j] = r[0] * back[0][j] + r[1] * back[1][j] + r[2] * back[2][j]; x[i * 4 + 3] = i == 3; }
+    }
     if (std::fabs(x[3]) + std::fabs(x[7]) + std::fabs(x[11]) > 1e-3 * std::max(most, 1e-6) || std::fabs(x[15] - 1) > 1e-2) continue;
     for (int i = 0; i < 16; ++i) left[i] = float(x[i]);
     const Candidate* fits = nullptr; for (const Candidate& w : all) if (&w != &c && isAffine(w.m) && same(left, w.m)) { fits = &w; break; }
@@ -626,8 +659,8 @@ void learnMatrices(GLuint id, Program& p) {
     if (!fits) for (const Candidate& w : all) for (const Candidate& e : all) if (!view && &w != &e && w.index != e.index && isAffine(w.m) && isAffine(e.m)) { float both[16]; mul(w.m, e.m, both); if (same(both, left)) { camera = &c; world = &w; view = &e; } }
     if (fits || view) break;
   }
-  if (camera && world && view) { p.role[kProj] = camera->index; p.role[kWorld] = world->index; p.role[kView] = view->index; p.turned = uint32_t(camera->turned) << kProj | uint32_t(world->turned) << kWorld | uint32_t(view->turned) << kView; p.learned = kFound; }
-  else if (camera && world && isProjection(camera->m)) { p.role[kProj] = camera->index; p.role[kModelView] = world->index; p.turned = uint32_t(camera->turned) << kProj | uint32_t(world->turned) << kModelView; p.learned = kFound; }
+  if (camera && world && view) { p.ownViewport = camera->placed; p.role[kProj] = camera->index; p.role[kWorld] = world->index; p.role[kView] = view->index; p.turned = uint32_t(camera->turned) << kProj | uint32_t(world->turned) << kWorld | uint32_t(view->turned) << kView; p.learned = kFound; }
+  else if (camera && world && !camera->placed && isProjection(camera->m)) { p.role[kProj] = camera->index; p.role[kModelView] = world->index; p.turned = uint32_t(camera->turned) << kProj | uint32_t(world->turned) << kModelView; p.learned = kFound; }
   else if (camera && world) { p.role[kViewProj] = camera->index; p.role[kWorld] = world->index; p.turned = uint32_t(camera->turned) << kViewProj | uint32_t(world->turned) << kWorld; p.learned = kFound; }
   else if (p.learned != kFound) { p.byRun = true; p.learned = kFound; }
   const std::string found = p.byRun ? "none in the uniforms, the shader is run for each draw" : p.role[kMvp] >= 0 ? "mvp " + p.uniforms[size_t(p.role[kMvp])].name : [&] { static const char* const roles[] = { "world", "view", "projection", "modelView", "viewProjection", "mvp" }; std::string s; for (int r = 0; r < kRoles; ++r) if (p.role[r] >= 0) s += (s.empty() ? "" : ", ") + std::string(roles[r]) + " " + p.uniforms[size_t(p.role[r])].name; return s; }();
@@ -654,15 +687,11 @@ bool readMatrices(const Program& p, Record& r) {
   float m[kRoles][16]; bool got[kRoles];
   for (int i = 0; i < kRoles; ++i) got[i] = p.role[i] >= 0 && (g_mirror.on ? readMatrix(ctx().program, p, p.role[i], m[i]) : readFloats(p, p.role[i], 16, m[i]) != nullptr);
   for (int role = 0; role < kRoles; ++role) if (p.turned >> role & 1 && got[role]) for (int i = 0; i < 4; ++i) for (int j = 0; j < i; ++j) std::swap(m[role][i * 4 + j], m[role][j * 4 + i]);
-  if (g_mirror.on) for (Role role : { kProj, kViewProj, kMvp }) if (got[role]) toOpenGl(m[role]);
+  if (g_mirror.on && p.ownViewport && got[kProj]) placedByShader(ctx().program, p, m[kProj]);
+  if (g_mirror.on) for (Role role : { kProj, kViewProj, kMvp }) if (got[role]) toOpenGl(m[role], !p.ownViewport);
   // The shader multiplies these from the other side.
   if (g_config.transposed && !g_mirror.on) for (Role role : { kWorld, kView, kModelView }) if (got[role]) for (int i = 0; i < 4; ++i) for (int j = 0; j < i; ++j) std::swap(m[role][i * 4 + j], m[role][j * 4 + i]);
-  // The shader places the picture itself: pixel = xy / w * scale + offset - origin, then position = ((pixel + area.xy) * area.zw - 1) * w.
-  if (g_config.viewport.size() == 4 && got[kProj] && !g_mirror.on) {
-    float v[4][4] = {}; int found = 0; static const int kSize[4] = { 3, 3, 2, 4 };
-    for (int k = 0; k < 4; ++k) found += uniformValue(ctx().program, p, g_config.viewport[size_t(k)], v[k], kSize[k]);
-    if (found == 4) for (int i = 0; i < 4; ++i) for (int c = 0; c < 2; ++c) m[kProj][i * 4 + c] = m[kProj][i * 4 + c] * v[0][c] * v[3][c + 2] + m[kProj][i * 4 + 3] * ((v[1][c] - v[2][c] + v[3][c]) * v[3][c + 2] - 1);
-  }
+  if (g_config.viewport.size() == 4 && got[kProj] && !g_mirror.on) placedByShader(ctx().program, p, m[kProj]);
   if (!std::any_of(got, got + kRoles, [](bool b) { return b; })) // no known names: judge by the values
     for (int index : p.mat4s) { float v[16]; if (!readFloats(p, index, 16, v)) continue; Role role = isProjection(v) ? kProj : isPerspective(v) ? kMvp : isAffine(v) && std::fabs(v[15] - 1) < 1e-4f ? kModelView : kNone; if (role != kNone && !got[role]) { got[role] = true; std::memcpy(m[role], v, 64); } }
   if (got[kViewProj]) { std::memcpy(r.viewProj, m[kViewProj], 64); r.hasViewProj = true; }
@@ -1356,7 +1385,7 @@ const char* const kMenuFs = "precision mediump float; varying highp vec2 uv; var
 
 void drawMenu() {
   ScopedCpuProfileZoneN("Menu");
-  EGLint w = 0, h = 0; surfaceSize(w, h); std::fill(std::begin(g_mirror.box), std::end(g_mirror.box), 0);
+  EGLint w = 0, h = 0; surfaceSize(w, h); std::fill(std::begin(g_mirror.box), std::end(g_mirror.box), 0); if (g_mirror.turn & 1) std::swap(w, h);
   if (w < 64 || h < 64) return;
   static auto last = std::chrono::steady_clock::now(); auto now = std::chrono::steady_clock::now(); const float seconds = std::chrono::duration<float>(now - last).count(); last = now;
   rpm_menu::startTouch();
@@ -1880,8 +1909,8 @@ Seen draw(const Draw& d) {
   return g_mirror.seen;
 }
 
-void endFrame(int width, int height, Menu& menu) {
-  Lock l(g_lock); size(width, height); menu = {}; Context& c = ctx();
+void endFrame(int width, int height, int turn, Menu& menu) {
+  Lock l(g_lock); size(width, height); menu = {}; Context& c = ctx(); g_mirror.turn = turn; if (turn & 1) std::swap(width, height);
   if (g_mirror.fboW != width || g_mirror.fboH != height) {
     if (!g_mirror.fbo) { GLR(glGenFramebuffers)(1, &g_mirror.fbo); GLR(glGenTextures)(1, &g_mirror.texture); }
     next_glBindTexture(GL_TEXTURE_2D, g_mirror.texture); next_glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr); GLR(glTexParameteri)(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);

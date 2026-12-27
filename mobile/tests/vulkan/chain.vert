@@ -12,6 +12,7 @@ void main() {
   vec3 inWorld = vec4(position, 1.0) * object.world;
   vec3 inView = vec4(inWorld, 1.0) * camera.view;
   gl_Position = camera.projection * vec4(inView, 1.0);
+  gl_Position.z = floor(gl_Position.z / gl_Position.w * 65535.0) / 65535.0 * gl_Position.w;   // as the PSP rounds it
   uv = coordinates;
   shade = vec4(color.rgb * object.color.rgb * (0.3 + 0.7 * max(dot(vec4(normal, 0.0) * object.world, camera.light.xyz), 0.0)), color.a);
 }
