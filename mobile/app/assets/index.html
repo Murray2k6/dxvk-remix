@@ -224,7 +224,7 @@ function guide() {
     topic('wrong', 'The game looks the same or wrong', list('ul',
       'Start the game from this app, not from the home screen.',
       'After playing, tap the game on the Games tab. It says what happened in the last run.',
-      'Games that draw only with Vulkan look the same as before. They are not supported yet.',
+      'Games that draw only with Vulkan are new. Expect missing characters and other faults in them.',
       'In PPSSPP, set *Settings*, *Graphics*, *Backend* to *OpenGL*, then restart it.',
       'If the light is missing or buttons look odd, mark the sky and the buttons on the menu\'s *Textures* page.',
       'To report a problem, tap *Copy report* and paste it into your message.')),
@@ -273,9 +273,9 @@ function row(g) {
 function lastRun(g) {
   if (!g.played) return '';
   const result = g.report.split('\n')[0], problem = (g.report.match(/^problem: (.*)$/m) || [])[1];
-  if (!g.report) return Date.now() - g.played < 25000 ? '' : 'Remix Plus did not load in the last run. If the game closed, start it again: after two tries it gets Vulkan back. Games that draw only with Vulkan cannot be traced yet.';
+  if (!g.report) return Date.now() - g.played < 25000 ? '' : 'Remix Plus did not load in the last run. If the game closed, start it again: after two tries it gets Vulkan back.';
   return { traced: 'Ray tracing ran in the last run.', 'nothing-traced': 'In the last run, Remix Plus loaded but could not follow how this game draws its 3D scene.', 'no-3d': 'In the last run, Remix Plus loaded but found no 3D scene.',
-    'no-opengl': 'In the last run, Remix Plus loaded, but the game does not draw with OpenGL ES. It most likely draws only with Vulkan, which Remix Plus cannot trace yet.', off: 'Ray tracing was off in the last run. ' + (problem || '') }[result] || '';
+    'no-opengl': 'In the last run, Remix Plus loaded, but the game does not draw with OpenGL ES. It may draw with Vulkan in a way that Remix Plus cannot follow yet.', off: 'Ray tracing was off in the last run. ' + (problem || '') }[result] || '';
 }
 
 function openGame(p, update) {

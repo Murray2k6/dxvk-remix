@@ -1,36 +1,59 @@
 # Games that draw with Vulkan
 
-The wrapper traces games that draw with OpenGL ES. It cannot trace a game that draws with Vulkan yet. Many games have both and pick Vulkan
-when the phone offers it, so the wrapper has a second, small library that sends those games to OpenGL ES.
+The wrapper traces games that draw with OpenGL ES, and since 0.8.0 also games that draw with Vulkan. The second part is new. It has been
+tested with a small Vulkan game on Linux and with PPSSPP on an Android emulator, not on a phone.
 
-## What the second library does
+## What a game gets
 
-`libVkLayer_RemixPlus.so` is a Vulkan layer. Android's Vulkan loader puts it between the game and the driver when the setting
-`gpu_debug_layers` names it (`VK_LAYER_remixplus_mobile`). The app sets that together with the settings for OpenGL ES each time it starts a game.
+A small second library, `libVkLayer_RemixPlus.so`, is a Vulkan layer. Android's Vulkan loader puts it between the game and the driver when the
+setting `gpu_debug_layers` names it (`VK_LAYER_remixplus_mobile`). The app sets that each time it starts a game.
 
 | Who asks for Vulkan | What it gets |
 |---|---|
-| Unity games and PPSSPP | The answer that this device has no Vulkan driver. Both then use OpenGL ES. |
+| A game that only has Vulkan | Vulkan, with ray tracing |
+| Unity games and PPSSPP, which have both | The answer that there is no Vulkan driver. Both then use OpenGL ES, which the wrapper knows better. |
+| The same with `mobile.traceVulkan = True` | Vulkan, with ray tracing |
 | Android's windows, OpenGL drivers that are built on Vulkan, the wrapper's own ray tracing | Vulkan, unchanged |
-| Every other engine | Vulkan, unchanged. It is not known whether these can do without it. |
+
+`mobile.traceVulkan` is in the menu under Stats, "Keep Vulkan". It counts from the next start of the game.
 
 Unity is recognized by the engine name that it gives Vulkan, or by its library, because a game can choose the name.
 
-## Games that have nothing but Vulkan
+A Unity game can be built without OpenGL ES. It closes when Vulkan is refused. The layer counts each refusal in the file `remix_vulkan` in the
+game's data folder, and the wrapper deletes the file as soon as the game draws with OpenGL ES. After two starts without OpenGL ES the game
+gets Vulkan, from the third start on. If the file cannot be written, the game gets Vulkan at once.
 
-Such a game closes when Vulkan is refused. The layer counts each refusal in the file `remix_vulkan` in the game's data folder, and the wrapper
-deletes the file as soon as the game draws with OpenGL ES. After two starts without OpenGL ES the game gets Vulkan again, from the third
-start on. It then runs as it did without Remix Plus. If the file cannot be written, the game gets Vulkan at once.
+## How a Vulkan game is traced
 
-To try again, for example after an update of the game, delete its data or that file.
+1. `vulkan_layer.c` hands the game's device to the main library.
+2. `vulkan_game.cpp` writes down what the game records into its command buffers. Memory that the game has mapped stays mapped, so that it can be
+   read. Buffers that only the GPU can read are followed through the copies that fill them.
+3. When the game sends the commands to the GPU, each draw is handed to the code that reads OpenGL ES games, through `src/layer/mirror.h`. For
+   that, `spirv_text.cpp` turns the shaders into GLSL ES with SPIRV-Cross, and the textures go into an OpenGL ES context of the wrapper's own.
+   Settings, texture lists, mods and the menu therefore work the same as in other games.
+4. The shaders of finished games have no names. The wrapper runs the vertex shader on the CPU to see where a vertex ends up, and looks for the
+   uniforms that explain it: the matrix of the camera is the one that leaves a plain transform when it is taken out. The color of a material is
+   found the same way. After that, only the uniforms are read.
+5. The traced picture is drawn inside the game's own render pass, after the scene and before the first flat draw that follows it. Which
+   pipelines are flat is known from the frame before. Then the game gets its state back. The menu goes over the finished frame, right before
+   it is shown.
+
+With `mobile.pictureInScene`, the picture goes into the image that the game draws its scene into.
+
+## What does not work yet
+
+- Geometry that the GPU makes: skinning in compute shaders, indirect draws, and several instances in one draw.
+- Characters that a vertex shader bends stand in their rest pose.
+- A display that is drawn with an image of its own and shown together with the scene by a single draw is covered by the picture.
+- PC emulators such as LDPlayer. Their Vulkan driver cannot call into a library for ARM, so the app leaves the layer off there. Games on them
+  are traced when they use OpenGL ES.
 
 ## Where the library is
 
 It is built first and stored inside `libRemixPlusMobile.so`, so the two always belong together. The app takes it out when it patches a game and
 puts both in the same folder. Games that were patched before 0.7.8 need "Update this game" in the app once.
 
-The app leaves the layer off on emulators for PCs, whose own Vulkan driver cannot call into a library for ARM.
-
 ## What tells you that it worked
 
-The report in the app has the line "the game asked for Vulkan and was sent to OpenGL ES". In the log, look for `RemixMobile`.
+The report in the app has the line "drawn with Vulkan", or "the game asked for Vulkan and was sent to OpenGL ES". In the log, look for
+`RemixMobile`. For testing, `REMIX_MOBILE_VULKAN_TEXT=1` prints each translated shader.

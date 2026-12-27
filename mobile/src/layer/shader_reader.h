@@ -40,6 +40,13 @@ public:
   // anything else with it. uniforms: what the answer depends on.
   bool moved(const Uniforms& uniforms, const std::string& position, const std::string& matrix, double by[3], std::vector<std::string>& names) const;
 
+  // The matrix that takes the position attribute to gl_Position, column by column, whatever the shader calls the parts of it. Returns false
+  // when there is no such matrix, as with a skinned mesh. uniforms: what the answer depends on.
+  bool clip(const Uniforms& uniforms, const std::string& position, double out[16], std::vector<std::string>& names) const;
+
+  // Whether the color of the picture is multiplied with this uniform, channel by channel, as with the color of a material. alpha: also the opacity.
+  bool tints(const Uniforms& uniforms, const std::string& name, const std::string& sampler, bool& alpha) const;
+
   // Which element of an array of matrices the vertex shader takes when the attribute has this value, or -1 when that is not clear.
   int element(const Uniforms& uniforms, const std::string& attribute, double value, const std::string& matrices) const;
 
