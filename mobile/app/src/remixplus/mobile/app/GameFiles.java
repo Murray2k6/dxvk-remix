@@ -14,6 +14,9 @@ import java.util.zip.ZipFile;
 /** What a game's APKs say about its engine and where the wrapper has to go. */
 public final class GameFiles {
   public static final String LIBRARY = "libRemixPlusMobile.so";
+  /** Android's Vulkan loader only looks at libraries whose names start like this. */
+  public static final String VULKAN_LIBRARY = "libVkLayer_RemixPlus.so";
+  public static final String VULKAN_LAYER = "VK_LAYER_remixplus_mobile";
 
   /** Empty when no known engine was found. */
   public String engine = "";

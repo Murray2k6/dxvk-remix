@@ -28,12 +28,46 @@ Entry format:
 - Docs: [RemixApi.md](RemixApi.md)   (only if a public doc covers it)
 ```
 
+## 2026-12-27
+
+### Remix Plus Mobile 0.7.8: games with both Vulkan and OpenGL ES use OpenGL ES
+Unity games pick Vulkan on newer phones, where the wrapper never loaded, so nothing changed in them. A small Vulkan layer now goes into the game as well and answers Unity and PPSSPP that there is no Vulkan. A game that has nothing else gets Vulkan back on its third start. Tracing games that draw only with Vulkan is not part of this.
+- Options: none. Not a quality setting, so no graphics preset changes it.
+- Commits: the commit that adds this entry.
+- Docs: [Vulkan.md](../mobile/docs/Vulkan.md)
+
 ## 2026-12-26
+
+### Remix Plus Mobile 0.7.7: the open menu can be moved
+Only the closed tab could be dragged, so the open menu covered the same side of the game. Now a finger on its top bar moves it anywhere between the left and the right edge, and a button there sends it to the other side.
+- Options: `mobile.menuButton` takes a third number, the place of the open menu from 0 (left) to 1 (right). It is saved as soon as the menu is moved.
+- Commits: the commit that adds this entry.
+
+### Remix Plus Mobile 0.7.6: one texture per block, and water that computes its opacity
+Games with blocks keep all of them on one sheet, so a tag or a replacement reached every block at once. When the game drew the sheet itself, for example to animate water, it also got a new name twice a second and no tag stayed on it. Now each block has a name of its own that does not change. Water was missing in the same game, because its vertex alpha is 0 there and only the shader turns that into an opacity.
+- Options: added `mobile.blockTextures` (the number of blocks across the sheet, default 0 = off) and `mobile.shaderOpacity` (default off). Both are on in the settings file of the game that needs them, and in the menu under Stats. No graphics preset changes them.
+- A mesh with several materials now loses only the surfaces whose texture is tagged as UI, Ignore or Hide, not all of them.
+- Tags that make a whole object special, such as Particle or Decal, still reach the whole piece of ground around a block.
+- Checked with the stand-in scene for that game, and in LDPlayer in the game itself: the water is there, and the menu lists single blocks. A part of the water still has dark speckles. No other test game changed.
+- Commits: the commit that adds this entry.
+
+### Remix Plus Mobile 0.7.5: parts with their own matrix, see-through colors and plants
+A tester's block game showed a ship's sails beside it and bluish plants, and in the stand-in scene for it the water was gray. One draw holds many parts and an attribute picks the matrix of each, but the wrapper gave all of them the first one. The colors of see-through surfaces were already multiplied by their alpha, and got multiplied again. And the game paints gray textures with vertex colors, which Remix weakens by default.
+- Options: added `mobile.matrix.perVertex` and `mobile.premultipliedAlpha` (both default off; on in the settings file of the game that needs them, and in the menu under Stats). That file also sets `rtx.vertexColorStrength = 1`. No graphics preset changes them, because they say how a game draws.
+- Checked with the stand-in scene for that game, and in LDPlayer in the game itself: sails and plants are right. The water of the game itself is still missing, for another reason. No other test game changed.
+- Commits: the commit that adds this entry.
+
+### Remix Plus Mobile 0.7.4: games on PC emulators that translate ARM code
+In emulators such as LDPlayer, every game closed at its first OpenGL call with the wrapper. Android's graphics library is PC code there, and the wrapper called it directly from ARM code. Now it notices the translator, calls the ARM version of the library, and catches the game's calls in the game's own libraries. Phones keep the usual way.
+- Options: none. It depends on the translator in the process, and there is nothing to choose.
+- Checked on the desktop, where the picture is the same as the usual one (largest difference 1 of 255), and with an ARM program under Google's translator, where all calls were caught and tracing started. In LDPlayer 14, the game that closed before now runs and is traced at 25 to 50 frames per second.
+- Commits: the commit that adds this entry.
+- Docs: [Emulators.md](../mobile/docs/Emulators.md)
 
 ### Remix Plus Mobile 0.7.3: the ground of games that draw around the player
 Some games keep their world far from zero, and their shader subtracts a point near the player from it. The wrapper did not, so the ground was somewhere else while other objects were in place. Now it runs the game's shader to find how far the ground is moved, and makes one camera for all.
 - Options: added `mobile.movingOrigin` (default off; on in the settings file of the two versions of the block game that needs it, and in the menu under Stats).
-- Checked with a stand-in scene: all of its grass is where the game draws it, and none without the option. No other test game changed. Not confirmed in the game itself or on a phone yet.
+- Checked with a stand-in scene: all of its grass is where the game draws it, and none without the option. No other test game changed. In the game itself, run in LDPlayer 14, the ground is where it belongs. Not confirmed on a phone yet.
 - Commits: the commit that adds this entry.
 
 ### Remix Plus Mobile 0.7.2: full detail at a low resolution

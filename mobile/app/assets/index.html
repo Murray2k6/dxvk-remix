@@ -190,7 +190,7 @@ function guide() {
       '*Pick a game.* On the *Games* tab, tap one under *Can get Remix Plus*. For a game that is not installed, tap *Choose an APK or XAPK*.',
       '*Install.* *Install a copy* keeps the game you have, with its saves. Confirm when Android asks.',
       '*Play.* Tap the game under *With Remix Plus*, then *Play with Remix Plus*. Always start it from here.',
-      '*Open the Remix menu.* In the game, tap the small tab on the edge of the screen.'),
+      '*Open the Remix menu.* In the game, tap the small tab on the edge of the screen. Drag the tab to move it, or drag the open menu by its top bar. The arrows there send it to the other side.'),
     el('h2', 'More help'),
     topic('pc', 'The setup step on a PC', list('ol',
       'On the phone, open Settings, then About phone, and tap *Build number* seven times. This shows Developer options. On some phones the number is under Software information.',
@@ -273,9 +273,9 @@ function row(g) {
 function lastRun(g) {
   if (!g.played) return '';
   const result = g.report.split('\n')[0], problem = (g.report.match(/^problem: (.*)$/m) || [])[1];
-  if (!g.report) return Date.now() - g.played < 25000 ? '' : 'Remix Plus did not load in the last run. The game may draw only with Vulkan, which is not supported yet.';
+  if (!g.report) return Date.now() - g.played < 25000 ? '' : 'Remix Plus did not load in the last run. If the game closed, start it again: after two tries it gets Vulkan back. Games that draw only with Vulkan cannot be traced yet.';
   return { traced: 'Ray tracing ran in the last run.', 'nothing-traced': 'In the last run, Remix Plus loaded but could not follow how this game draws its 3D scene.', 'no-3d': 'In the last run, Remix Plus loaded but found no 3D scene.',
-    'no-opengl': 'In the last run, Remix Plus loaded, but the game does not draw with OpenGL ES. It most likely uses Vulkan, which is not supported yet.', off: 'Ray tracing was off in the last run. ' + (problem || '') }[result] || '';
+    'no-opengl': 'In the last run, Remix Plus loaded, but the game does not draw with OpenGL ES. It most likely draws only with Vulkan, which Remix Plus cannot trace yet.', off: 'Ray tracing was off in the last run. ' + (problem || '') }[result] || '';
 }
 
 function openGame(p, update) {
@@ -314,7 +314,7 @@ function openGame(p, update) {
     } else if (g.original) out.push(buttons(button('Put the original back', () => askRestore(g), false, waiting())));
   } else {
     out.push(el('p.dim', 'No known anti-cheat was found, but the check cannot prove there is none. Do not use the copy for online matches.', { style: 'margin-top:14px' }));
-    if (/^org\.ppsspp\./.test(g.package)) out.push(el('p.dim', 'In PPSSPP, set Graphics, Backend to OpenGL. The wrapper does not work with Vulkan.', { style: 'margin-top:8px' }));
+    if (/^org\.ppsspp\./.test(g.package)) out.push(el('p.dim', 'If the picture does not change, set Graphics, Backend to OpenGL in PPSSPP.', { style: 'margin-top:8px' }));
     if (g.engine === 'Unreal') out.push(el('p.dim', 'Unreal games often use Vulkan. The wrapper only works with OpenGL, so this one may look unchanged.', { style: 'margin-top:8px' }));
     if (!state.canInstall) out.push(el('p.bad.small', 'Allow installing games first. The button is on the main page.'));
     out.push(box(el('h2', 'Next to the original'), points('Adds a second app with Remix Plus. The game you have stays as it is, with its saves.', 'The copy starts without saves. Large data files (OBB) are copied to it.', 'Sign-in with Google or Facebook usually does not work in a copy, and some games refuse to start.'),

@@ -7,7 +7,7 @@
 # .\tools\Install-Layer.ps1 com.example.game -Textures  copy dumped textures to .\remix_textures
 param([Parameter(Mandatory)][string]$Package, [switch]$Settings, [switch]$Pull, [switch]$Remove, [switch]$Log, [switch]$Textures, [string]$Conf)
 $ErrorActionPreference = 'Stop'
-$root = Split-Path $PSScriptRoot -Parent; $lib = 'libRemixPlusMobile.so'; $layerKeys = 'enable_gpu_debug_layers', 'gpu_debug_app', 'gpu_debug_layers_gles', 'gpu_debug_layer_app'
+$root = Split-Path $PSScriptRoot -Parent; $lib = 'libRemixPlusMobile.so'; $layerKeys = 'enable_gpu_debug_layers', 'gpu_debug_app', 'gpu_debug_layers_gles', 'gpu_debug_layers', 'gpu_debug_layer_app'
 $adb = (Get-Command adb -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1).Source
 if (-not $adb) { $adb = "$env:LOCALAPPDATA/Android/Sdk/platform-tools/adb.exe" }
 if (-not (Test-Path $adb)) { throw 'adb not found. Install the Android SDK Platform-Tools.' }

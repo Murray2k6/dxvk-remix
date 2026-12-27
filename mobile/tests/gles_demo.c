@@ -331,13 +331,30 @@ static int pspScene(int frames, const char* out, EGLDisplay d, EGLSurface surf) 
 /* The ground is stored where it is in the world, and its shader subtracts a point near the player that moves on in whole blocks. The view-projection
    matrix belongs to that point. Objects have one matrix that holds everything. Depth goes from 0 to 1, and the shader's last lines correct that. */
 static int blockHeight(int x, int z) { return 8 + (int)floorf(1.5f * sinf(x * .35f) + 1.5f * cosf(z * .3f)); }
+/* A sheet of 16 x 16 blocks that the game draws itself. Water gets another shade in every frame. */
+enum { GRASS = 18, DIRT = 35, WATER = 200 };
+static void drawSheet(GLuint fbo, int frame) {
+  static const float color[3][3] = { { .8f, .8f, .8f }, { .75f, .75f, .75f }, { .9f, .9f, .9f } }; static const int tile[3] = { GRASS, DIRT, WATER };
+  glBindFramebuffer(GL_FRAMEBUFFER, fbo); glDisable(GL_SCISSOR_TEST); glClearColor(1, 0, 1, 1); glClear(GL_COLOR_BUFFER_BIT); glEnable(GL_SCISSOR_TEST);   /* no block may show its neighbours */
+  for (int i = 0; i < 3; ++i) for (int k = 0; k < 16; ++k) { const float s = ((k & 3) + (k >> 2)) & 1 ? 1 : .75f + (i == 2 ? .02f * (float)(frame % 5) : 0); glScissor(tile[i] % 16 * 16 + (k & 3) * 4, tile[i] / 16 * 16 + (k >> 2) * 4, 4, 4); glClearColor(color[i][0] * s, color[i][1] * s, color[i][2] * s, 1); glClear(GL_COLOR_BUFFER_BIT); }
+  glDisable(GL_SCISSOR_TEST); glBindFramebuffer(GL_FRAMEBUFFER, 0);
+}
+static void onSheet(float* t, int tile) { t[0] = ((float)(tile % 16) + .02f + .96f * t[0]) / 16; t[1] = ((float)(tile / 16) + .02f + .96f * t[1]) / 16; }
 static int blocksScene(int frames, const char* out, EGLDisplay d, EGLSurface surf) {
 #define FIX "gl_Position.y *= u_glymul; gl_Position.z = 2.0 * gl_Position.z - gl_Position.w; }"
   const GLuint ground = program("uniform vec2 u_origin; uniform mat4 u_viewProjectionMatrix; uniform vec3 u_viewPosition; uniform vec2 u_fogStartInvLength; uniform float u_glymul; attribute vec3 a_position; attribute vec4 a_color; attribute vec2 a_texcoord; varying vec4 v_color; varying vec2 v_texcoord; varying float v_fog;\n"
     "void main() { v_color = a_color; v_texcoord = a_texcoord; vec3 away = u_viewPosition - a_position; v_fog = clamp((length(away) - u_fogStartInvLength.x) * u_fogStartInvLength.y, 0.0, 1.0);\n"
     "gl_Position = u_viewProjectionMatrix * vec4(a_position.x - u_origin.x, a_position.y, a_position.z - u_origin.y, 1.0); " FIX,
-    "precision mediump float; uniform sampler2D u_texture; uniform vec3 u_fogColor; varying vec4 v_color; varying vec2 v_texcoord; varying float v_fog; void main() { gl_FragColor = vec4(mix(texture2D(u_texture, v_texcoord).rgb * v_color.rgb, u_fogColor, v_fog), 1.0); }");
+    "precision mediump float; uniform sampler2D u_texture; uniform vec3 u_fogColor; varying vec4 v_color; varying vec2 v_texcoord; varying float v_fog; void main() { vec4 c = texture2D(u_texture, v_texcoord) * v_color; gl_FragColor = mix(c, vec4(u_fogColor * c.a, c.a), v_fog); }");
   const GLuint object = program("uniform mat4 u_worldViewProjectionMatrix; uniform vec4 u_color; uniform float u_glymul; attribute vec3 a_position; attribute vec2 a_texcoord; varying vec4 v_color; varying vec2 v_texcoord; void main() { v_color = u_color; v_texcoord = a_texcoord; gl_Position = u_worldViewProjectionMatrix * vec4(a_position, 1.0); " FIX,
+    "precision mediump float; uniform sampler2D u_texture; varying vec4 v_color; varying vec2 v_texcoord; void main() { gl_FragColor = texture2D(u_texture, v_texcoord) * v_color; }");
+  /* Several parts in one draw, each with a matrix of its own. */
+  const GLuint parts = program("uniform mat4 u_worldViewProjectionMatrix[4]; uniform vec4 u_color; uniform float u_glymul; attribute vec3 a_position; attribute vec2 a_texcoord; attribute float a_instance; varying vec4 v_color; varying vec2 v_texcoord; void main() { int instance = int(a_instance); v_color = u_color; v_texcoord = a_texcoord; gl_Position = u_worldViewProjectionMatrix[instance] * vec4(a_position, 1.0); " FIX,
+    "precision mediump float; uniform sampler2D u_texture; varying vec4 v_color; varying vec2 v_texcoord; void main() { gl_FragColor = texture2D(u_texture, v_texcoord) * v_color; }");
+  /* Water. The alpha of its color only says whether a side is seen, and its opacity follows from the angle of view. */
+  const GLuint sea = program("uniform vec2 u_origin; uniform mat4 u_viewProjectionMatrix; uniform vec3 u_viewPosition; uniform float u_glymul; attribute vec3 a_position; attribute vec4 a_color; attribute vec2 a_texcoord; varying vec4 v_color; varying vec2 v_texcoord;\n"
+    "void main() { v_texcoord = a_texcoord; vec3 toEye = u_viewPosition - a_position; float steep = abs(toEye.y) / length(toEye), opacity = mix(clamp(1.1 - 0.7 * steep, 0.0, 1.0), 0.8, a_color.a); v_color = vec4(a_color.rgb * opacity, opacity);\n"
+    "gl_Position = u_viewProjectionMatrix * vec4(a_position.x - u_origin.x, a_position.y, a_position.z - u_origin.y, 1.0); " FIX,
     "precision mediump float; uniform sampler2D u_texture; varying vec4 v_color; varying vec2 v_texcoord; void main() { gl_FragColor = texture2D(u_texture, v_texcoord) * v_color; }");
   enum { CHUNKS = 4, SIDE = 16, X0 = 1184, Z0 = -720 }; typedef struct { float p[3]; unsigned char c[4]; float t[2]; } B; GLuint vbo[CHUNKS * CHUNKS], cubes[2]; int sizes[CHUNKS * CHUNKS];
   for (int k = 0; k < CHUNKS * CHUNKS; ++k) {
@@ -353,17 +370,23 @@ static int blocksScene(int frames, const char* out, EGLDisplay d, EGLSurface sur
           q[v][0] = sx ? (float)(x + (sx > 0)) : (float)(x + (sz > 0 ? along : 1 - along)); q[v][2] = sz ? (float)(z + (sz > 0)) : (float)(z + (sx > 0 ? 1 - along : along));
         }
         static const int order[2][6] = { { 0, 1, 2, 0, 2, 3 }, { 0, 2, 1, 0, 3, 2 } };
-        for (int v = 0; v < 6; ++v) { const int e = order[f != 0][v]; B* o = &b[n++]; memcpy(o->p, q[e], 12); o->c[0] = f ? 150 : 110; o->c[1] = f ? 110 : 200; o->c[2] = f ? 70 : 90; o->c[3] = 255; o->t[0] = (float)turn[e][0]; o->t[1] = (float)turn[e][1]; }
+        for (int v = 0; v < 6; ++v) { const int e = order[f != 0][v]; B* o = &b[n++]; memcpy(o->p, q[e], 12); o->c[0] = f ? 150 : 110; o->c[1] = f ? 110 : 200; o->c[2] = f ? 70 : 90; o->c[3] = 255; o->t[0] = (float)turn[e][0]; o->t[1] = (float)turn[e][1]; onSheet(o->t, f ? DIRT : GRASS); }
       }
     }
     glGenBuffers(1, &vbo[k]); glBindBuffer(GL_ARRAY_BUFFER, vbo[k]); glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)sizeof(B) * n, b, GL_STATIC_DRAW); sizes[k] = n; free(b);
   }
   V v[24]; unsigned short idx[36]; const int count = cubeMesh(v, idx); glGenBuffers(2, cubes); glBindBuffer(GL_ARRAY_BUFFER, cubes[0]); glBufferData(GL_ARRAY_BUFFER, sizeof v, v, GL_STATIC_DRAW); glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, cubes[1]); glBufferData(GL_ELEMENT_ARRAY_BUFFER, sizeof idx, idx, GL_STATIC_DRAW);
+  struct { V v; float instance; } sails[96]; unsigned short sailIdx[144]; for (int i = 0; i < 96; ++i) { sails[i].v = v[i % 24]; sails[i].instance = (float)(i / 24); } for (int i = 0; i < 144; ++i) sailIdx[i] = (unsigned short)(idx[i % 36] + i / 36 * 24);
+  GLuint sailBuffers[2], water; glGenBuffers(2, sailBuffers); glBindBuffer(GL_ARRAY_BUFFER, sailBuffers[0]); glBufferData(GL_ARRAY_BUFFER, sizeof sails, sails, GL_STATIC_DRAW); glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, sailBuffers[1]); glBufferData(GL_ELEMENT_ARRAY_BUFFER, sizeof sailIdx, sailIdx, GL_STATIC_DRAW);
+  const int seaBlocks = CHUNKS * SIDE * CHUNKS * SIDE; { static const int at[6] = { 0, 1, 2, 0, 2, 3 }; static const int turn[4][2] = { { 0, 0 }, { 0, 1 }, { 1, 1 }, { 1, 0 } }; B* b = malloc(sizeof(B) * 6 * (size_t)seaBlocks);
+    for (int i = 0; i < seaBlocks * 6; ++i) { const int* k = turn[at[i % 6]]; B* o = &b[i]; o->p[0] = (float)(X0 + i / 6 % (CHUNKS * SIDE) + k[0]); o->p[1] = 7.4f; o->p[2] = (float)(Z0 + i / 6 / (CHUNKS * SIDE) + k[1]); o->c[0] = 20; o->c[1] = 120; o->c[2] = 170; o->c[3] = 0; o->t[0] = (float)k[0]; o->t[1] = (float)k[1]; onSheet(o->t, WATER); }
+    glGenBuffers(1, &water); glBindBuffer(GL_ARRAY_BUFFER, water); glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)sizeof(B) * 6 * seaBlocks, b, GL_STATIC_DRAW); free(b); }
+  GLuint sheet, sheetFbo; glGenTextures(1, &sheet); glBindTexture(GL_TEXTURE_2D, sheet); glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 256, 256, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE); glGenFramebuffers(1, &sheetFbo); glBindFramebuffer(GL_FRAMEBUFFER, sheetFbo); glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, sheet, 0); glBindFramebuffer(GL_FRAMEBUFFER, 0);
   const GLuint tiles = texture(16, 0); const float mx = X0 + CHUNKS * SIDE / 2.f, mz = Z0 + CHUNKS * SIDE / 2.f; GLenum err = 0;
   for (int f = 0; f < frames; ++f) {
     const float q = f < frames / 2 ? f / (float)(frames / 2) : 1, eye[3] = { mx - 6 + q * 5.3f, 15.4f, mz + 13 - q * 3.6f }, at[3] = { mx, 9.5f, mz }, origin[2] = { floorf(eye[0]), floorf(eye[2]) };
     const float near[3] = { eye[0] - origin[0], eye[1], eye[2] - origin[1] }, to[3] = { at[0] - origin[0], at[1], at[2] - origin[1] }; Mat proj = perspective(1.1f, W / (float)H, .1f, 200); for (int i = 0; i < 16; i += 4) proj.m[i + 2] = (proj.m[i + 2] + proj.m[i + 3]) / 2;
-    const Mat vp = mul(proj, lookAt(near, to));
+    const Mat vp = mul(proj, lookAt(near, to)); drawSheet(sheetFbo, f);
     glViewport(0, 0, W, H); glClearColor(.55f, .7f, .9f, 1); glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT); glEnable(GL_DEPTH_TEST); glEnable(GL_CULL_FACE); glBindTexture(GL_TEXTURE_2D, tiles);
     glUseProgram(object); glBindBuffer(GL_ARRAY_BUFFER, cubes[0]); glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, cubes[1]); GLuint pos = (GLuint)glGetAttribLocation(object, "a_position"), uv = (GLuint)glGetAttribLocation(object, "a_texcoord"), col;
     glEnableVertexAttribArray(pos); glEnableVertexAttribArray(uv); glVertexAttribPointer(pos, 3, GL_FLOAT, GL_FALSE, sizeof(V), (void*)0); glVertexAttribPointer(uv, 2, GL_FLOAT, GL_FALSE, sizeof(V), (void*)24); glUniform1f(glGetUniformLocation(object, "u_glymul"), 1);
@@ -371,9 +394,17 @@ static int blocksScene(int frames, const char* out, EGLDisplay d, EGLSurface sur
       static const float box[3][6] = { { 0, 11.6f, 0, 5, 1.6f, 2.4f }, { 0, 14, 0, .4f, 3.4f, .4f }, { -5, 11.4f, 2, 1.2f, 1.2f, 1.2f } }, tint[3][4] = { { .9f, .2f, .1f, 1 }, { .9f, .2f, .1f, 1 }, { .15f, .25f, .95f, 1 } }; const float* k = box[i];
       glUniform4fv(glGetUniformLocation(object, "u_color"), 1, tint[i]); glUniformMatrix4fv(glGetUniformLocation(object, "u_worldViewProjectionMatrix"), 1, GL_FALSE, mul(vp, mul(translate(mx + k[0] - origin[0], k[1], mz + k[2] - origin[1]), mul(rotateY(.4f), scale(k[3], k[4], k[5])))).m); glDrawElements(GL_TRIANGLES, count, GL_UNSIGNED_SHORT, (void*)0);
     }
-    glDisableVertexAttribArray(pos); glDisableVertexAttribArray(uv); glUseProgram(ground); pos = (GLuint)glGetAttribLocation(ground, "a_position"); uv = (GLuint)glGetAttribLocation(ground, "a_texcoord"); col = (GLuint)glGetAttribLocation(ground, "a_color"); glEnableVertexAttribArray(pos); glEnableVertexAttribArray(uv); glEnableVertexAttribArray(col);
+    glDisableVertexAttribArray(pos); glDisableVertexAttribArray(uv); glUseProgram(parts); glBindBuffer(GL_ARRAY_BUFFER, sailBuffers[0]); glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, sailBuffers[1]); pos = (GLuint)glGetAttribLocation(parts, "a_position"); uv = (GLuint)glGetAttribLocation(parts, "a_texcoord"); col = (GLuint)glGetAttribLocation(parts, "a_instance");
+    glEnableVertexAttribArray(pos); glEnableVertexAttribArray(uv); glEnableVertexAttribArray(col); glVertexAttribPointer(pos, 3, GL_FLOAT, GL_FALSE, sizeof sails[0], (void*)0); glVertexAttribPointer(uv, 2, GL_FLOAT, GL_FALSE, sizeof sails[0], (void*)24); glVertexAttribPointer(col, 1, GL_FLOAT, GL_FALSE, sizeof sails[0], (void*)sizeof(V)); glUniform1f(glGetUniformLocation(parts, "u_glymul"), 1); glUniform4f(glGetUniformLocation(parts, "u_color"), .9f, .1f, .9f, 1);
+    { Mat m[4]; for (int i = 0; i < 4; ++i) m[i] = mul(vp, mul(translate(mx - origin[0] + (i - 1.5f) * 5, 14.f + (i & 1) * 1.5f, mz - origin[1] - 3), mul(rotateY(.3f * i), scale(1.8f, 1.8f, .2f)))); glUniformMatrix4fv(glGetUniformLocation(parts, "u_worldViewProjectionMatrix"), 4, GL_FALSE, m[0].m); } glDrawElements(GL_TRIANGLES, 144, GL_UNSIGNED_SHORT, (void*)0);
+    glDisableVertexAttribArray(pos); glDisableVertexAttribArray(uv); glDisableVertexAttribArray(col); glUseProgram(ground); glBindTexture(GL_TEXTURE_2D, sheet); pos = (GLuint)glGetAttribLocation(ground, "a_position"); uv = (GLuint)glGetAttribLocation(ground, "a_texcoord"); col = (GLuint)glGetAttribLocation(ground, "a_color"); glEnableVertexAttribArray(pos); glEnableVertexAttribArray(uv); glEnableVertexAttribArray(col);
     glUniform2fv(glGetUniformLocation(ground, "u_origin"), 1, origin); glUniformMatrix4fv(glGetUniformLocation(ground, "u_viewProjectionMatrix"), 1, GL_FALSE, vp.m); glUniform3fv(glGetUniformLocation(ground, "u_viewPosition"), 1, eye); glUniform2f(glGetUniformLocation(ground, "u_fogStartInvLength"), 60, 1 / 40.f); glUniform3f(glGetUniformLocation(ground, "u_fogColor"), .55f, .7f, .9f); glUniform1f(glGetUniformLocation(ground, "u_glymul"), 1);
     for (int k = 0; k < CHUNKS * CHUNKS; ++k) { glBindBuffer(GL_ARRAY_BUFFER, vbo[k]); glVertexAttribPointer(pos, 3, GL_FLOAT, GL_FALSE, sizeof(B), (void*)0); glVertexAttribPointer(col, 4, GL_UNSIGNED_BYTE, GL_TRUE, sizeof(B), (void*)12); glVertexAttribPointer(uv, 2, GL_FLOAT, GL_FALSE, sizeof(B), (void*)16); glDrawArrays(GL_TRIANGLES, 0, sizes[k]); }
+    /* Water, whose color is already multiplied by its alpha. */
+    glEnable(GL_BLEND); glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA); glUseProgram(sea); glBindBuffer(GL_ARRAY_BUFFER, water);
+    glUniform2fv(glGetUniformLocation(sea, "u_origin"), 1, origin); glUniformMatrix4fv(glGetUniformLocation(sea, "u_viewProjectionMatrix"), 1, GL_FALSE, vp.m); glUniform3fv(glGetUniformLocation(sea, "u_viewPosition"), 1, eye); glUniform1f(glGetUniformLocation(sea, "u_glymul"), 1);
+    glDisableVertexAttribArray(pos); glDisableVertexAttribArray(uv); glDisableVertexAttribArray(col); pos = (GLuint)glGetAttribLocation(sea, "a_position"); uv = (GLuint)glGetAttribLocation(sea, "a_texcoord"); col = (GLuint)glGetAttribLocation(sea, "a_color"); glEnableVertexAttribArray(pos); glEnableVertexAttribArray(uv); glEnableVertexAttribArray(col);
+    glVertexAttribPointer(pos, 3, GL_FLOAT, GL_FALSE, sizeof(B), (void*)0); glVertexAttribPointer(col, 4, GL_UNSIGNED_BYTE, GL_TRUE, sizeof(B), (void*)12); glVertexAttribPointer(uv, 2, GL_FLOAT, GL_FALSE, sizeof(B), (void*)16); glDrawArrays(GL_TRIANGLES, 0, seaBlocks * 6); glDisable(GL_BLEND);
     glDisableVertexAttribArray(col); ui(); GLenum e = firstError(); if (e && !err) { err = e; printf("GL error 0x%X in frame %d\n", e, f); }
     if (f == frames - 1) save(out);
     swap(d, surf, f);

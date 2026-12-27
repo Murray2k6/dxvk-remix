@@ -66,7 +66,7 @@ struct GpuFrame {
 static_assert(sizeof(GpuSurface) == 80 && sizeof(GpuMaterial) == 128 && sizeof(GpuLight) == 96, "std430 layouts");
 
 enum : uint32_t { kNoTexture = 0xffffffffu, kAlphaOpaque = 0, kAlphaTest = 1, kAlphaBlend = 2, kAlphaAdditive = 3,
-                  kMatClampU = 4, kMatClampV = 8, kMatAlbedoLinear = 16, kMatNearest = 32, kMatUnlit = 64, kMatGlow = 128,
+                  kMatClampU = 4, kMatClampV = 8, kMatAlbedoLinear = 16, kMatNearest = 32, kMatUnlit = 64, kMatGlow = 128, kMatPremultiplied = 256,
                   kMaskWorld = 1, kMaskSky = 2, kMaskAdditive = 4, kMaskEye = 16 /* what the eye's own rays look for */, kMaskNumos = 8 /* what every NUMOS ray looks for */, kFlagHasSky = 1, kFlagHasAdditive = 2, kFlagReset = 4, kFlagNumos = 8, kModeDirect = 1, kModeIndirect = 2, kModeRoulette = 4, kModeWhite = 8 };
 
 struct InstanceInput {

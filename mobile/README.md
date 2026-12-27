@@ -10,14 +10,14 @@ Path tracing for Android games through the Remix Plus API. It lives in this fold
 
 ![The same program without and with the wrapper](docs/compare.png)
 
-Status: 0.7.3, a test build. A game on a phone with a Snapdragon 8 Gen 3 and a PSP game in PPSSPP have run with ray tracing, and both pictures had errors that later versions address. The fixes have not been confirmed on a phone. The wrapper was tested on Linux, where Mesa drew the games and a software Vulkan driver traced them, through the same layer entry points Android calls.
+Status: 0.7.8, a test build. A game on a phone with a Snapdragon 8 Gen 3 and a PSP game in PPSSPP have run with ray tracing, and both pictures had errors that later versions address. The fixes have not been confirmed on a phone. The wrapper was tested on Linux, where Mesa drew the games and a software Vulkan driver traced them, through the same layer entry points Android calls.
 
 ## What it needs
 
 - A phone with Vulkan. GPUs with ray tracing hardware (`VK_KHR_ray_query`: Adreno 740, Immortalis-G715, Xclipse 920 and newer) are much faster. All others trace in software, at a resolution that is lowered until it runs. [Which devices work](docs/Compatibility.md) has a list, and the app opens it too.
 - For the Numos sky: Vulkan 1.2 and a GPU that can write enough image formats. Others keep the simple sky, and the menu says what is missing.
 - Android 13 or later is the safe choice. The layer interface exists since Android 10. Ray tracing hardware and the Numos sky need Vulkan 1.2, which older versions may not offer.
-- A game that renders with OpenGL ES 2 or 3. **Vulkan games are not covered.** Many Unity and Unreal games use Vulkan; a build of your own can be switched to GLES.
+- A game that renders with OpenGL ES 2 or 3. **Games that only have Vulkan are not covered.** Unity games and PPSSPP that have both are [sent to OpenGL ES](docs/Vulkan.md) by themselves. A build of your own can be switched to GLES.
 - A game that lets Android load the wrapper. The app takes care of that by installing a changed copy. A debuggable build of your own works without a change, see "Without the app".
 
 Change only games you are allowed to change, and keep changed copies away from online matches.
@@ -56,7 +56,7 @@ After an update of the app, games that already have Remix Plus show **Update**. 
 
 ## The menu
 
-Tap the tab on the screen edge to slide the Remix menu in. Drag the tab to move it, also to the other side. Settings apply while the game runs.
+Tap the tab on the screen edge to slide the Remix menu in. Drag the tab to move it, also to the other side. The open menu moves too: drag it by its top bar, or tap the arrows there to send it to the other side. It remembers its place. Settings apply while the game runs.
 
 ![The touch menu](docs/menu.png)
 
@@ -131,7 +131,7 @@ Set `mobile.logDraws = True` in `remix_mobile.conf` and follow the log.
 | What you see | What to do |
 | :-- | :-- |
 | No change, `ray tracing is off` | The next words name what the GPU lacks. |
-| No change, no log at all | The game uses Vulkan, or is not debuggable. |
+| No change, no log at all | The game uses Vulkan (see [docs/Vulkan.md](docs/Vulkan.md)), or is not debuggable. |
 | `matrices none by name` | Put the uniform names from the log into `mobile.matrix.*`. Unity, Three.js, Cocos, libGDX and the common `uMVPMatrix` styles are recognised. |
 | Wrong picture on surfaces | The wrapper reads the game's shaders to find the color texture and its coordinates. The report from the menu says what it found, after `read:`. Name the right sampler in `mobile.albedoSamplers` when it chose another one. |
 | UI missing or inside the scene | The UI uses a perspective camera. Mark its textures as UI on the menu's Textures page. |
@@ -141,9 +141,14 @@ Set `mobile.logDraws = True` in `remix_mobile.conf` and follow the log.
 | Stretched picture, the game's display is gone | `mobile.pictureInScene = True` |
 | Objects scattered or bent | `mobile.matrix.transposed = True`. If they are upside down or beside their place, the shader may place the picture itself: `mobile.matrix.viewport` |
 | The ground is missing or far away, other objects are in place | `mobile.movingOrigin = True` |
+| Parts of an object are in the same place | `mobile.matrix.perVertex = True` |
+| Water or glass is too dark | `mobile.premultipliedAlpha = True` |
+| Water is missing | `mobile.shaderOpacity = True` |
+| All blocks are one texture on the Textures page | `mobile.blockTextures = 16`, the number of blocks across the sheet |
 | The number of meshes keeps growing | `mobile.streamedMeshes = True` |
 | `unknown name gl_ClipDistance` | `mobile.readClipDistances = True` |
 | Objects without a texture are white | `mobile.materialColors = True`, and the uniform's name in `mobile.materialColorNames` |
+| The game closes at once in an emulator on a PC | [docs/Emulators.md](docs/Emulators.md) |
 | Too slow | Lower `rtx.resolutionScale`. The picture stays sharp, because `mobile.fullDetail` keeps textures and edges in the size of the screen. Then `rtx.pathMaxBounces = 0`, then try `mobile.skipRaster = True`. Without ray tracing hardware that turns full detail off. |
 
 The switches from the stretched picture to the white objects are off for every game, and also in the menu under Stats, How this game draws. When you know what a game needs, add a file for it to [`games/`](games): [docs/Profiling.md](docs/Profiling.md#a-fix-for-one-game).

@@ -741,12 +741,12 @@ struct ShaderReader::Impl {
   // Everything that one run of both shaders tells.
   struct Run { Value color; std::vector<Fetch> fetches; bool discarded = false, maybe = false; uint64_t discardDeps = 0; };
 
-  Run run(const Uniforms& uniforms, std::vector<std::string>& names, const std::string& attribute, int component, double amount, const Sampled* textures) const {
+  Run run(const Uniforms& uniforms, std::vector<std::string>& names, const std::string& attribute, int component, double amount, const Sampled* textures, bool far = false) const {
     Machine v(vertex, uniforms, names);
     for (const Global& g : vertex.globals) if (g.role == Global::In) {
       Value a = v.zero(g.type); std::string s; for (char c : g.name) s += char(std::tolower(static_cast<unsigned char>(c)));
       const bool position = s.find("pos") != std::string::npos || s.find("vertex") != std::string::npos, color = s.find("color") != std::string::npos || s.find("colour") != std::string::npos, normal = s.find("normal") != std::string::npos;
-      if (g.type.base == Type::Float && !g.type.array) { if (color) for (double& x : a.v) x = 1; else if (normal) { a.v[1] = 0.8; a.v[2] = 0.6; } else if (position) { a.v[0] = 0.31; a.v[1] = 0.23; a.v[2] = 0.17; } if (g.type.rows == 4 && !color) a.v[3] = position ? 1 : 0; }
+      if (g.type.base == Type::Float && !g.type.array) { if (color) for (double& x : a.v) x = 1; else if (normal) { a.v[1] = 0.8; a.v[2] = 0.6; } else if (position) { a.v[0] = 0.31; a.v[1] = 0.23; a.v[2] = 0.17; if (far) { a.v[0] = 1e7; a.v[1] = -3.6e6; } } if (g.type.rows == 4 && !color) a.v[3] = position ? 1 : 0; }
       if (g.name == attribute && component >= kDim) { a.v[0] = a.v[1] = a.v[2] = 0.3; a.v[3] += component > kDim ? amount : 0; } else if (g.name == attribute) a.v[component] += amount;
       v.globals[g.name] = a;
     }
@@ -774,6 +774,14 @@ std::shared_ptr<ShaderReader> ShaderReader::open(const std::string& vertex, cons
     Parser(Preprocessor().run(vertex), r->m->vertex).run(); Parser(Preprocessor().run(fragment), r->m->fragment).run();
     return r;
   } catch (const std::exception& e) { if (problem) *problem = e.what(); return nullptr; }
+}
+
+int ShaderReader::element(const Uniforms& uniforms, const std::string& attribute, double value, const std::string& matrices) const {
+  std::vector<std::string> names; Machine v(m->vertex, uniforms, names);
+  for (const Global& g : m->vertex.globals) if (g.role == Global::In) { Value a = v.zero(g.type); if (g.name == attribute) a.v[0] = value; v.globals[g.name] = a; }
+  v.run(); int found = -1;
+  for (const std::string& n : names) if (n.size() > matrices.size() + 1 && !n.compare(0, matrices.size(), matrices) && n[matrices.size()] == '[') { if (found >= 0) return -1; found = std::atoi(n.c_str() + matrices.size() + 1); }
+  return found;
 }
 
 bool ShaderReader::moved(const Uniforms& uniforms, const std::string& position, const std::string& matrix, double by[3], std::vector<std::string>& names) const {
@@ -856,6 +864,10 @@ ShaderFacts ShaderReader::read(const Uniforms& uniforms, const std::string& pref
     const Impl::Run faint = m->run(uniforms, names, color, 3, -0.9, &lit);
     out.bakedLight = tints && !differs(full.color, faint.color, 3, 4) && !faint.discarded
       && differs(m->run(uniforms, names, color, Impl::kDim, 0, &lit).color, m->run(uniforms, names, color, Impl::kDim + 1, -0.9, &lit).color, 0, 3);
+    // The opacity can depend on the angle of view. A vertex very far away has the same angle wherever the camera is, and most surfaces are seen flat.
+    if (const Impl::Run none = m->run(uniforms, names, color, 3, -1, &lit, true), all = m->run(uniforms, names, color, 3, 0, &lit, true); !((none.color.lost | all.color.lost) >> 3 & 1) && std::isfinite(none.color.v[3]) && std::isfinite(all.color.v[3])) {
+      out.opacity[0] = float(std::min(std::max(none.color.v[3], 0.0), 1.0)); out.opacity[1] = float(std::min(std::max(all.color.v[3], 0.0), 1.0));
+    }
     out.vertexColor = tints; out.vertexAlpha = differs(full.color, faint.color, 3, 4) || faint.discarded != full.discarded || faint.maybe;
   }
   for (size_t i = 0; i < names.size(); ++i) if (deps & (1ull << std::min<size_t>(i, 63))) out.uniforms.push_back(names[i]);

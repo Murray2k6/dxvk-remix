@@ -8,7 +8,7 @@ jobs:
   emulator:
     runs-on: ubuntu-latest
     timeout-minutes: 45
-    strategy: { fail-fast: false, matrix: { include: [{ game: translated, device: new }] } }
+    strategy: { fail-fast: false, matrix: { include: [{ game: ppsspp-2_0_2, device: new }] } }
     # All of them: strategy: { fail-fast: false, matrix: { game: [luanti, ppsspp-2_0_2, ppsspp-1_20_4], device: [new], include: [{ game: ppsspp-2_0_2, device: older }, { game: ppsspp-2_0_2, device: budget }] } }
     env:
       GH_TOKEN: ${{ github.token }}
@@ -48,7 +48,7 @@ jobs:
           cmake -S . -B build -G Ninja -DCMAKE_TOOLCHAIN_FILE="$ANDROID_NDK_LATEST_HOME/build/cmake/android.toolchain.cmake" -DANDROID_ABI=x86_64 -DANDROID_PLATFORM=android-29 -DANDROID_STL=c++_static -DCMAKE_BUILD_TYPE=Release -DSLANGC="$(python3 tools/get_slang.py "$RUNNER_TEMP")" > /dev/null; cmake --build build --target RemixPlusMobile 2>&1 | tail -5
           tools/tracy/get-tracy.sh "$RUNNER_TEMP/tracy" 2>&1 | tail -1
           # The same app, with the emulator's processor type in the place of arm64
-          sed -i 's/"arm64-v8a"/"x86_64"/g' app/src/remixplus/mobile/app/*.java; sed -i 's/for abi in arm64-v8a armeabi-v7a/for abi in x86_64/' app/build_apk.sh; mkdir -p libs/x86_64; cp build/libRemixPlusMobile.so libs/x86_64/
+          sed -i 's/"arm64-v8a"/"x86_64"/g; s/abi.startsWith("x86")/false/' app/src/remixplus/mobile/app/*.java; sed -i 's/for abi in arm64-v8a armeabi-v7a/for abi in x86_64/' app/build_apk.sh; mkdir -p libs/x86_64; cp build/libRemixPlusMobile.so libs/x86_64/
           export PATH="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1):$PATH" ANDROID_JAR="$(ls -d "$ANDROID_HOME"/platforms/android-[0-9]* | sort -V | tail -1)/android.jar"
           app/build_apk.sh libs throwaway.p12 throwaway ../app.apk 2>&1 | tail -3
       - name: PPSSPP, from its own site

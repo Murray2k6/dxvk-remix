@@ -28,6 +28,16 @@ if cmp -s "$out/paced.ppm" "$out/unity-raster.ppm"; then echo "nothing was trace
 # Every box has a texture that arrives in another way, or a shader that flips, turns or seems to cut it. Each must keep its hue, and the
 # bright and dark corners must stay where the game's own picture has them.
 "$build/shader_reader_test"
+# The Vulkan layer: what is not a game keeps Vulkan. A game with OpenGL ES gets there on every start, one without gets Vulkan on the third.
+vk="$out/vulkan"; rm -rf "$vk"; mkdir -p "$vk"; cp "$build/libVkLayer_RemixPlus.so" "$vk/"
+echo 'int unity;' | cc -shared -x c - -o "$vk/libunity.so"
+echo '{"file_format_version":"1.1.2","layer":{"name":"VK_LAYER_remixplus_mobile","type":"GLOBAL","library_path":"./libVkLayer_RemixPlus.so","api_version":"1.3.0","implementation_version":"1","description":"Remix Plus Mobile"}}' > "$vk/layer.json"
+vulkan() { VK_LAYER_PATH="$vk" VK_INSTANCE_LAYERS=VK_LAYER_remixplus_mobile REMIX_MOBILE_VULKAN_MARK="${mark-$vk/mark}" "$build/vulkan_layer_test" "$@" 2> "$vk/log"; }
+vulkan
+got=$(for i in 1 2 3 4; do vulkan Unity; done; rm "$vk/mark"; for i in 1 2 3 4; do vulkan PPSSPP; rm -f "$vk/mark"; done; mark=/nowhere/mark vulkan Unity
+  LD_PRELOAD="$vk/libunity.so" vulkan "A name of its own"; rm "$vk/mark"; LD_PRELOAD="$vk/libunity.so" vulkan ANGLE)
+[ "$(echo $got)" = "opengl opengl vulkan vulkan opengl opengl opengl opengl vulkan opengl vulkan" ] || { echo "vulkan layer WRONG: $(echo $got)"; exit 1; }
+echo "vulkan layer: games go to OpenGL ES, those without it get Vulkan back"
 rm -rf "$out/usd"; mkdir -p "$out/usd"; "$build/usd_test" "$(cd "$(dirname "$0")/usd" && pwd)" "$(cd "$out/usd" && pwd)"
 "$build/gles_demo" textures 24 "$out/textures-raster.ppm"
 REMIX_MOBILE_CONF="$out/remix_mobile.conf" LD_PRELOAD="$build/libRemixPlusMobilePreload.so" "$build/gles_demo" textures 24 "$out/textures-traced.ppm"
@@ -80,19 +90,49 @@ for name, hue in (('red', 0.0), ('blue', 0.63)):
 print('emulator: bars, display and colors are right' if not bad else 'emulator WRONG\n' + '\n'.join(bad)); sys.exit(bool(bad))
 PY
 done; unset REMIX_DEMO_PIXELS
+# A finger opens the menu and moves it by its top bar. After a restart it is there again, and the button takes it to the other side.
+menu() { REMIX_DEMO_PACE=25 REMIX_DEMO_TOUCH="$1" REMIX_MOBILE_CONF="$out/menu.conf" LD_PRELOAD="$build/libRemixPlusMobilePreload.so" "$build/gles_demo" mvp 24 "$out/menu.ppm" > /dev/null 2>&1; got=$(grep menuButton "$out/menu.conf"); echo "menu: $got"; [ "$got" = "mobile.menuButton = $2" ]; }
+printf "rtx.resolutionScale = 0.5\nmobile.menuButton = right, 0.38\n" > "$out/menu.conf"
+menu "3 tap 0.985 0.4; 14 down 0.60 0.06; 15 move 0.55 0.07; 16 move 0.45 0.07; 17 move 0.40 0.07; 18 up 0.40 0.07" "right, 0.38, 0.57"
+menu "3 tap 0.985 0.4; 14 down 0.6 0.8; 15 move 0.6 0.5; 16 up 0.6 0.5; 18 tap 0.575 0.08" "left, 0.38"
+menu "3 tap 0.015 0.4; 14 down 0.10 0.06; 15 move 0.3 0.07; 16 move 0.60 0.07; 17 up 0.60 0.07" "right, 0.38"
 # A block world that the game draws around a point near the player. Without the setting from games/, the ground is somewhere else.
 "$build/gles_demo" blocks 24 "$out/blocks-raster.ppm"
 for on in "" "mobile.movingOrigin = False"; do
   printf "rtx.resolutionScale = 1\nmobile.syncPresent = True\nmobile.autoResolution = 0\n$on\n" > "$out/blocks.conf"
   REMIX_MOBILE_GAME=com.candyrufusgames.survivalcraft2trial.remixplus REMIX_MOBILE_CONF="$out/blocks.conf" LD_PRELOAD="$build/libRemixPlusMobilePreload.so" "$build/gles_demo" blocks 24 "$out/blocks-traced${on:+-off}.ppm"
 done
-python3 - "$out/blocks-raster.ppm" "$out/blocks-traced.ppm" "$out/blocks-traced-off.ppm" <<'PY'
+# Each block of the sheet has a name of its own that stays the same, so one of them can be left out. This one is the dirt.
+printf "rtx.resolutionScale = 1\nmobile.syncPresent = True\nmobile.autoResolution = 0\nmobile.logDraws = True\nrtx.ignoreTextures = 0xCDF88086C6E015E5\n" > "$out/blocks.conf"
+REMIX_MOBILE_GAME=com.candyrufusgames.survivalcraft2trial.remixplus REMIX_MOBILE_CONF="$out/blocks.conf" LD_PRELOAD="$build/libRemixPlusMobilePreload.so" "$build/gles_demo" blocks 40 "$out/blocks-traced-tag.ppm" 2> "$out/blocks.txt"
+[ "$(grep -c 'of a sheet' "$out/blocks.txt")" = 3 ]
+python3 - "$out/blocks-raster.ppm" "$out/blocks-traced.ppm" "$out/blocks-traced-off.ppm" "$out/blocks-traced-tag.ppm" <<'PY'
 import sys
-game, on, off = (open(f, 'rb').read()[-640 * 360 * 3:] for f in sys.argv[1:])
+game, on, off, tag = (open(f, 'rb').read()[-640 * 360 * 3:] for f in sys.argv[1:])
 grass = [i for i in range(0, len(game), 3) if game[i + 1] > 1.4 * max(game[i], game[i + 2]) and game[i + 1] > 60]
 def share(d): return sum(d[i + 1] > 1.15 * d[i] for i in grass) / len(grass)
-print(f'block world: {share(on):.0%} of the grass is where the game has it, {share(off):.0%} without the setting'); sys.exit(share(on) < 0.95 or share(off) > 0.2)
+print(f'block world: {share(on):.0%} of the grass is where the game has it, {share(off):.0%} without the setting')
+# The sails are parts of one draw with a matrix each, and the water is see-through.
+sails = [i for i in range(640 * 30 * 3, 640 * 70 * 3, 3) if min(game[i], game[i + 2]) > 3 * game[i + 1] + 40]
+water = [i for i in range(640 * 200 * 3, len(game), 3) if game[i + 2] > 1.3 * game[i] and game[i + 1] > 1.2 * game[i]]
+def right(at, test): return sum(test(on[i:i + 3]) for i in at) / max(len(at), 1)
+seen = right(sails, lambda p: min(p[0], p[2]) > 1.5 * p[1]), right(water, lambda p: p[2] > 1.4 * p[0])
+print(f'block world: {seen[0]:.0%} of the sails and {seen[1]:.0%} of the water are right'); dirt = [i for i in range(640 * 100 * 3, len(game), 3) if game[i] > 1.2 * game[i + 1] and game[i + 1] > 1.2 * game[i + 2] and game[i] < 160]
+gone = sum(max(abs(on[i + k] - tag[i + k]) for k in range(3)) > 12 for i in dirt) / max(len(dirt), 1); print(f'block world: with a tag on the dirt, {gone:.0%} of it changes and {share(tag):.0%} of the grass is still there')
+sys.exit(share(on) < 0.95 or share(off) > 0.2 or min(seen) < 0.95 or min(len(sails), len(water)) < 500 or gone < 0.8 or share(tag) < 0.9)
 PY
+# As in a PC emulator that translates the game: the calls are caught in the game itself, and the picture has to be the same.
+printf "rtx.resolutionScale = 1\nmobile.syncPresent = True\nmobile.autoResolution = 0\n" > "$out/translated.conf"
+for scene in unity mvp textures; do
+  REMIX_MOBILE_CONF="$out/translated.conf" LD_PRELOAD="$build/libRemixPlusMobilePreload.so" "$build/gles_demo" $scene 24 "$out/translated-off.ppm"
+  REMIX_MOBILE_TRANSLATED=1 REMIX_MOBILE_CONF="$out/translated.conf" LD_PRELOAD="$build/libRemixPlusMobilePreload.so" "$build/gles_demo" $scene 24 "$out/translated-on.ppm" 2> "$out/translated.txt"; cat "$out/translated.txt"
+  grep -q "calls caught in the game" "$out/translated.txt"
+  python3 - $scene "$out/translated-off.ppm" "$out/translated-on.ppm" <<'PY'
+import sys
+a, b = (open(f, 'rb').read()[-640 * 360 * 3:] for f in sys.argv[2:])
+off = max(abs(x - y) for x, y in zip(a, b)); print(f'{sys.argv[1]} through a translator: the largest difference is {off} of 255'); sys.exit(off > 6)
+PY
+done
 # A quarter of the size, with and without the surfaces in full detail. Both are compared with the full size.
 for sky in 0 1 soft; do
 if [ $sky = soft ]; then export REMIX_MOBILE_SOFT=1; fi

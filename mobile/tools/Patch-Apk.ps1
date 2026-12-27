@@ -71,7 +71,7 @@ if ($data) {
   $x = Phone shell ('if [ -d /sdcard/Android/obb/{old} ]; then mkdir -p {new} && cp -r /sdcard/Android/obb/{old}/. {new}/ && cd {new} && for f in *.{old}.obb; do if [ -f $f ]; then mv $f ${f%.{old}.obb}.{id}.obb; fi; done; fi'.Replace('{new}', $obb).Replace('{old}', $original).Replace('{id}', $package))
   if (-not $x.Ok) { throw $x.Text }
 }
-foreach ($s in @('enable_gpu_debug_layers', '1'), @('gpu_debug_app', $package), @('gpu_debug_layers_gles', 'libRemixPlusMobile.so')) { $x = Phone shell settings put global $s[0] $s[1]; if (-not $x.Ok) { throw $x.Text } }
+foreach ($s in @('enable_gpu_debug_layers', '1'), @('gpu_debug_app', $package), @('gpu_debug_layers_gles', 'libRemixPlusMobile.so'), @('gpu_debug_layers', $(if ((Phone shell getprop ro.product.cpu.abilist).Text -match 'x86') { '""' } else { 'VK_LAYER_remixplus_mobile' }))) { $x = Phone shell settings put global $s[0] $s[1]; if (-not $x.Ok) { throw $x.Text } }
 $activity = (Phone shell cmd package resolve-activity --brief $package).Text -split "`n" | Select-Object -Last 1
 $start = @('shell', 'am', 'start', '-n', $activity.Trim()); if ($engine -eq 'Unity') { $start += @('-e', 'unity', '-force-gles') }
 $x = Phone @start; if (-not $x.Ok) { throw $x.Text }
