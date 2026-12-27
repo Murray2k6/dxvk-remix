@@ -35,6 +35,10 @@ public:
   // color: the attribute that holds the vertex color, or empty.
   ShaderFacts read(const Uniforms& uniforms, const std::string& preferred, const std::string& color, const std::function<int(const std::string&)>& nameScore) const;
 
+  // How far the vertex shader moves the position attribute before it multiplies it with the uniform matrix. Returns false when it does
+  // anything else with it. uniforms: what the answer depends on.
+  bool moved(const Uniforms& uniforms, const std::string& position, const std::string& matrix, double by[3], std::vector<std::string>& names) const;
+
 private:
   ShaderReader();
   struct Impl; std::unique_ptr<Impl> m;

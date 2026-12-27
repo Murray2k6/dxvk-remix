@@ -33,7 +33,7 @@
 #include <GLES3/gl32.h>
 #include <GLES2/gl2ext.h>
 
-constexpr const char* kWrapperVersion = "0.7.2";
+constexpr const char* kWrapperVersion = "0.7.3";
 namespace rpm { void logf(const char* fmt, ...) __attribute__((format(printf, 1, 2))); void markPosedMesh(remixapi_MeshHandle mesh); bool canPresentWithin(uint32_t milliseconds); }
 namespace rpm { uint64_t frameWithoutDetail(); }
 using rpm::logf;
@@ -118,6 +118,7 @@ struct Program {
   std::string vertexSource, fragmentSource, readProblem; std::shared_ptr<rpm::ShaderReader> reader; bool opened = false;
   uint64_t mark = 0;                                                  // names the program in the texture lists, for draws without a texture
   rpm::ShaderFacts facts; uint64_t factsKey = 0; std::map<uint64_t, rpm::ShaderFacts> readBefore; std::map<std::string, int> attributes; std::unordered_map<std::string, int> uniformByName; int uvAt[2] = { 0, 1 }; uint64_t askAgain = 0; int asked = 0;
+  bool moves = false; double movedBy[3] = {}; uint64_t movedKey = 0; std::vector<std::string> movedUniforms;   // with mobile.movingOrigin
   Program() { std::fill(std::begin(role), std::end(role), -1); }
 };
 // Buffers, textures and programs belong to a context and those that share with it. Another context uses the same numbers for its own.
@@ -147,7 +148,7 @@ struct Record {
 struct Config {
   bool enable = true, menu = true, rayTracing = true, skipRaster = false, logDraws = false, dumpTextures = false, captureSkinned = true, autoSky = true, vertexColors = true;
   // For single games. games/ turns them on, so that no other game changes.
-  bool streamedMeshes = false, pictureInScene = false, readClipDistances = false, transposed = false, materialColors = false;
+  bool streamedMeshes = false, pictureInScene = false, readClipDistances = false, transposed = false, materialColors = false, movingOrigin = false;
   int textureSize = 512, texturesPerFrame = 8, evictFrames = 240, skinnedVertexLimit = 65536;
   std::vector<std::string> names[kRoles], albedoSamplers, materialColorNames, viewport; std::unordered_set<uint64_t> uiTextures;
   std::vector<std::pair<std::string, std::string>> runtime; std::string path, folder, menuButton = "right, 0.38";
@@ -195,7 +196,7 @@ std::vector<std::string> split(const std::string& s) { std::vector<std::string> 
 bool* boolSetting(const std::string& k) {
   Config& c = g_config; static const std::unordered_map<std::string, bool*> t = { { "mobile.enable", &c.enable }, { "mobile.menu", &c.menu }, { "mobile.skipRaster", &c.skipRaster }, { "mobile.logDraws", &c.logDraws }, { "mobile.dumpTextures", &c.dumpTextures },
     { "mobile.captureSkinned", &c.captureSkinned }, { "mobile.autoSky", &c.autoSky }, { "mobile.vertexColors", &c.vertexColors },
-    { "mobile.streamedMeshes", &c.streamedMeshes }, { "mobile.pictureInScene", &c.pictureInScene }, { "mobile.readClipDistances", &c.readClipDistances }, { "mobile.matrix.transposed", &c.transposed }, { "mobile.materialColors", &c.materialColors } };
+    { "mobile.streamedMeshes", &c.streamedMeshes }, { "mobile.pictureInScene", &c.pictureInScene }, { "mobile.readClipDistances", &c.readClipDistances }, { "mobile.matrix.transposed", &c.transposed }, { "mobile.materialColors", &c.materialColors }, { "mobile.movingOrigin", &c.movingOrigin } };
   auto it = t.find(k); return it == t.end() ? nullptr : it->second;
 }
 struct IntSetting { int* value; int low, high; };
@@ -541,6 +542,24 @@ bool readMatrices(const Program& p, Record& r) {
   else return false;
   if (r.hasViewProj && !isPerspective(r.viewProj)) return false;
   return isPerspective(r.clip);
+}
+
+// Some games keep their world far from zero and draw it around a point near the player, which their shader subtracts. The view-projection
+// matrix belongs to that point. This makes it one for the world itself, so that the ground stays where it is when the point moves on.
+void followOrigin(GLuint id, Program& p, Record& r) {
+  if (!r.hasViewProj || r.hasViewAndProj || p.role[kViewProj] < 0 || p.role[kWorld] >= 0 || p.role[kMvp] >= 0 || !p.reader) return;
+  auto keyNow = [&] { uint64_t key = 0x6f726967ull; for (const std::string& u : p.movedUniforms) { float v[16] = {}; uniformValue(id, p, u, v, 16); key = hashBytes(v, sizeof(v), key); } return key; };
+  if (!p.movedKey || keyNow() != p.movedKey) {
+    std::string position; for (auto& [name, loc] : p.attributes) if (loc == p.position) position = name;
+    const bool first = !p.movedKey; p.moves = false; p.movedUniforms.clear();
+    try { p.moves = p.reader->moved([&](const std::string& n, float* out, int count) { return uniformValue(id, p, n, out, count); }, position, p.uniforms[size_t(p.role[kViewProj])].name, p.movedBy, p.movedUniforms); }
+    catch (const std::exception& e) { if (g_config.logDraws) logf("program %u: its origin was not found: %s", id, e.what()); }
+    p.movedKey = keyNow();
+    if (first) { p.about += p.moves ? "; drawn around a point that moves" : "; no moving origin"; if (g_config.logDraws) logf("program %u: moved by %g %g %g", id, p.movedBy[0], p.movedBy[1], p.movedBy[2]); }
+  }
+  if (!p.moves) return;
+  for (int k = 0; k < 4; ++k) r.viewProj[12 + k] = float(p.movedBy[0] * double(r.viewProj[k]) + p.movedBy[1] * double(r.viewProj[4 + k]) + p.movedBy[2] * double(r.viewProj[8 + k]) + double(r.viewProj[12 + k]));
+  std::memcpy(r.clip, r.viewProj, 64);
 }
 
 // ---------------------------------------------------------------- geometry
@@ -1255,7 +1274,8 @@ bool onDraw(const DrawCall& d) {
   if (d.instances > 1) { ++g_stats.instanced; left(kInstanced); return true; }
   if (p.position < 0) { ++g_stats.noPosition; left(kNoPosition); return true; }
 
-  understand(c.program, p); r.texture = p.sampler >= 0 ? textureAt(p.sampler) : 0; r.mark = p.mark;
+  understand(c.program, p); if (g_config.movingOrigin) followOrigin(c.program, p, r);
+  r.texture = p.sampler >= 0 ? textureAt(p.sampler) : 0; r.mark = p.mark;
   r.blend = c.blend && !(c.src == GL_ONE && c.dst == GL_ZERO); r.src = c.src; r.dst = c.dst; r.cutout = p.facts.cutoutKnown ? p.facts.cutout : p.cutout; r.alphaRef = p.facts.cutout ? p.facts.alphaRef : 0.5f; r.doubleSided = !c.cull; r.sky = g_config.autoSky && !c.depthMask && !r.blend;
   if (r.blend && c.dst == GL_ZERO) r.blend = false;
   r.front = c.front && c.clearedFbo == c.drawFbo;

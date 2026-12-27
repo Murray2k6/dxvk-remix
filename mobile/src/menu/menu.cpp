@@ -310,6 +310,7 @@ void readingSection() {
     onOff("mobile.pictureInScene", "Display drawn into the scene", "Turn this on if the picture is stretched, or the game's own display is gone.");
     onOff("mobile.streamedMeshes", "New geometry every frame", "Turn this on if the number of meshes above keeps growing, or objects flicker.");
     onOff("mobile.matrix.transposed", "Matrices in rows", "Turn this on if objects are scattered or bent.");
+    onOff("mobile.movingOrigin", "World around the player", "Turn this on if the ground is missing or far away, and other objects are where they belong.");
     onOff("mobile.readClipDistances", "Shaders that clip", "Turn this on if surfaces have wrong textures, and the shader log says gl_ClipDistance.");
     onOff("mobile.materialColors", "Colors from the material", "Turn this on if objects without a texture are white. It needs mobile.materialColorNames in the settings file."); endSection();
   }

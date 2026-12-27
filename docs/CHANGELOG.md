@@ -30,6 +30,12 @@ Entry format:
 
 ## 2026-12-26
 
+### Remix Plus Mobile 0.7.3: the ground of games that draw around the player
+Some games keep their world far from zero, and their shader subtracts a point near the player from it. The wrapper did not, so the ground was somewhere else while other objects were in place. Now it runs the game's shader to find how far the ground is moved, and makes one camera for all.
+- Options: added `mobile.movingOrigin` (default off; on in the settings file of the two versions of the block game that needs it, and in the menu under Stats).
+- Checked with a stand-in scene: all of its grass is where the game draws it, and none without the option. No other test game changed. Not confirmed in the game itself or on a phone yet.
+- Commits: the commit that adds this entry.
+
 ### Remix Plus Mobile 0.7.2: full detail at a low resolution
 Below 100%, the whole picture was traced small and stretched, so textures blurred and edges had steps. Now only the light has the low resolution. One more ray per pixel of the screen finds the surface and its texture, and takes the light of the traced pixels that show the same surface. Phones without ray tracing hardware are too slow for that ray, so there the game's own picture of the same moment tells where edges are and what the textures look like.
 - Options: added `mobile.fullDetail` (default on, because a low resolution is what every phone runs at, and it is in the menu under Quality). `rtx.resolutionScale` on phones is now 0.35 with ray tracing hardware when nobody chose a value (was 0.5), and still 0.5 without.

@@ -396,6 +396,7 @@ public:
 
   std::unordered_map<std::string, Value> globals; std::vector<Fetch> fetches; const Sampled* textures = nullptr;
   bool discarded = false, maybeDiscarded = false; uint64_t discardDeps = 0;
+  std::string watched; Value multiplied;                                     // the vector that the shader multiplied with this matrix
 
   void run() {
     m_steps = 0;
@@ -584,7 +585,9 @@ private:
     case Node::Binary: {
       Value a = eval(*n.kids[0]);
       if (a.known() && ((n.text == "&&" && a.v[0] == 0) || (n.text == "||" && a.v[0] != 0))) { Value v = a; v.v[0] = n.text == "||"; return v; }
-      return binary(n.text, a, eval(*n.kids[1]));
+      const Value b = eval(*n.kids[1]);
+      if (!watched.empty() && n.text == "*" && a.type.cols == 4 && b.count() == 4 && uniformPath(*n.kids[0], path, t) && path == watched) multiplied = b;
+      return binary(n.text, a, b);
     }
     case Node::Call: return call(n);
     default: fail("an expression that is a statement");
@@ -771,6 +774,23 @@ std::shared_ptr<ShaderReader> ShaderReader::open(const std::string& vertex, cons
     Parser(Preprocessor().run(vertex), r->m->vertex).run(); Parser(Preprocessor().run(fragment), r->m->fragment).run();
     return r;
   } catch (const std::exception& e) { if (problem) *problem = e.what(); return nullptr; }
+}
+
+bool ShaderReader::moved(const Uniforms& uniforms, const std::string& position, const std::string& matrix, double by[3], std::vector<std::string>& names) const {
+  // The last vertex is off the axes, where anything that is not a plain move shows.
+  static constexpr double kAt[3][3] = { { 0, 0, 0 }, { 1, 2, 3 }, { -40, 7, 25 } };
+  for (int i = 0; i < 3; ++i) {
+    Machine v(m->vertex, uniforms, names); v.watched = matrix; bool found = false;
+    for (const Global& g : m->vertex.globals) if (g.role == Global::In) {
+      Value a = v.zero(g.type); if (g.name == position) { found = true; for (int k = 0; k < 3; ++k) a.v[k] = kAt[i][k]; a.v[3] = 1; }
+      v.globals[g.name] = a;
+    }
+    if (!found) return false;
+    v.run(); const Value& p = v.multiplied;
+    if (p.count() != 4 || !p.known() || std::fabs(p.v[3] - 1) > 1e-6) return false;
+    for (int k = 0; k < 3; ++k) { const double d = p.v[k] - kAt[i][k]; if (!i) by[k] = d; else if (!(std::fabs(d - by[k]) < 1e-4)) return false; }
+  }
+  return true;
 }
 
 ShaderFacts ShaderReader::read(const Uniforms& uniforms, const std::string& preferred, const std::string& color, const std::function<int(const std::string&)>& nameScore) const {
