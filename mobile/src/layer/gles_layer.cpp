@@ -1392,7 +1392,7 @@ void endFrame() {
   }
   g_lastRecords = g_records.size();
   // A mesh of a streaming game that was there for one frame only is a pose, and does not come back.
-  if (g_state == kRunning && g_config.streamedMeshes) for (auto it = g_meshes.begin(); it != g_meshes.end();) {
+  if (g_state == kRunning && (g_config.streamedMeshes || g_mirror.on)) for (auto it = g_meshes.begin(); it != g_meshes.end();) {
     if (it->second.used == it->second.born && it->second.born && it->second.used + 2 < g_frame) { if (it->second.handle) g_remix.DestroyMesh(it->second.handle); it = g_meshes.erase(it); } else ++it;
   }
   const uint64_t keep = uint64_t(g_config.evictFrames);

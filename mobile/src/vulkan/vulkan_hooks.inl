@@ -13,8 +13,13 @@ RPM_VK(VkResult, MapMemory, VkDevice h, VkDeviceMemory m, VkDeviceSize offset, V
   *out = o->map + offset; return VK_SUCCESS;
 }
 RPM_VK(void, UnmapMemory, VkDevice h, VkDeviceMemory m) { RPM_DEVICE(h); if (Memory* o = find(d.memory, m); !o || !o->map) d.n.UnmapMemory(h, m); }
-RPM_VK(VkResult, CreateBuffer, VkDevice h, const VkBufferCreateInfo* i, const VkAllocationCallbacks* a, VkBuffer* out) { RPM_DEVICE(h); const VkResult r = d.n.CreateBuffer(h, i, a, out); if (r == VK_SUCCESS) { Buffer& b = d.buffers[*out] = {}; b.serial = ++g_serial; b.size = i->size; b.usage = i->usage; } return r; }
-RPM_VK(void, DestroyBuffer, VkDevice h, VkBuffer b, const VkAllocationCallbacks* a) { RPM_DEVICE(h); d.buffers.erase(b); d.n.DestroyBuffer(h, b, a); }
+RPM_VK(VkResult, CreateBuffer, VkDevice h, const VkBufferCreateInfo* i, const VkAllocationCallbacks* a, VkBuffer* out) { RPM_DEVICE(h); 
+  const bool made = (i->usage & VK_BUFFER_USAGE_STORAGE_BUFFER_BIT) && (i->usage & VK_BUFFER_USAGE_VERTEX_BUFFER_BIT); VkBufferCreateInfo own = *i; if (made) own.usage |= VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
+  const VkResult r = d.n.CreateBuffer(h, &own, a, out); if (r == VK_SUCCESS) { Buffer& b = d.buffers[*out] = {}; b.serial = ++g_serial; b.size = i->size; b.usage = i->usage; b.readBack = made; } return r;
+}
+RPM_VK(void, DestroyBuffer, VkDevice h, VkBuffer b, const VkAllocationCallbacks* a) { RPM_DEVICE(h); d.buffers.erase(b);
+  if (d.wanted.erase(b)) for (auto& r : d.readings) if (r.slot.busy) { d.n.WaitForFences(h, 1, &r.slot.fence, VK_TRUE, 2000000000ull); }   // a copy of it can still run
+  d.n.DestroyBuffer(h, b, a); }
 void bound(Device& d, VkBuffer b, VkDeviceMemory m, VkDeviceSize offset) { if (Buffer* o = find(d.buffers, b)) { o->memory = m; o->offset = offset; } }
 RPM_VK(VkResult, BindBufferMemory, VkDevice h, VkBuffer b, VkDeviceMemory m, VkDeviceSize offset) { RPM_DEVICE(h); const VkResult r = d.n.BindBufferMemory(h, b, m, offset); if (r == VK_SUCCESS) bound(d, b, m, offset); return r; }
 RPM_VK(VkResult, BindBufferMemory2, VkDevice h, uint32_t n, const VkBindBufferMemoryInfo* i) { RPM_DEVICE(h); const VkResult r = d.n.BindBufferMemory2(h, n, i); if (r == VK_SUCCESS) for (uint32_t k = 0; k < n; ++k) bound(d, i[k].buffer, i[k].memory, i[k].memoryOffset); return r; }
@@ -174,7 +179,7 @@ void enterSubpass(Device& d, VkCommandBuffer, Commands& c, bool first) {
   if (p.hasColor && p.views.empty()) { p.screen = p.info->shown[s.colors[0]]; format = p.info->formats[s.colors[0]]; }
   // With several samples, the picture reaches the screen when the pass ends.
   if (p.hasColor && !p.screen) for (size_t i = 0; i < p.views.size(); ++i) if (View* v = find(d.views, p.views[i])) if (Image* o = find(d.images, v->image); o && o->screen) { p.screen = true; p.color = v->image; format = v->format; }
-  p.linear = isSrgb(format); c.sharedPass = std::make_shared<const Pass>(p);
+  p.linear = isLinear(format); c.sharedPass = std::make_shared<const Pass>(p);
   if (first) { Event e; e.kind = Event::kPass; e.pass = c.sharedPass; c.events.push_back(e); if (p.info->depth >= 0 && p.info->depthCleared[size_t(p.info->depth)]) { e.kind = Event::kDepthCleared; c.events.push_back(std::move(e)); } }
 }
 void beginPass(Device& d, VkCommandBuffer h, Commands& c, const VkRenderPassBeginInfo* i) {
@@ -194,7 +199,7 @@ RPM_VK(void, CmdEndRenderPass, VkCommandBuffer h) { RPM_COMMANDS(h); if (!c.pass
 RPM_VK(void, CmdEndRenderPass2, VkCommandBuffer h, const VkSubpassEndInfo* e) { RPM_COMMANDS(h); if (!c.pass.secondary) leavePass(d, h, c); d.n.CmdEndRenderPass2(h, e); c.pass = {}; }
 RPM_VK(void, CmdBeginRendering, VkCommandBuffer h, const VkRenderingInfo* i) {
   RPM_COMMANDS(h); d.n.CmdBeginRendering(h, i); Pass& p = c.pass = {}; c.scene = {}; p.on = true; p.width = i->renderArea.extent.width + uint32_t(i->renderArea.offset.x); p.height = i->renderArea.extent.height + uint32_t(i->renderArea.offset.y); p.secondary = (i->flags & VK_RENDERING_CONTENTS_SECONDARY_COMMAND_BUFFERS_BIT) != 0;
-  for (uint32_t k = 0; k < i->colorAttachmentCount; ++k) { const auto& a = i->pColorAttachments[k]; View* v = find(d.views, a.imageView); p.formats.push_back(v ? v->format : VK_FORMAT_UNDEFINED); if (k || !v) continue; p.hasColor = true; p.color = v->image; p.linear = isSrgb(v->format); if (Image* o = find(d.images, v->image)) p.screen = o->screen; if (a.resolveMode) if (View* r = find(d.views, a.resolveImageView)) if (Image* o = find(d.images, r->image); o && o->screen) { p.screen = true; p.color = r->image; } }
+  for (uint32_t k = 0; k < i->colorAttachmentCount; ++k) { const auto& a = i->pColorAttachments[k]; View* v = find(d.views, a.imageView); p.formats.push_back(v ? v->format : VK_FORMAT_UNDEFINED); if (k || !v) continue; p.hasColor = true; p.color = v->image; p.linear = isLinear(v->format); if (Image* o = find(d.images, v->image)) p.screen = o->screen; if (a.resolveMode) if (View* r = find(d.views, a.resolveImageView)) if (Image* o = find(d.images, r->image); o && o->screen) { p.screen = true; p.color = r->image; } }
   auto format = [&](const VkRenderingAttachmentInfo* a) { View* v = a ? find(d.views, a->imageView) : nullptr; return v ? v->format : VK_FORMAT_UNDEFINED; }; p.depth = format(i->pDepthAttachment); p.stencil = format(i->pStencilAttachment);
   c.sharedPass = std::make_shared<const Pass>(p); if (i->flags & VK_RENDERING_RESUMING_BIT) return;
   Event e; e.kind = Event::kPass; e.pass = c.sharedPass; c.events.push_back(e); if (i->pDepthAttachment && i->pDepthAttachment->loadOp == VK_ATTACHMENT_LOAD_OP_CLEAR) { e.kind = Event::kDepthCleared; c.events.push_back(std::move(e)); }
@@ -220,8 +225,8 @@ RPM_VK(void, CmdExecuteCommands, VkCommandBuffer h, uint32_t n, const VkCommandB
 
 // ---------------------------------------------------------------- the queue and the screen
 
-RPM_VK(VkResult, QueueSubmit, VkQueue q, uint32_t n, const VkSubmitInfo* s, VkFence f) { RPM_DEVICE(q); std::vector<VkCommandBuffer> all; for (uint32_t i = 0; i < n; ++i) all.insert(all.end(), s[i].pCommandBuffers, s[i].pCommandBuffers + s[i].commandBufferCount); submitted(d, q, all); return d.n.QueueSubmit(q, n, s, f); }
-RPM_VK(VkResult, QueueSubmit2, VkQueue q, uint32_t n, const VkSubmitInfo2* s, VkFence f) { RPM_DEVICE(q); std::vector<VkCommandBuffer> all; for (uint32_t i = 0; i < n; ++i) for (uint32_t k = 0; k < s[i].commandBufferInfoCount; ++k) all.push_back(s[i].pCommandBufferInfos[k].commandBuffer); submitted(d, q, all); return d.n.QueueSubmit2(q, n, s, f); }
+RPM_VK(VkResult, QueueSubmit, VkQueue q, uint32_t n, const VkSubmitInfo* s, VkFence f) { RPM_DEVICE(q); std::vector<VkCommandBuffer> all; for (uint32_t i = 0; i < n; ++i) all.insert(all.end(), s[i].pCommandBuffers, s[i].pCommandBuffers + s[i].commandBufferCount); submitted(d, q, all); const VkResult r = d.n.QueueSubmit(q, n, s, f); if (r == VK_SUCCESS) readBack(d, q); return r; }
+RPM_VK(VkResult, QueueSubmit2, VkQueue q, uint32_t n, const VkSubmitInfo2* s, VkFence f) { RPM_DEVICE(q); std::vector<VkCommandBuffer> all; for (uint32_t i = 0; i < n; ++i) for (uint32_t k = 0; k < s[i].commandBufferInfoCount; ++k) all.push_back(s[i].pCommandBufferInfos[k].commandBuffer); submitted(d, q, all); const VkResult r = d.n.QueueSubmit2(q, n, s, f); if (r == VK_SUCCESS) readBack(d, q); return r; }
 
 RPM_VK(VkResult, CreateSwapchainKHR, VkDevice h, const VkSwapchainCreateInfoKHR* i, const VkAllocationCallbacks* a, VkSwapchainKHR* out) { RPM_DEVICE(h); const VkResult r = d.n.CreateSwapchainKHR(h, i, a, out); if (r == VK_SUCCESS) { d.swapchains[*out] = { i->imageFormat, i->imageExtent.width, i->imageExtent.height, {} }; g_width = int(i->imageExtent.width); g_height = int(i->imageExtent.height); logf("Vulkan: the game draws into %d x %d, format %d", g_width, g_height, int(i->imageFormat)); } return r; }
 RPM_VK(VkResult, GetSwapchainImagesKHR, VkDevice h, VkSwapchainKHR s, uint32_t* n, VkImage* images) {
@@ -246,6 +251,8 @@ RPM_VK(VkResult, QueuePresentKHR, VkQueue q, const VkPresentInfoKHR* i) {
     });
     done = drawMenu(d, q, *s, s->images[i->pImageIndices[0]], menu, *i);
   }
+  // A game can draw its display into the image with the scene, and then only copy that to the screen.
+  { uint32_t in = 0, most = 0; for (auto& [target, n2] : g_sceneIn) if (n2 > most) { most = n2; in = target; } if (most) g_displayInScene = std::clamp(g_displayInScene + (in && g_flatIn.count(in) && !g_flatIn.count(0) ? 1 : -1), 0, 16); g_sceneIn.clear(); g_flatIn.clear(); }
   ++g_frame; g_lastSceneDraws = g_sceneDraws; g_sceneDraws = 0; g_injected = false; g_readBudget = size_t(1) << 20;
   for (size_t k = 0; k < d.later.size();) if (d.later[k].first <= g_frame) { d.later[k].second(); d.later.erase(d.later.begin() + long(k)); } else ++k;
   if (!done) return d.n.QueuePresentKHR(q, i);
