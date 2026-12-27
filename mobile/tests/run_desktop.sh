@@ -56,7 +56,9 @@ checker=$([ -n "$REMIX_MOBILE_VALIDATION" ] && echo :VK_LAYER_KHRONOS_validation
 layers=${checker#:} vkgame plain; layers=VK_LAYER_remixplus_mobile$checker; vkgame traced; REMIX_DEMO_REVERSED=1 vkgame reversed; REMIX_DEMO_FLIPPED=1 vkgame flipped; REMIX_MOBILE_SOFT=1 vkgame soft; conf="$vk/keep.conf" REMIX_DEMO_ENGINE=Unity vkgame kept
 REMIX_DEMO_IMAGE=1 vkgame image; REMIX_DEMO_COMPUTE=1 vkgame bent; REMIX_DEMO_CHAIN=1 vkgame chain
 # As in a PC emulator that translates the game: no loader puts the layer in, the calls are caught in the game itself.
-(export REMIX_MOBILE_TRANSLATED=1 REMIX_TEST_VULKAN=1; preload="$build/libRemixPlusMobilePreload.so"; layers=${checker#:} vkgame caught); grep -q "calls to Vulkan caught" "$vk/caught.log"
+(export REMIX_MOBILE_TRANSLATED=1 REMIX_TEST_VULKAN=1; preload="$build/libRemixPlusMobilePreload.so"; layers=${checker#:} vkgame caught
+  # Some games are quicker than the wrapper. One that has its instance is still traced, and one that has its device plays without ray tracing.
+  layers=${checker#:}; REMIX_TEST_VULKAN=instance vkgame late; REMIX_TEST_VULKAN=device vkgame missed); grep -q "calls to Vulkan caught" "$vk/caught.log"
 python3 - "$vk" <<'PY'
 import sys
 def read(name): return open(f'{sys.argv[1]}/{name}.ppm', 'rb').read()[-640 * 360 * 3:]
@@ -64,12 +66,13 @@ def part(d, x0, y0, x1, y1): return b''.join(d[(y * 640 + x0) * 3:(y * 640 + x1)
 def far(a, b): return sum(abs(p - q) for p, q in zip(a, b)) / len(a)
 plain, traced = read('plain'), read('traced'); bad = []
 if far(part(plain, 0, 60, 640, 360), part(traced, 0, 60, 640, 360)) < 20: bad.append('nothing was traced')
+if (d := far(plain, read('missed'))) > 1: bad.append(f'the game that was too quick differs by {d:.1f} from itself')
 if far(part(plain, 20, 17, 200, 30), part(traced, 20, 17, 200, 30)) > 1: bad.append('the display is gone')
-for name in ('reversed', 'flipped', 'soft', 'kept', 'image', 'chain', 'caught'):
+for name in ('reversed', 'flipped', 'soft', 'kept', 'image', 'chain', 'caught', 'late'):
     if (d := far(traced, read(name))) > 4: bad.append(f'{name} differs by {d:.1f}')
 if far(part(traced, 140, 60, 310, 100), part(read('bent'), 140, 60, 310, 100)) < 8: bad.append('the box that a compute shader bends is not bent')
 if far(part(read('traced-shown'), 620, 100, 640, 260), part(traced, 620, 100, 640, 260)) < 5: bad.append('there is no menu button')
-print('Vulkan game: traced in 9 ways, with its display and the menu' if not bad else 'Vulkan game WRONG: ' + ', '.join(bad)); sys.exit(bool(bad))
+print('Vulkan game: traced in 10 ways, with its display and the menu' if not bad else 'Vulkan game WRONG: ' + ', '.join(bad)); sys.exit(bool(bad))
 PY
 rm -rf "$out/usd"; mkdir -p "$out/usd"; "$build/usd_test" "$(cd "$(dirname "$0")/usd" && pwd)" "$(cd "$out/usd" && pwd)"
 "$build/gles_demo" textures 24 "$out/textures-raster.ppm"

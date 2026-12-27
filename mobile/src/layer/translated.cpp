@@ -190,33 +190,43 @@ void* vulkanLayer() {
   return layer ? layer : dlopen("libVkLayer_RemixPlus.so", RTLD_NOW | RTLD_LOCAL);
 }
 
+void* vulkanLibrary() {
+#ifdef __ANDROID__
+  static void* const library = dlopen("libvulkan.so", RTLD_NOW | RTLD_LOCAL);
+#else
+  static void* const library = dlopen("libvulkan.so.1", RTLD_NOW | RTLD_LOCAL);
+#endif
+  return library;
+}
+
+PFN_vkVoidFunction vulkanByName(const char* name) {
+  return reinterpret_cast<PFN_vkVoidFunction>(dlsym(vulkanLibrary(), name));
+}
+
 Swaps vulkanSwaps() {
   Swaps swaps;
-#ifdef __ANDROID__
-  void* const real = dlopen("libvulkan.so", RTLD_NOW | RTLD_LOCAL);
-#else
-  void* const real = dlopen("libvulkan.so.1", RTLD_NOW | RTLD_LOCAL);
-#endif
+  void* const real = vulkanLibrary();
   void* const layer = real ? vulkanLayer() : nullptr;
   if (!layer) {
     rpm::logf("Vulkan games are not traced here: %s", real ? "the Vulkan layer is missing" : "there is no Vulkan");
     return swaps;
   }
-  const auto direct = reinterpret_cast<void (*)(PFN_vkGetInstanceProcAddr, PFN_vkGetDeviceProcAddr)>(dlsym(layer, "remixVulkanDirect"));
+  const auto direct = reinterpret_cast<void (*)(PFN_vkGetInstanceProcAddr, PFN_vkGetDeviceProcAddr, PFN_vkVoidFunction (*)(const char*))>(dlsym(layer, "remixVulkanDirect"));
   const auto ours = reinterpret_cast<PFN_vkGetInstanceProcAddr>(dlsym(layer, "vkGetInstanceProcAddr"));
   const auto instanceProc = reinterpret_cast<PFN_vkGetInstanceProcAddr>(dlsym(real, "vkGetInstanceProcAddr"));
   if (!direct || !ours || !instanceProc) {
     rpm::logf("Vulkan games are not traced here: the Vulkan layer is another version");
     return swaps;
   }
-  direct(instanceProc, reinterpret_cast<PFN_vkGetDeviceProcAddr>(dlsym(real, "vkGetDeviceProcAddr")));
+  direct(instanceProc, reinterpret_cast<PFN_vkGetDeviceProcAddr>(dlsym(real, "vkGetDeviceProcAddr")), vulkanByName);
   for (const char* name : { "vkGetInstanceProcAddr", "vkGetDeviceProcAddr", "vkCreateInstance", "vkDestroyInstance", "vkCreateDevice", "vkDestroyDevice" }) {
     add(swaps, dlsym(real, name), reinterpret_cast<void*>(ours(VK_NULL_HANDLE, name)));
   }
   uint32_t count = 0;
   const char* const* const names = remixVulkanNames(&count);
   for (uint32_t i = 0; i < count; ++i) {
-    add(swaps, dlsym(real, names[i]), reinterpret_cast<void*>(remixVulkanProc(names[i])));
+    void* const function = dlsym(real, names[i]);
+    add(swaps, function, reinterpret_cast<void*>(remixVulkanGuarded(names[i], reinterpret_cast<PFN_vkVoidFunction>(function))));
   }
   add(swaps, reinterpret_cast<void*>(&dlsym), reinterpret_cast<void*>(caughtDlsym));
   inOrder(swaps);

@@ -35,6 +35,7 @@ static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
 // Without a loader above this layer, the functions of Android's loader itself. See remixVulkanDirect().
 static PFN_vkGetInstanceProcAddr g_directInstance;
 static PFN_vkGetDeviceProcAddr g_directDevice;
+static PFN_vkVoidFunction (*g_directByName)(const char* name);
 static struct { VkInstance instance; PFN_vkGetInstanceProcAddr next; int game; } g_instances[kMaxInstances];
 static struct { VkDevice device; PFN_vkGetDeviceProcAddr next; int game; } g_devices[kMaxInstances];
 
@@ -179,6 +180,12 @@ static PFN_vkGetInstanceProcAddr nextOf(VkInstance instance, int forget) {
   return next;
 }
 
+// Stands in for the instance of a game that made it before its calls were caught.
+static VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL byNameOnly(VkInstance instance, const char* name) {
+  (void)instance;
+  return g_directByName(name);
+}
+
 static VKAPI_ATTR VkResult VKAPI_CALL createInstance(const VkInstanceCreateInfo* info, const VkAllocationCallbacks* allocator, VkInstance* instance) {
   VkLayerInstanceCreateInfo* link = (VkLayerInstanceCreateInfo*)info->pNext;
   while (link && !(link->sType == VK_STRUCTURE_TYPE_LOADER_INSTANCE_CREATE_INFO && link->function == VK_LAYER_LINK_INFO)) {
@@ -227,7 +234,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL createInstance(const VkInstanceCreateInfo*
 }
 
 static VKAPI_ATTR void VKAPI_CALL destroyInstance(VkInstance instance, const VkAllocationCallbacks* allocator) {
-  const PFN_vkGetInstanceProcAddr next = instance ? nextOf(instance, 1) : NULL;
+  const PFN_vkGetInstanceProcAddr known = instance ? nextOf(instance, 1) : NULL, next = known ? known : instance && g_directInstance ? byNameOnly : NULL;
   const PFN_vkDestroyInstance destroy = next ? (PFN_vkDestroyInstance)next(instance, "vkDestroyInstance") : NULL;
   if (destroy) {
     destroy(instance, allocator);
@@ -250,9 +257,13 @@ static VKAPI_ATTR VkResult VKAPI_CALL createDevice(VkPhysicalDevice gpu, const V
     }
   }
   pthread_mutex_unlock(&g_lock);
+  const int late = !instance && g_directInstance;
+  if (late) {
+    game = findMain();
+  }
   // A loader that does not count this layer among those for devices gives no link. The game gets its device all the same.
   const int linked = link && link->u.pLayerInfo;
-  const PFN_vkGetInstanceProcAddr nextInstance = linked ? link->u.pLayerInfo->pfnNextGetInstanceProcAddr : nextOf(instance, 0);
+  const PFN_vkGetInstanceProcAddr nextInstance = linked ? link->u.pLayerInfo->pfnNextGetInstanceProcAddr : late ? byNameOnly : nextOf(instance, 0);
   if (!nextInstance) {
     LOG("no way to create a Vulkan device, instance %s", instance ? "known" : "unknown");
     return VK_ERROR_INITIALIZATION_FAILED;
@@ -327,6 +338,10 @@ static VKAPI_ATTR void VKAPI_CALL destroyDevice(VkDevice device, const VkAllocat
   int game;
   const PFN_vkGetDeviceProcAddr next = device ? nextOfDevice(device, 1, &game) : NULL;
   if (!next) {
+    const PFN_vkDestroyDevice direct = device && g_directInstance ? (PFN_vkDestroyDevice)g_directByName("vkDestroyDevice") : NULL;
+    if (direct) {
+      direct(device, allocator);
+    }
     return;
   }
   if (game) {
@@ -422,7 +437,9 @@ EXPORT PFN_vkVoidFunction VKAPI_CALL vkGetInstanceProcAddr(VkInstance instance, 
 
 // With a translator no loader can put this library in between, so the main library does it: it gives the game the functions from here, and
 // these go on to the ones given here. See docs/Emulators.md.
-EXPORT void remixVulkanDirect(PFN_vkGetInstanceProcAddr instance, PFN_vkGetDeviceProcAddr device) {
-  g_directInstance = instance;
+// byName: any function of libvulkan.so, for games that were quicker than the catching.
+EXPORT void remixVulkanDirect(PFN_vkGetInstanceProcAddr instance, PFN_vkGetDeviceProcAddr device, PFN_vkVoidFunction (*byName)(const char* name)) {
   g_directDevice = device;
+  g_directByName = byName;
+  g_directInstance = instance;
 }

@@ -30,6 +30,11 @@ Entry format:
 
 ## 2026-12-27
 
+### Remix Plus Mobile 0.8.3: Vulkan games that start quickly no longer stay black in PC emulators
+In a PC emulator, a small game could make its Vulkan instance before the wrapper had caught its calls. The wrapper then refused to create the device. Such a game is traced now, and one that even has its device already plays without ray tracing. Checked in LDPlayer 14 with Shell Beach on Vulkan and OpenGL ES, and with PPSSPP on Vulkan.
+- Options: none.
+- Commits: the commit that adds this entry.
+
 ### Remix Plus Mobile 0.8.2: Vulkan games are traced in PC emulators, and PPSSPP keeps Vulkan
 PC emulators such as LDPlayer translate ARM games, and Android's Vulkan loader cannot call a layer of ARM code there. PPSSPP on Vulkan stayed unchanged because of that. The wrapper now catches the calls to Vulkan in the game's own libraries, as it already did for OpenGL ES. PPSSPP on Vulkan has been checked in LDPlayer 14 and is no longer sent to OpenGL ES. Without ray tracing hardware, the rays draw the details of Vulkan games in full resolution when the GPU has the time.
 - Options: `mobile.traceVulkan` is on in PPSSPP's own settings file. Its default stays off.

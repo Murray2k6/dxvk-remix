@@ -263,10 +263,20 @@ RPM_VK(VkResult, QueuePresentKHR, VkQueue q, const VkPresentInfoKHR* i) {
   VkPresentInfoKHR own = *i; own.waitSemaphoreCount = 1; own.pWaitSemaphores = &done; return d.n.QueuePresentKHR(q, &own);
 }
 
+// A device from before the game's calls were caught is unknown, and its calls go on to Vulkan itself.
+bool isWatched(const void* handle) { Lock l(g_lock); return deviceOf(handle) != nullptr; }
+template <typename Function, Function hook> struct Guarded;
+template <typename R, typename H, typename... A, R (VKAPI_PTR* hook)(H, A...)> struct Guarded<R (VKAPI_PTR*)(H, A...), hook> {
+  static inline R (VKAPI_PTR* real)(H, A...) = nullptr;
+  static VKAPI_ATTR R VKAPI_CALL call(H handle, A... a) { return isWatched(handle) ? hook(handle, a...) : real(handle, a...); }
+};
+struct Guard { PFN_vkVoidFunction call; PFN_vkVoidFunction* real; };
+std::unordered_map<std::string, Guard>& guards() { static std::unordered_map<std::string, Guard> all; return all; }
+
 std::unordered_map<std::string, PFN_vkVoidFunction> hooks() {
   std::unordered_map<std::string, PFN_vkVoidFunction> m;
-#define RPM_HOOK(name) m["vk" #name] = reinterpret_cast<PFN_vkVoidFunction>(hook_##name);
-#define RPM_HOOK2(name, vendor) RPM_HOOK(name) m["vk" #name #vendor] = m["vk" #name];
+#define RPM_HOOK(name) { m["vk" #name] = reinterpret_cast<PFN_vkVoidFunction>(hook_##name); using G = Guarded<PFN_vk##name, hook_##name>; guards()["vk" #name] = { reinterpret_cast<PFN_vkVoidFunction>(G::call), reinterpret_cast<PFN_vkVoidFunction*>(&G::real) }; }
+#define RPM_HOOK2(name, vendor) RPM_HOOK(name) m["vk" #name #vendor] = m["vk" #name]; guards()["vk" #name #vendor] = guards()["vk" #name];
   RPM_HOOK(AllocateMemory) RPM_HOOK(FreeMemory) RPM_HOOK(MapMemory) RPM_HOOK(UnmapMemory) RPM_HOOK(CreateBuffer) RPM_HOOK(DestroyBuffer) RPM_HOOK(BindBufferMemory) RPM_HOOK2(BindBufferMemory2, KHR)
   RPM_HOOK(CreateImage) RPM_HOOK(DestroyImage) RPM_HOOK(CreateImageView) RPM_HOOK(DestroyImageView) RPM_HOOK(CreateSampler) RPM_HOOK(DestroySampler) RPM_HOOK(CreateShaderModule) RPM_HOOK(DestroyShaderModule)
   RPM_HOOK(CreateDescriptorSetLayout) RPM_HOOK(DestroyDescriptorSetLayout) RPM_HOOK(CreatePipelineLayout) RPM_HOOK(DestroyPipelineLayout) RPM_HOOK(AllocateDescriptorSets) RPM_HOOK(UpdateDescriptorSets)

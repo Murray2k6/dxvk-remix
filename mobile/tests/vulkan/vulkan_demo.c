@@ -3,6 +3,8 @@
 // REMIX_DEMO_ENGINE names the engine. REMIX_DEMO_REVERSED=1 has depths from 1 to 0, REMIX_DEMO_FLIPPED=1 a viewport upside down.
 // REMIX_DEMO_IMAGE=1 draws scene and display into an image of its own and copies that to the screen. REMIX_DEMO_COMPUTE=1 bends one box in a
 // compute shader, so that only the GPU knows its shape. REMIX_DEMO_CHAIN=1 keeps object, camera and lens apart.
+#define _GNU_SOURCE
+#include <dlfcn.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -190,6 +192,18 @@ static VkPipeline pipeline(VkRenderPass pass, VkPipelineLayout layout, VkShaderM
   return p;
 }
 
+// With REMIX_TEST_VULKAN, the wrapper is loaded only now, when the game has begun with Vulkan already.
+static void wrapperArrives(const char* after) {
+  const char* const when = getenv("REMIX_TEST_VULKAN");
+  void (*load)(void) = NULL;
+  if (when && !strcmp(when, after)) {
+    *(void**)&load = dlsym(RTLD_DEFAULT, "remix_test_load");
+  }
+  if (load) {
+    load();
+  }
+}
+
 int main(int argc, char** argv) {
   const int frames = argc > 1 ? atoi(argv[1]) : 60, reversed = getenv("REMIX_DEMO_REVERSED") != NULL, flipped = getenv("REMIX_DEMO_FLIPPED") != NULL, own = getenv("REMIX_DEMO_IMAGE") != NULL, bend = getenv("REMIX_DEMO_COMPUTE") != NULL, chain = getenv("REMIX_DEMO_CHAIN") != NULL;
   const char* const pace = getenv("REMIX_DEMO_PACE");
@@ -198,6 +212,7 @@ int main(int argc, char** argv) {
   const VkInstanceCreateInfo ii = { .sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO, .pApplicationInfo = &app, .enabledExtensionCount = 2, .ppEnabledExtensionNames = instanceExtensions };
   VkInstance instance;
   CHECK(vkCreateInstance(&ii, NULL, &instance));
+  wrapperArrives("instance");
   uint32_t n = 1;
   if (vkEnumeratePhysicalDevices(instance, &n, &g_gpu) < 0 || !n) {
     return puts("no GPU"), 1;
@@ -211,6 +226,7 @@ int main(int argc, char** argv) {
   const char* const swapchainExtension = "VK_KHR_swapchain";
   const VkDeviceCreateInfo di = { .sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, .queueCreateInfoCount = 1, .pQueueCreateInfos = &qi, .enabledExtensionCount = 1, .ppEnabledExtensionNames = &swapchainExtension };
   CHECK(vkCreateDevice(g_gpu, &di, NULL, &g_device));
+  wrapperArrives("device");
   vkGetDeviceQueue(g_device, 0, 0, &g_queue);
   const VkCommandPoolCreateInfo pi = { .sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO };
   CHECK(vkCreateCommandPool(g_device, &pi, NULL, &g_pool));
