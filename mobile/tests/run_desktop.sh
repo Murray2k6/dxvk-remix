@@ -86,9 +86,13 @@ for on in "" "mobile.movingOrigin = False"; do
   printf "rtx.resolutionScale = 1\nmobile.syncPresent = True\nmobile.autoResolution = 0\n$on\n" > "$out/blocks.conf"
   REMIX_MOBILE_GAME=com.candyrufusgames.survivalcraft2trial.remixplus REMIX_MOBILE_CONF="$out/blocks.conf" LD_PRELOAD="$build/libRemixPlusMobilePreload.so" "$build/gles_demo" blocks 24 "$out/blocks-traced${on:+-off}.ppm"
 done
-python3 - "$out/blocks-raster.ppm" "$out/blocks-traced.ppm" "$out/blocks-traced-off.ppm" <<'PY'
+# Each block of the sheet has a name of its own that stays the same, so one of them can be left out. This one is the dirt.
+printf "rtx.resolutionScale = 1\nmobile.syncPresent = True\nmobile.autoResolution = 0\nmobile.logDraws = True\nrtx.ignoreTextures = 0xCDF88086C6E015E5\n" > "$out/blocks.conf"
+REMIX_MOBILE_GAME=com.candyrufusgames.survivalcraft2trial.remixplus REMIX_MOBILE_CONF="$out/blocks.conf" LD_PRELOAD="$build/libRemixPlusMobilePreload.so" "$build/gles_demo" blocks 40 "$out/blocks-traced-tag.ppm" 2> "$out/blocks.txt"
+[ "$(grep -c 'of a sheet' "$out/blocks.txt")" = 3 ]
+python3 - "$out/blocks-raster.ppm" "$out/blocks-traced.ppm" "$out/blocks-traced-off.ppm" "$out/blocks-traced-tag.ppm" <<'PY'
 import sys
-game, on, off = (open(f, 'rb').read()[-640 * 360 * 3:] for f in sys.argv[1:])
+game, on, off, tag = (open(f, 'rb').read()[-640 * 360 * 3:] for f in sys.argv[1:])
 grass = [i for i in range(0, len(game), 3) if game[i + 1] > 1.4 * max(game[i], game[i + 2]) and game[i + 1] > 60]
 def share(d): return sum(d[i + 1] > 1.15 * d[i] for i in grass) / len(grass)
 print(f'block world: {share(on):.0%} of the grass is where the game has it, {share(off):.0%} without the setting')
@@ -97,7 +101,9 @@ sails = [i for i in range(640 * 30 * 3, 640 * 70 * 3, 3) if min(game[i], game[i 
 water = [i for i in range(640 * 200 * 3, len(game), 3) if game[i + 2] > 1.3 * game[i] and game[i + 1] > 1.2 * game[i]]
 def right(at, test): return sum(test(on[i:i + 3]) for i in at) / max(len(at), 1)
 seen = right(sails, lambda p: min(p[0], p[2]) > 1.5 * p[1]), right(water, lambda p: p[2] > 1.4 * p[0])
-print(f'block world: {seen[0]:.0%} of the sails and {seen[1]:.0%} of the water are right'); sys.exit(share(on) < 0.95 or share(off) > 0.2 or min(seen) < 0.95 or min(len(sails), len(water)) < 500)
+print(f'block world: {seen[0]:.0%} of the sails and {seen[1]:.0%} of the water are right'); dirt = [i for i in range(640 * 100 * 3, len(game), 3) if game[i] > 1.2 * game[i + 1] and game[i + 1] > 1.2 * game[i + 2] and game[i] < 160]
+gone = sum(max(abs(on[i + k] - tag[i + k]) for k in range(3)) > 12 for i in dirt) / max(len(dirt), 1); print(f'block world: with a tag on the dirt, {gone:.0%} of it changes and {share(tag):.0%} of the grass is still there')
+sys.exit(share(on) < 0.95 or share(off) > 0.2 or min(seen) < 0.95 or min(len(sails), len(water)) < 500 or gone < 0.8 or share(tag) < 0.9)
 PY
 # As in a PC emulator that translates the game: the calls are caught in the game itself, and the picture has to be the same.
 printf "rtx.resolutionScale = 1\nmobile.syncPresent = True\nmobile.autoResolution = 0\n" > "$out/translated.conf"

@@ -30,6 +30,14 @@ Entry format:
 
 ## 2026-12-26
 
+### Remix Plus Mobile 0.7.6: one texture per block, and water that computes its opacity
+Games with blocks keep all of them on one sheet, so a tag or a replacement reached every block at once. When the game drew the sheet itself, for example to animate water, it also got a new name twice a second and no tag stayed on it. Now each block has a name of its own that does not change. Water was missing in the same game, because its vertex alpha is 0 there and only the shader turns that into an opacity.
+- Options: added `mobile.blockTextures` (the number of blocks across the sheet, default 0 = off) and `mobile.shaderOpacity` (default off). Both are on in the settings file of the game that needs them, and in the menu under Stats. No graphics preset changes them.
+- A mesh with several materials now loses only the surfaces whose texture is tagged as UI, Ignore or Hide, not all of them.
+- Tags that make a whole object special, such as Particle or Decal, still reach the whole piece of ground around a block.
+- Checked with the stand-in scene for that game, and in LDPlayer in the game itself: the water is there, and the menu lists single blocks. A part of the water still has dark speckles. No other test game changed.
+- Commits: the commit that adds this entry.
+
 ### Remix Plus Mobile 0.7.5: parts with their own matrix, see-through colors and plants
 A tester's block game showed a ship's sails beside it and bluish plants, and in the stand-in scene for it the water was gray. One draw holds many parts and an attribute picks the matrix of each, but the wrapper gave all of them the first one. The colors of see-through surfaces were already multiplied by their alpha, and got multiplied again. And the game paints gray textures with vertex colors, which Remix weakens by default.
 - Options: added `mobile.matrix.perVertex` and `mobile.premultipliedAlpha` (both default off; on in the settings file of the game that needs them, and in the menu under Stats). That file also sets `rtx.vertexColorStrength = 1`. No graphics preset changes them, because they say how a game draws.

@@ -313,6 +313,8 @@ void readingSection() {
     onOff("mobile.movingOrigin", "World around the player", "Turn this on if the ground is missing or far away, and other objects are where they belong.");
     onOff("mobile.matrix.perVertex", "Matrices in a list", "Turn this on if the parts of an object are all in the same place.");
     onOff("mobile.premultipliedAlpha", "Colors times alpha", "Turn this on if water or glass is too dark.");
+    { const bool on = number("mobile.blockTextures") > 1; if (toggle("Blocks on one sheet", on)) set("mobile.blockTextures", on ? 0 : 16); note("Turn this on if the Textures page shows all blocks as one texture. It expects 16 by 16 blocks."); gap(4); }
+    onOff("mobile.shaderOpacity", "Opacity from the shader", "Turn this on if water is missing.");
     onOff("mobile.readClipDistances", "Shaders that clip", "Turn this on if surfaces have wrong textures, and the shader log says gl_ClipDistance.");
     onOff("mobile.materialColors", "Colors from the material", "Turn this on if objects without a texture are white. It needs mobile.materialColorNames in the settings file."); endSection();
   }
