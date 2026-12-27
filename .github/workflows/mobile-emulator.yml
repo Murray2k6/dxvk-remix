@@ -8,7 +8,7 @@ jobs:
   emulator:
     runs-on: ubuntu-latest
     timeout-minutes: 45
-    strategy: { fail-fast: false, matrix: { include: [{ game: ppsspp-2_0_2, device: new }, { game: ppsspp-legacy, device: new }] } }
+    strategy: { fail-fast: false, matrix: { include: [{ game: shellbeach, device: new }] } }
     # All of them: strategy: { fail-fast: false, matrix: { game: [luanti, ppsspp-2_0_2, ppsspp-1_20_4], device: [new], include: [{ game: ppsspp-2_0_2, device: older }, { game: ppsspp-2_0_2, device: budget }] } }
     env:
       GH_TOKEN: ${{ github.token }}
@@ -51,6 +51,14 @@ jobs:
           sed -i 's/"arm64-v8a"/"x86_64"/g; s/abi.startsWith("x86")/false/' app/src/remixplus/mobile/app/*.java; sed -i 's/for abi in arm64-v8a armeabi-v7a/for abi in x86_64/' app/build_apk.sh; mkdir -p libs/x86_64; cp build/libRemixPlusMobile.so libs/x86_64/
           export PATH="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1):$PATH" ANDROID_JAR="$(ls -d "$ANDROID_HOME"/platforms/android-[0-9]* | sort -V | tail -1)/android.jar"
           app/build_apk.sh libs throwaway.p12 throwaway ../app.apk 2>&1 | tail -3
+      - name: Shell Beach
+        if: matrix.game == 'shellbeach'
+        run: |
+          export PATH="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1):$PATH" ANDROID_JAR="$(ls -d "$ANDROID_HOME"/platforms/android-[0-9]* | sort -V | tail -1)/android.jar" ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME"
+          mobile/tests/game/build_apk.sh throwaway-game.p12 throwaway ShellBeach.apk; ls -la ShellBeach.apk
+      - uses: actions/upload-artifact@v4
+        if: matrix.game == 'shellbeach'
+        with: { name: ShellBeach, path: ShellBeach.apk }
       - name: PPSSPP, from its own site
         if: startsWith(matrix.game, 'ppsspp')
         run: |
