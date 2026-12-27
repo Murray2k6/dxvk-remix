@@ -91,7 +91,7 @@ public class FlowTest {
     app.play("com.maze", true); settle();
     check(!opened().startsWith("launch") && state().getString("message").contains("setup"), "does not start without the permission");
     Settings.allowed = true; app.play("com.maze", true); Thread.sleep(700); settle();
-    check(opened().equals("launch com.maze") && "-force-gles".equals(screen.opened.get(screen.opened.size() - 1).extras.get("unity")) && "com.maze".equals(Settings.values.get("gpu_debug_app")) && "libRemixPlusMobile.so".equals(Settings.values.get("gpu_debug_layers_gles")) && "1".equals(Settings.values.get("enable_gpu_debug_layers")), "starts with the wrapper turned on for this game");
+    check(opened().equals("launch com.maze") && "-force-gles".equals(screen.opened.get(screen.opened.size() - 1).extras.get("unity")) && "com.maze".equals(Settings.values.get("gpu_debug_app")) && "libRemixPlusMobile.so".equals(Settings.values.get("gpu_debug_layers_gles")) && "VK_LAYER_remixplus_mobile".equals(Settings.values.get("gpu_debug_layers")) && "1".equals(Settings.values.get("enable_gpu_debug_layers")), "starts with the wrapper turned on for this game");
 
     android.content.Intent start = screen.opened.get(screen.opened.size() - 1).extras.get("remixplus.report") instanceof android.app.PendingIntent ? ((android.app.PendingIntent) screen.opened.get(screen.opened.size() - 1).extras.get("remixplus.report")).intent : null;
     check(start != null && game("com.maze").getString("report").isEmpty() && game("com.maze").getLong("played") > 0, "the game gets a way to report back");

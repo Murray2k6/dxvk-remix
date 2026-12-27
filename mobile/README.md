@@ -10,14 +10,14 @@ Path tracing for Android games through the Remix Plus API. It lives in this fold
 
 ![The same program without and with the wrapper](docs/compare.png)
 
-Status: 0.7.7, a test build. A game on a phone with a Snapdragon 8 Gen 3 and a PSP game in PPSSPP have run with ray tracing, and both pictures had errors that later versions address. The fixes have not been confirmed on a phone. The wrapper was tested on Linux, where Mesa drew the games and a software Vulkan driver traced them, through the same layer entry points Android calls.
+Status: 0.7.8, a test build. A game on a phone with a Snapdragon 8 Gen 3 and a PSP game in PPSSPP have run with ray tracing, and both pictures had errors that later versions address. The fixes have not been confirmed on a phone. The wrapper was tested on Linux, where Mesa drew the games and a software Vulkan driver traced them, through the same layer entry points Android calls.
 
 ## What it needs
 
 - A phone with Vulkan. GPUs with ray tracing hardware (`VK_KHR_ray_query`: Adreno 740, Immortalis-G715, Xclipse 920 and newer) are much faster. All others trace in software, at a resolution that is lowered until it runs. [Which devices work](docs/Compatibility.md) has a list, and the app opens it too.
 - For the Numos sky: Vulkan 1.2 and a GPU that can write enough image formats. Others keep the simple sky, and the menu says what is missing.
 - Android 13 or later is the safe choice. The layer interface exists since Android 10. Ray tracing hardware and the Numos sky need Vulkan 1.2, which older versions may not offer.
-- A game that renders with OpenGL ES 2 or 3. **Vulkan games are not covered.** Many Unity and Unreal games use Vulkan; a build of your own can be switched to GLES.
+- A game that renders with OpenGL ES 2 or 3. **Games that only have Vulkan are not covered.** Unity games and PPSSPP that have both are [sent to OpenGL ES](docs/Vulkan.md) by themselves. A build of your own can be switched to GLES.
 - A game that lets Android load the wrapper. The app takes care of that by installing a changed copy. A debuggable build of your own works without a change, see "Without the app".
 
 Change only games you are allowed to change, and keep changed copies away from online matches.
@@ -131,7 +131,7 @@ Set `mobile.logDraws = True` in `remix_mobile.conf` and follow the log.
 | What you see | What to do |
 | :-- | :-- |
 | No change, `ray tracing is off` | The next words name what the GPU lacks. |
-| No change, no log at all | The game uses Vulkan, or is not debuggable. |
+| No change, no log at all | The game uses Vulkan (see [docs/Vulkan.md](docs/Vulkan.md)), or is not debuggable. |
 | `matrices none by name` | Put the uniform names from the log into `mobile.matrix.*`. Unity, Three.js, Cocos, libGDX and the common `uMVPMatrix` styles are recognised. |
 | Wrong picture on surfaces | The wrapper reads the game's shaders to find the color texture and its coordinates. The report from the menu says what it found, after `read:`. Name the right sampler in `mobile.albedoSamplers` when it chose another one. |
 | UI missing or inside the scene | The UI uses a perspective camera. Mark its textures as UI on the menu's Textures page. |

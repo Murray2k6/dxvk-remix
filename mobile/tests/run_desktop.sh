@@ -28,6 +28,16 @@ if cmp -s "$out/paced.ppm" "$out/unity-raster.ppm"; then echo "nothing was trace
 # Every box has a texture that arrives in another way, or a shader that flips, turns or seems to cut it. Each must keep its hue, and the
 # bright and dark corners must stay where the game's own picture has them.
 "$build/shader_reader_test"
+# The Vulkan layer: what is not a game keeps Vulkan. A game with OpenGL ES gets there on every start, one without gets Vulkan on the third.
+vk="$out/vulkan"; rm -rf "$vk"; mkdir -p "$vk"; cp "$build/libVkLayer_RemixPlus.so" "$vk/"
+echo 'int unity;' | cc -shared -x c - -o "$vk/libunity.so"
+echo '{"file_format_version":"1.1.2","layer":{"name":"VK_LAYER_remixplus_mobile","type":"GLOBAL","library_path":"./libVkLayer_RemixPlus.so","api_version":"1.3.0","implementation_version":"1","description":"Remix Plus Mobile"}}' > "$vk/layer.json"
+vulkan() { VK_LAYER_PATH="$vk" VK_INSTANCE_LAYERS=VK_LAYER_remixplus_mobile REMIX_MOBILE_VULKAN_MARK="${mark-$vk/mark}" "$build/vulkan_layer_test" "$@" 2> "$vk/log"; }
+vulkan
+got=$(for i in 1 2 3 4; do vulkan Unity; done; rm "$vk/mark"; for i in 1 2 3 4; do vulkan PPSSPP; rm -f "$vk/mark"; done; mark=/nowhere/mark vulkan Unity
+  LD_PRELOAD="$vk/libunity.so" vulkan "A name of its own"; rm "$vk/mark"; LD_PRELOAD="$vk/libunity.so" vulkan ANGLE)
+[ "$(echo $got)" = "opengl opengl vulkan vulkan opengl opengl opengl opengl vulkan opengl vulkan" ] || { echo "vulkan layer WRONG: $(echo $got)"; exit 1; }
+echo "vulkan layer: games go to OpenGL ES, those without it get Vulkan back"
 rm -rf "$out/usd"; mkdir -p "$out/usd"; "$build/usd_test" "$(cd "$(dirname "$0")/usd" && pwd)" "$(cd "$out/usd" && pwd)"
 "$build/gles_demo" textures 24 "$out/textures-raster.ppm"
 REMIX_MOBILE_CONF="$out/remix_mobile.conf" LD_PRELOAD="$build/libRemixPlusMobilePreload.so" "$build/gles_demo" textures 24 "$out/textures-traced.ppm"

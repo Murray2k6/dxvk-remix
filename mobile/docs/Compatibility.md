@@ -65,7 +65,7 @@ These have no ray tracing hardware. They need version 0.5 or later, and will be 
 
 The device is half of it. The game has to draw with OpenGL ES, and it has to accept being changed.
 
-- **Games that draw with Vulkan do not change.** Unity picks Vulkan first since version 2021.2. The app asks Unity games for OpenGL ES, but a game can be built without it.
+- **Games that draw only with Vulkan do not change.** Unity picks Vulkan first since version 2021.2. A Unity game that has both is [sent to OpenGL ES](Vulkan.md), but a game can be built without it.
 - **Games with Google Play's automatic protection cannot run.** They show "Get this game from Play". The app blocks them since version 0.3.
 - **PC games in Winlator, GameHub or similar apps do not change.** Those apps draw with Vulkan.
 - **Android ports of PC games mostly do not change.** The ports of Need for Speed Underground 2 turn its Direct3D 9 into Vulkan with DXVK.

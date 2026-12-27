@@ -4,9 +4,13 @@ import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.nio.charset.StandardCharsets;
 import java.security.PrivateKey;
 import java.security.cert.X509Certificate;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -57,6 +61,10 @@ public final class Patcher {
       }
       if (i == game.libraryApk) {
         files.put("lib/" + game.abi + "/" + GameFiles.LIBRARY, library);
+        byte[] vulkan = vulkanLayer(library);
+        if (vulkan != null) {
+          files.put("lib/" + game.abi + "/" + GameFiles.VULKAN_LIBRARY, vulkan);
+        }
       }
       File target = new File(folder, i == 0 ? "base.apk" : "split_" + i + ".apk");
       try (ZipEditor zip = new ZipEditor(apk)) {
@@ -69,6 +77,26 @@ public final class Patcher {
       out.add(target);
     }
     return out;
+  }
+
+  /** The Vulkan layer that the library carries: a marker, a zero, the size in four bytes, the file. Null in a library from before 0.7.8. */
+  static byte[] vulkanLayer(byte[] library) {
+    byte[] marker = "REMIXPLUS-VULKAN-LAYER:\0".getBytes(StandardCharsets.US_ASCII);
+    int end = library.length - marker.length - 8;
+    for (int i = 0; i < end; i++) {
+      int k = 0;
+      while (k < marker.length && library[i + k] == marker[k]) {
+        k++;
+      }
+      if (k == marker.length) {
+        int from = i + k + 4;
+        int size = ByteBuffer.wrap(library, i + k, 4).order(ByteOrder.LITTLE_ENDIAN).getInt();
+        if (size > 0 && size <= library.length - from && library[from] == 0x7f && library[from + 1] == 'E') {
+          return Arrays.copyOfRange(library, from, from + size);
+        }
+      }
+    }
+    return null;
   }
 
   private static boolean has(File apk, String name) throws IOException {

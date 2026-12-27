@@ -91,11 +91,22 @@ final class Phone {
         + "c=" + data + "/media/0/Android/data; if [ -d $c/" + from + " ]; then mkdir -p $c/" + to + "; cp -R $c/" + from + "/. $c/" + to + "/; fi\necho copied";
   }
 
+  private static boolean runsOnPc() {
+    for (String abi : Build.SUPPORTED_ABIS) {
+      if (abi.startsWith("x86")) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   /** Android loads layers for one app at a time, so this is set each time a game starts. */
   static void turnOnFor(Context c, String packageName) {
     ContentResolver r = c.getContentResolver();
     Settings.Global.putString(r, "gpu_debug_app", packageName);
     Settings.Global.putString(r, "gpu_debug_layers_gles", GameFiles.LIBRARY);
+    // A PC's own Vulkan driver cannot call into a library for ARM.
+    Settings.Global.putString(r, "gpu_debug_layers", runsOnPc() ? "" : GameFiles.VULKAN_LAYER);
     Settings.Global.putString(r, "gpu_debug_layer_app", "");
     Settings.Global.putInt(r, "enable_gpu_debug_layers", 1);
   }

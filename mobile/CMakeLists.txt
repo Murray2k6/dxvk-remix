@@ -78,9 +78,21 @@ add_custom_command(OUTPUT ${SHADER_OUT}/games.inc COMMAND ${Python3_EXECUTABLE} 
   DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/tools/pack_games.py ${GAME_SETTINGS} VERBATIM)
 list(APPEND SHADER_INC ${SHADER_OUT}/games.inc)
 
+# The Vulkan layer. Android's Vulkan loader only takes libraries of its own with this kind of name.
+add_library(VkLayer_RemixPlus MODULE src/vulkan/vulkan_layer.c)
+set_target_properties(VkLayer_RemixPlus PROPERTIES C_VISIBILITY_PRESET hidden LIBRARY_OUTPUT_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+set(VULKAN_LAYER ${CMAKE_CURRENT_BINARY_DIR}/libVkLayer_RemixPlus.so)
+target_compile_options(VkLayer_RemixPlus PRIVATE -Wall -Wextra -Os)
+if(ANDROID)
+  target_link_libraries(VkLayer_RemixPlus PRIVATE log)
+  target_link_options(VkLayer_RemixPlus PRIVATE -Wl,-z,max-page-size=16384 -Wl,--no-undefined -s)
+endif()
+set_source_files_properties(src/vulkan/embedded_layer.cpp PROPERTIES OBJECT_DEPENDS ${VULKAN_LAYER} COMPILE_DEFINITIONS "REMIX_MOBILE_VULKAN_LAYER=\"${VULKAN_LAYER}\"")
+
 # One library: the Remix API and the Android GLES layer. A game loads it as a layer, an engine links it for the API.
-add_library(RemixPlusMobile SHARED src/runtime/profile.cpp src/runtime/renderer.cpp src/runtime/bvh.cpp src/runtime/remix_api.cpp src/usd/usd_layer.cpp src/usd/image_file.cpp src/usd/mods.cpp src/usd/capture.cpp ${SKY_FILES} ${SKY_OUT}/sky_passes.inc ${SKY_OUT}/numos_passes.inc src/layer/gles_layer.cpp src/layer/shader_reader.cpp src/layer/translated.cpp src/menu/menu.cpp src/menu/touch_android.cpp src/app_jni.cpp src/full_remix_check.cpp
+add_library(RemixPlusMobile SHARED src/runtime/profile.cpp src/runtime/renderer.cpp src/runtime/bvh.cpp src/runtime/remix_api.cpp src/usd/usd_layer.cpp src/usd/image_file.cpp src/usd/mods.cpp src/usd/capture.cpp ${SKY_FILES} ${SKY_OUT}/sky_passes.inc ${SKY_OUT}/numos_passes.inc src/layer/gles_layer.cpp src/layer/shader_reader.cpp src/layer/translated.cpp src/menu/menu.cpp src/menu/touch_android.cpp src/app_jni.cpp src/full_remix_check.cpp src/vulkan/embedded_layer.cpp
   third_party/imgui/imgui.cpp third_party/imgui/imgui_draw.cpp third_party/imgui/imgui_tables.cpp third_party/imgui/imgui_widgets.cpp ${SHADER_INC})
+add_dependencies(RemixPlusMobile VkLayer_RemixPlus)
 target_compile_definitions(RemixPlusMobile PRIVATE IMGUI_DISABLE_DEMO_WINDOWS IMGUI_DISABLE_DEBUG_TOOLS IMGUI_DISABLE_DEFAULT_SHELL_FUNCTIONS)
 target_include_directories(RemixPlusMobile PUBLIC include ../public/include PRIVATE ${SHADER_OUT} ${SKY_OUT} src/runtime ${NUMOS_DIR}/include ${NUMOS_DIR}/shaders ${NUMOS_DIR}/backends/vulkan ${NUMOS_DIR}/src third_party/imgui)
 # Tracy, the same version as the desktop runtime's. It records nothing and opens no port until a game's settings ask for it.
@@ -117,6 +129,8 @@ if(NOT ANDROID)
     add_executable(shader_reader_test tests/shader_reader_test.cpp src/layer/shader_reader.cpp)
     add_executable(usd_test tests/usd_test.cpp src/usd/usd_layer.cpp src/usd/image_file.cpp src/usd/mods.cpp src/usd/capture.cpp)
     target_link_libraries(usd_test PRIVATE Threads::Threads)
+    add_executable(vulkan_layer_test tests/vulkan_layer_test.c)
+    target_link_libraries(vulkan_layer_test PRIVATE ${CMAKE_DL_LIBS})
     add_executable(api_test tests/api_test.cpp)
     target_link_libraries(api_test PRIVATE RemixPlusMobile)
   endif()

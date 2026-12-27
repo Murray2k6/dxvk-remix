@@ -28,6 +28,14 @@ Entry format:
 - Docs: [RemixApi.md](RemixApi.md)   (only if a public doc covers it)
 ```
 
+## 2026-12-27
+
+### Remix Plus Mobile 0.7.8: games with both Vulkan and OpenGL ES use OpenGL ES
+Unity games pick Vulkan on newer phones, where the wrapper never loaded, so nothing changed in them. A small Vulkan layer now goes into the game as well and answers Unity and PPSSPP that there is no Vulkan. A game that has nothing else gets Vulkan back on its third start. Tracing games that draw only with Vulkan is not part of this.
+- Options: none. Not a quality setting, so no graphics preset changes it.
+- Commits: the commit that adds this entry.
+- Docs: [Vulkan.md](../mobile/docs/Vulkan.md)
+
 ## 2026-12-26
 
 ### Remix Plus Mobile 0.7.7: the open menu can be moved

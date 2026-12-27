@@ -35,7 +35,7 @@
 #include <GLES3/gl32.h>
 #include <GLES2/gl2ext.h>
 
-constexpr const char* kWrapperVersion = "0.7.7";
+constexpr const char* kWrapperVersion = "0.7.8";
 namespace rpm { void logf(const char* fmt, ...) __attribute__((format(printf, 1, 2))); void markPosedMesh(remixapi_MeshHandle mesh); bool canPresentWithin(uint32_t milliseconds); }
 namespace rpm { uint64_t frameWithoutDetail(); }
 using rpm::logf;
@@ -60,6 +60,10 @@ const RemixHook kHooks[] = {
 #include "hooks.inl"
 #undef FORWARD
 };
+
+// The Vulkan layer counts the starts in which it sent the game to OpenGL ES. This one got there. See src/vulkan/vulkan_layer.c.
+bool g_fromVulkan = false;
+void arrivedFromVulkan() { static bool done = false; if (done) return; done = true; if (const char *answer = std::getenv("REMIX_MOBILE_VULKAN_ANSWER"), *mark = std::getenv("REMIX_MOBILE_VULKAN_MARK"); answer && mark && !std::strcmp(answer, "opengl")) { g_fromVulkan = true; std::remove(mark); logf("the game asked for Vulkan and draws with OpenGL ES now"); } }
 
 // With a translator, the game's calls to OpenGL are caught in its own libraries. Those to EGL come from Android as well, and arrive as usual.
 int g_caught = 0;
@@ -1262,6 +1266,7 @@ void endFrame() {
   // A game can load a library or look a function up at any time. Most do it at the start.
   if (rpm::isTranslated() && (rpm::librariesChanged() || !(g_gameFrames & (g_gameFrames - 1)))) catchGameCalls();
   Context& c = ctx(); EGLint w, h; surfaceSize(w, h);
+  arrivedFromVulkan();
   if (!g_gameFrames++) { auto text = [](GLenum e) { auto* t = reinterpret_cast<const char*>(GLR(glGetString)(e)); return std::string(t ? t : "?"); }; g_glName = text(GL_RENDERER) + ", " + text(GL_VERSION); }
   if (c.objects == g_scene) { g_sceneSeen = std::chrono::steady_clock::now(); g_sceneArea = std::max(g_sceneArea, w * h); }
   else if (g_scene && std::chrono::steady_clock::now() - g_sceneSeen < std::chrono::seconds(2)) return;
@@ -1304,6 +1309,7 @@ std::string reportText() {
   if (g_state == kOff) line("problem: %s", g_problem.empty() ? "switched off in the settings file" : g_problem.c_str());
   line("frames: %llu by the game, %llu by Android's windows, %llu traced", static_cast<unsigned long long>(g_gameFrames), static_cast<unsigned long long>(g_androidFrames), static_cast<unsigned long long>(g_tracedFrames));
   if (!g_glName.empty()) line("OpenGL: %s", g_glName.c_str());
+  if (g_fromVulkan) line("the game asked for Vulkan and was sent to OpenGL ES");
   if (rpm::isTranslated()) line("runs through a translator, %d calls caught", g_caught);
   if (g_state == kRunning) {
     remixapi_MobileStats s{}; s.structSize = sizeof(s); remixapi_mobile_GetStats(&s); remixapi_MobileCaps caps{}; caps.structSize = sizeof(caps); remixapi_mobile_GetCaps(&caps);
