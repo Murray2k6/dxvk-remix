@@ -30,6 +30,11 @@ Entry format:
 
 ## 2026-12-26
 
+### Remix Plus Mobile 0.7.7: the open menu can be moved
+Only the closed tab could be dragged, so the open menu covered the same side of the game. Now a finger on its top bar moves it anywhere between the left and the right edge, and a button there sends it to the other side.
+- Options: `mobile.menuButton` takes a third number, the place of the open menu from 0 (left) to 1 (right). It is saved as soon as the menu is moved.
+- Commits: the commit that adds this entry.
+
 ### Remix Plus Mobile 0.7.6: one texture per block, and water that computes its opacity
 Games with blocks keep all of them on one sheet, so a tag or a replacement reached every block at once. When the game drew the sheet itself, for example to animate water, it also got a new name twice a second and no tag stayed on it. Now each block has a name of its own that does not change. Water was missing in the same game, because its vertex alpha is 0 there and only the shader turns that into an opacity.
 - Options: added `mobile.blockTextures` (the number of blocks across the sheet, default 0 = off) and `mobile.shaderOpacity` (default off). Both are on in the settings file of the game that needs them, and in the menu under Stats. No graphics preset changes them.

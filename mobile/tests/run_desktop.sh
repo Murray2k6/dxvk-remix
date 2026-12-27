@@ -80,6 +80,12 @@ for name, hue in (('red', 0.0), ('blue', 0.63)):
 print('emulator: bars, display and colors are right' if not bad else 'emulator WRONG\n' + '\n'.join(bad)); sys.exit(bool(bad))
 PY
 done; unset REMIX_DEMO_PIXELS
+# A finger opens the menu and moves it by its top bar. After a restart it is there again, and the button takes it to the other side.
+menu() { REMIX_DEMO_TOUCH="$1" REMIX_MOBILE_CONF="$out/menu.conf" LD_PRELOAD="$build/libRemixPlusMobilePreload.so" "$build/gles_demo" mvp 24 "$out/menu.ppm" > /dev/null 2>&1; got=$(grep menuButton "$out/menu.conf"); echo "menu: $got"; [ "$got" = "mobile.menuButton = $2" ]; }
+printf "rtx.resolutionScale = 0.5\nmobile.menuButton = right, 0.38\n" > "$out/menu.conf"
+menu "3 tap 0.985 0.4; 14 down 0.60 0.06; 15 move 0.55 0.07; 16 move 0.45 0.07; 17 move 0.40 0.07; 18 up 0.40 0.07" "right, 0.38, 0.57"
+menu "3 tap 0.985 0.4; 14 down 0.6 0.8; 15 move 0.6 0.5; 16 up 0.6 0.5; 18 tap 0.575 0.08" "left, 0.38"
+menu "3 tap 0.015 0.4; 14 down 0.10 0.06; 15 move 0.3 0.07; 16 move 0.60 0.07; 17 up 0.60 0.07" "right, 0.38"
 # A block world that the game draws around a point near the player. Without the setting from games/, the ground is somewhere else.
 "$build/gles_demo" blocks 24 "$out/blocks-raster.ppm"
 for on in "" "mobile.movingOrigin = False"; do

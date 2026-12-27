@@ -10,7 +10,7 @@ Path tracing for Android games through the Remix Plus API. It lives in this fold
 
 ![The same program without and with the wrapper](docs/compare.png)
 
-Status: 0.7.6, a test build. A game on a phone with a Snapdragon 8 Gen 3 and a PSP game in PPSSPP have run with ray tracing, and both pictures had errors that later versions address. The fixes have not been confirmed on a phone. The wrapper was tested on Linux, where Mesa drew the games and a software Vulkan driver traced them, through the same layer entry points Android calls.
+Status: 0.7.7, a test build. A game on a phone with a Snapdragon 8 Gen 3 and a PSP game in PPSSPP have run with ray tracing, and both pictures had errors that later versions address. The fixes have not been confirmed on a phone. The wrapper was tested on Linux, where Mesa drew the games and a software Vulkan driver traced them, through the same layer entry points Android calls.
 
 ## What it needs
 
@@ -56,7 +56,7 @@ After an update of the app, games that already have Remix Plus show **Update**. 
 
 ## The menu
 
-Tap the tab on the screen edge to slide the Remix menu in. Drag the tab to move it, also to the other side. Settings apply while the game runs.
+Tap the tab on the screen edge to slide the Remix menu in. Drag the tab to move it, also to the other side. The open menu moves too: drag it by its top bar, or tap the arrows there to send it to the other side. It remembers its place. Settings apply while the game runs.
 
 ![The touch menu](docs/menu.png)
 

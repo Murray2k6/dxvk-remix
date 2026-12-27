@@ -22,8 +22,9 @@ constexpr ImU32 kPanel = IM_COL32(19, 21, 26, 245), kRow = IM_COL32(36, 40, 49, 
   kAccent = IM_COL32(255, 176, 74, 255), kOnAccent = IM_COL32(30, 20, 6, 255), kPressed = IM_COL32(255, 255, 255, 28);
 
 float g_dp = 1; unsigned g_fontVersion = 0; ImFont *g_body = nullptr, *g_title = nullptr;
-bool g_open = false, g_right = true, g_loaded = false; float g_slide = 0, g_tabY = 0.38f; int g_page = 0, g_lastUi = 0;
-struct { bool tab = false, tabMoved = false, panel = false; int axis = 0; ImVec2 start, pos; float scroll = 0, velocity = 0, time = 0; } g_touch; // axis: 0 a tap so far, 1 sideways, 2 up and down
+bool g_open = false, g_right = true, g_loaded = false; float g_slide = 0, g_tabY = 0.38f, g_panel = 1, g_panelAt = 1; int g_page = 0, g_lastUi = 0;
+// g_panel: where the open panel is, from 0 at the left edge to 1 at the right one. g_panelAt follows it.
+struct { bool tab = false, tabMoved = false, panel = false, header = false, moving = false; float from = 0; int axis = 0; ImVec2 start, pos; float scroll = 0, velocity = 0, time = 0; } g_touch; // axis: 0 a tap so far, 1 sideways, 2 up and down
 uint64_t g_picked = 0; std::string g_message; float g_messageTime = 0; const char* g_held = nullptr; float g_heldValue = 0; Host* g_host = nullptr;
 float g_segmentHeight = 46; bool g_prompt = false; int g_copied = 0; // the export's prompt is open, and whether its path was copied: 1 yes, 2 no
 int g_dimmed = 0; std::vector<ImVec2> g_dimFrom; std::map<ImGuiID, bool> g_sections;
@@ -365,13 +366,26 @@ ImDrawData* frame(Host& host, int width, int height, float seconds) {
   { std::lock_guard<std::mutex> l(g_lock); events.swap(g_events); display = g_display; }
   const float W = float(width), H = float(height); float scale = display.dp > 0 ? display.dp * H : std::min(W, H) / 360;
   if (std::fabs(scale - g_dp) > 0.01f * g_dp || !g_body) restyle(std::clamp(scale, 0.5f, 8.0f));
-  if (!g_loaded) { g_loaded = true; std::string v; if (host.get("mobile.menuButton", v)) { g_right = v.compare(0, 4, "left") != 0; if (size_t c = v.find(','); c != std::string::npos) g_tabY = std::clamp(std::strtof(v.c_str() + c + 1, nullptr), 0.0f, 1.0f); } }
+  if (!g_loaded) {
+    g_loaded = true; std::string v;
+    if (host.get("mobile.menuButton", v)) {
+      g_right = v.compare(0, 4, "left") != 0; g_panel = g_right ? 1 : 0;
+      if (size_t c = v.find(','); c != std::string::npos) { char* end = nullptr; g_tabY = std::clamp(std::strtof(v.c_str() + c + 1, &end), 0.0f, 1.0f); if (end && *end == ',') g_panel = std::clamp(std::strtof(end + 1, nullptr), 0.0f, 1.0f); }
+    }
+    g_panelAt = g_panel;
+  }
+  auto remember = [&] { host.set("mobile.menuButton", format(g_panel > 0 && g_panel < 1 ? "%s, %.2f, %.2f" : "%s, %.2f", g_right ? "right" : "left", double(g_tabY), double(g_panel))); };
 
   // The Remix API can open and close the menu too.
   if (int ui = host.uiState(); ui != g_lastUi) { g_open = ui != 0; if (ui == 2) g_page = 3; g_lastUi = ui; }
   const bool shown = flag("mobile.menu");
 
-  const float tabW = dp(24), tabH = dp(64), panelW = std::min(dp(340), W * 0.92f), insetL = display.left * W, insetR = display.right * W, insetT = display.top * H, insetB = display.bottom * H, fullW = std::min(W, panelW + (g_right ? insetR : insetL));
+  const float tabW = dp(24), tabH = dp(64), panelW = std::min(dp(340), W * 0.92f), insetL = display.left * W, insetR = display.right * W, insetT = display.top * H, insetB = display.bottom * H;
+  // At an edge the panel also covers what the phone keeps free there, such as a camera hole.
+  g_panelAt = g_touch.moving || !g_open ? g_panel : std::fabs(g_panel - g_panelAt) < 0.004f ? g_panel : g_panelAt + (g_panel - g_panelAt) * std::min(1.0f, seconds * 16);
+  const float room = std::max(1.0f, W - insetL - insetR - panelW);
+  auto panelWidth = [&] { return std::min(W, panelW + (g_panelAt >= 1 ? insetR : g_panelAt <= 0 ? insetL : 0)); };
+  auto panelX = [&] { return g_panelAt >= 1 ? W - panelWidth() : g_panelAt <= 0 ? 0.0f : insetL + g_panelAt * room; };
   auto tabTop = [&] { return insetT + g_tabY * std::max(0.0f, H - insetT - insetB - tabH); };
   auto hit = [&] { const float w = dp(44) + (g_right ? insetR : insetL), y = tabTop(); return g_right ? ImVec4(W - w, y - dp(4), W, y + tabH + dp(4)) : ImVec4(0, y - dp(4), w, y + tabH + dp(4)); };
   auto close = [&] { g_open = false; g_held = nullptr; };
@@ -379,20 +393,25 @@ ImDrawData* frame(Host& host, int width, int height, float seconds) {
   for (const Event& e : events) {
     const ImVec2 p = { e.x * W, e.y * H }; const float slop = dp(9);
     if (e.action == kDown) {
-      g_touch.tab = g_touch.panel = g_touch.tabMoved = false; g_touch.axis = 0; g_touch.start = g_touch.pos = p; g_touch.velocity = 0; g_touch.time = 0; const ImVec4 r = hit();
-      if (g_open || g_prompt) { g_touch.panel = g_prompt || (g_right ? p.x >= W - fullW : p.x <= fullW); if (g_touch.panel) { io.AddMouseSourceEvent(ImGuiMouseSource_TouchScreen); io.AddMousePosEvent(p.x, p.y); io.AddMouseButtonEvent(0, true); } }
+      g_touch.tab = g_touch.panel = g_touch.tabMoved = g_touch.header = g_touch.moving = false; g_touch.axis = 0; g_touch.start = g_touch.pos = p; g_touch.velocity = 0; g_touch.time = 0; const ImVec4 r = hit();
+      if (g_open || g_prompt) { g_touch.panel = g_prompt || (p.x >= panelX() && p.x <= panelX() + panelWidth()); g_touch.header = g_touch.panel && !g_prompt && p.y < insetT + dp(56); g_touch.from = g_panelAt; if (g_touch.panel) { io.AddMouseSourceEvent(ImGuiMouseSource_TouchScreen); io.AddMousePosEvent(p.x, p.y); io.AddMouseButtonEvent(0, true); } }
       else if (shown && p.x >= r.x && p.x <= r.z && p.y >= r.y && p.y <= r.w) g_touch.tab = true;
       continue;
     }
     const ImVec2 total = p - g_touch.start; const float dy = p.y - g_touch.pos.y;
     if (g_touch.tab) {
       if (std::fabs(total.x) + std::fabs(total.y) > slop) g_touch.tabMoved = true;
-      if (g_touch.tabMoved && e.action != kCancel) { g_right = p.x > W / 2; g_tabY = std::clamp((p.y - insetT - tabH / 2) / std::max(1.0f, H - insetT - insetB - tabH), 0.0f, 1.0f); }
+      if (g_touch.tabMoved && e.action != kCancel) { g_right = p.x > W / 2; g_panel = g_right ? 1 : 0; g_tabY = std::clamp((p.y - insetT - tabH / 2) / std::max(1.0f, H - insetT - insetB - tabH), 0.0f, 1.0f); }
       if (e.action == kUp && !g_touch.tabMoved) g_open = true;
-      if (e.action != kMove && g_touch.tabMoved) host.set("mobile.menuButton", format("%s, %.2f", g_right ? "right" : "left", double(g_tabY)));
+      if (e.action != kMove && g_touch.tabMoved) remember();
     } else if (g_touch.panel) {
       if (!g_touch.axis && std::max(std::fabs(total.x), std::fabs(total.y)) > slop) g_touch.axis = std::fabs(total.x) > std::fabs(total.y) ? 1 : 2;
-      if (g_touch.axis == 2 && e.action == kMove) { g_touch.scroll -= dy; const float dt = std::max(g_touch.time, 0.004f); g_touch.velocity = g_touch.velocity * 0.5f - dy / dt * 0.5f; g_touch.time = 0; }
+      if (g_touch.header && g_touch.axis == 1) { // the panel follows a finger on its top bar, and holds on to an edge that it comes close to
+        g_touch.moving = true; g_panel = std::clamp(g_touch.from + total.x / room, 0.0f, 1.0f); const float close_ = std::min(0.45f, dp(28) / room);
+        if (e.action != kMove) { if (g_panel < close_) g_panel = 0; if (g_panel > 1 - close_) g_panel = 1; g_right = g_panel >= 0.5f; g_touch.moving = false; remember(); }
+        g_panelAt = g_panel;
+      }
+      if (g_touch.axis == 2 && e.action == kMove && !g_touch.header) { g_touch.scroll -= dy; const float dt = std::max(g_touch.time, 0.004f); g_touch.velocity = g_touch.velocity * 0.5f - dy / dt * 0.5f; g_touch.time = 0; }
       if (e.action == kCancel) { g_touch.axis = 2; g_touch.velocity = 0; } else if (e.action == kUp && g_touch.time > 0.08f) g_touch.velocity = 0;
       io.AddMousePosEvent(p.x, p.y); if (e.action != kMove) { io.AddMouseButtonEvent(0, false); }
     }
@@ -405,13 +424,19 @@ ImDrawData* frame(Host& host, int width, int height, float seconds) {
 
   g_dimmed = g_prompt; // nothing below the prompt can be tapped
   if (g_slide > 0) {
-    const float x = g_right ? W - fullW * ease : fullW * (ease - 1), pad = dp(16), left = x + (g_right ? 0 : insetL), inner = panelW - pad * 2;
+    const float fullW = panelWidth(), x = g_right ? W + (panelX() - W) * ease : (panelX() + fullW) * ease - fullW, pad = dp(16), left = x + (g_panelAt <= 0 ? insetL : 0), inner = panelW - pad * 2;
     ImGui::SetNextWindowPos({ x, 0 }); ImGui::SetNextWindowSize({ fullW, H }); ImGui::PushStyleColor(ImGuiCol_WindowBg, kPanel); ImGui::PushStyleColor(ImGuiCol_Text, kText); ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0);
     ImGui::Begin("Remix", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoScrollWithMouse | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoBringToFrontOnFocus);
     auto place = [&](float px, float py) { ImGui::SetCursorScreenPos({ left + px, py }); }; float y = insetT + dp(6);
     const std::string problem = host.problem(); const bool running = problem.empty();
     label({ left + pad, y + (dp(48) - g_title->FontSize) / 2 }, kText, running ? (host.preparing() ? "Preparing\xE2\x80\xA6" : "Ray tracing") : "Remix Plus", g_title);
     if (running) { place(panelW - dp(52) - dp(56) - dp(12), y); if (toggle("##on", flag("rtx.enableRaytracing"), dp(56))) set("rtx.enableRaytracing", !flag("rtx.enableRaytracing")); }
+    // Moves the panel to the other side. The bar above says that it can also be dragged.
+    place(panelW - dp(52) - dp(56) - dp(12) - dp(46), y); { Item i = item("side", dp(44), dp(48)); auto* d = ImGui::GetWindowDrawList(); const ImVec2 c = { (i.a.x + i.b.x) / 2, (i.a.y + i.b.y) / 2 }; if (i.held) d->AddCircleFilled(c, dp(20), kPressed);
+      for (float s : { -1.0f, 1.0f }) { const float ay = c.y + s * dp(4), tip = c.x + s * dp(8), k = dp(3.5f); d->AddLine({ c.x - s * dp(8), ay }, { tip, ay }, kText, dp(1.8f)); d->AddLine({ tip - s * k, ay - k }, { tip, ay }, kText, dp(1.8f)); d->AddLine({ tip - s * k, ay + k }, { tip, ay }, kText, dp(1.8f)); }
+      if (i.tapped) { g_right = g_panel < 0.5f; g_panel = g_right ? 1 : 0; remember(); } }
+    ImGui::GetWindowDrawList()->AddRectFilled({ left + panelW / 2 - dp(18), insetT + dp(3) }, { left + panelW / 2 + dp(18), insetT + dp(7) }, g_touch.moving ? kAccent : kLine, dp(2));
+    if (g_panelAt > 0 && g_panelAt < 1) for (float ex : { x, x + fullW }) ImGui::GetWindowDrawList()->AddLine({ ex, 0 }, { ex, H }, kLine, std::max(1.0f, dp(1)));
     place(panelW - dp(52), y); { Item i = item("close", dp(48), dp(48)); auto* d = ImGui::GetWindowDrawList(); const ImVec2 c = { (i.a.x + i.b.x) / 2, (i.a.y + i.b.y) / 2 }; const float r = dp(7); if (i.held) d->AddCircleFilled(c, dp(20), kPressed); d->AddLine(c - ImVec2(r, r), c + ImVec2(r, r), kText, dp(2)); d->AddLine({ c.x - r, c.y + r }, { c.x + r, c.y - r }, kText, dp(2)); if (i.tapped) close(); }
     y += dp(52); static const char* const pages[6] = { "Quality", "Light", "Sky", "Textures", "Mods", "Stats" };
     if (running) {
@@ -450,7 +475,7 @@ ImDrawData* frame(Host& host, int width, int height, float seconds) {
   if (g_open != (g_lastUi != 0)) { g_lastUi = g_open ? 1 : 0; host.setUiState(g_lastUi); }
 
   Region r{}; const ImVec4 t = hit();
-  if (g_prompt) r = { true, 0, 0, 1, 1 }; else if (g_open) r = { true, g_right ? (W - fullW) / W : 0, 0, g_right ? 1 : fullW / W, 1 }; else if (shown) r = { true, t.x / W, std::max(0.0f, t.y / H), t.z / W, std::min(1.0f, t.w / H) };
+  if (g_prompt) r = { true, 0, 0, 1, 1 }; else if (g_open) r = { true, panelX() / W, 0, std::min(1.0f, (panelX() + panelWidth()) / W), 1 }; else if (shown) r = { true, t.x / W, std::max(0.0f, t.y / H), t.z / W, std::min(1.0f, t.w / H) };
   { std::lock_guard<std::mutex> l(g_lock); g_region = r; }
   return ImGui::GetDrawData();
 }
