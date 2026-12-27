@@ -30,6 +30,12 @@ Entry format:
 
 ## 2026-12-27
 
+### Remix Plus Mobile 0.8.2: Vulkan games are traced in PC emulators, and PPSSPP keeps Vulkan
+PC emulators such as LDPlayer translate ARM games, and Android's Vulkan loader cannot call a layer of ARM code there. PPSSPP on Vulkan stayed unchanged because of that. The wrapper now catches the calls to Vulkan in the game's own libraries, as it already did for OpenGL ES. PPSSPP on Vulkan has been checked in LDPlayer 14 and is no longer sent to OpenGL ES. Without ray tracing hardware, the rays draw the details of Vulkan games in full resolution when the GPU has the time.
+- Options: `mobile.traceVulkan` is on in PPSSPP's own settings file. Its default stays off.
+- Commits: the commit that adds this entry.
+- Docs: [Emulators.md](../mobile/docs/Emulators.md)
+
 ### Remix Plus Mobile: Shell Beach, a game to try it with
 A small game with the same rules on Android and on the PSP: walk along the beach, pick up shells, stay away from the rolling rocks. On Android a touch switches it between Vulkan and OpenGL ES, so both ways through the wrapper can be tried with one app. On the PSP it runs in PPSSPP.
 - Options: none.

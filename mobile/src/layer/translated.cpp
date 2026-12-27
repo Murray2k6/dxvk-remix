@@ -1,6 +1,9 @@
 #include "translated.h"
 
+#include "vulkan_game.h"
+
 #include <algorithm>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -8,14 +11,22 @@
 #include <cstring>
 #include <dlfcn.h>
 #include <link.h>
+#include <mutex>
+#include <string>
 #include <sys/mman.h>
+#include <thread>
 #include <unistd.h>
 #include <EGL/egl.h>
+
+namespace rpm { void logf(const char* fmt, ...) __attribute__((format(printf, 1, 2))); }
 
 namespace {
 
 using Swap = std::pair<uintptr_t, uintptr_t>;
-std::vector<Swap> g_swaps;   // what to look for and what to put there, in order
+using Swaps = std::vector<Swap>;   // what to look for and what to put there, in order
+
+std::mutex g_lock;
+Swaps g_swaps, g_vulkanSwaps;
 
 #ifdef __ANDROID__
 constexpr const char* kLibraries[] = { "libGLESv2.so", "libGLESv3.so", "libEGL.so" };
@@ -31,15 +42,19 @@ void* library(size_t i) {
   return handles[i];
 }
 
-uintptr_t replacement(uintptr_t function) {
-  const auto it = std::lower_bound(g_swaps.begin(), g_swaps.end(), Swap(function, 0));
-  return it != g_swaps.end() && it->first == function ? it->second : 0;
+uintptr_t replacement(const Swaps& swaps, uintptr_t function) {
+  const auto it = std::lower_bound(swaps.begin(), swaps.end(), Swap(function, 0));
+  return it != swaps.end() && it->first == function ? it->second : 0;
 }
 
 // Games also look functions up by name.
 void* caughtDlsym(void* handle, const char* name) {
   void* const found = dlsym(handle, name);
-  const uintptr_t ours = replacement(reinterpret_cast<uintptr_t>(found));
+  const std::lock_guard<std::mutex> lock(g_lock);
+  uintptr_t ours = replacement(g_swaps, reinterpret_cast<uintptr_t>(found));
+  if (!ours) {
+    ours = replacement(g_vulkanSwaps, reinterpret_cast<uintptr_t>(found));
+  }
   return ours ? reinterpret_cast<void*>(ours) : found;
 }
 
@@ -58,10 +73,15 @@ __eglMustCastToProperFunctionPointerType caughtEglGetProcAddress(const char* nam
   return found;
 }
 
-void add(void* from, void* to) {
-  if (from && from != to) {
-    g_swaps.emplace_back(reinterpret_cast<uintptr_t>(from), reinterpret_cast<uintptr_t>(to));
+void add(Swaps& swaps, void* from, void* to) {
+  if (from && to && from != to) {
+    swaps.emplace_back(reinterpret_cast<uintptr_t>(from), reinterpret_cast<uintptr_t>(to));
   }
+}
+
+void inOrder(Swaps& swaps) {
+  std::sort(swaps.begin(), swaps.end());
+  swaps.erase(std::unique(swaps.begin(), swaps.end()), swaps.end());
 }
 
 bool isOwn(const dl_phdr_info& i) {
@@ -77,13 +97,19 @@ bool isOwn(const dl_phdr_info& i) {
 
 bool belongsToGame(const dl_phdr_info& i) {
 #ifdef __ANDROID__
-  return i.dlpi_name && std::strstr(i.dlpi_name, "/data/") && !isOwn(i);
+  return i.dlpi_name && std::strstr(i.dlpi_name, "/data/") && !std::strstr(i.dlpi_name, "RemixPlus") && !isOwn(i);
 #else
   return i.dlpi_name && !*i.dlpi_name && !isOwn(i);
 #endif
 }
 
-int searchLibrary(dl_phdr_info* i, size_t, void* count) {
+struct Search {
+  const Swaps& swaps;
+  int count = 0;
+};
+
+int searchLibrary(dl_phdr_info* i, size_t, void* argument) {
+  Search& search = *static_cast<Search*>(argument);
   if (!belongsToGame(*i)) {
     return 0;
   }
@@ -96,8 +122,8 @@ int searchLibrary(dl_phdr_info* i, size_t, void* count) {
     }
   }
   const uintptr_t page = uintptr_t(sysconf(_SC_PAGESIZE));
-  const uintptr_t lowest = g_swaps.front().first;
-  const uintptr_t highest = g_swaps.back().first;
+  const uintptr_t lowest = search.swaps.front().first;
+  const uintptr_t highest = search.swaps.back().first;
   for (int k = 0; k < i->dlpi_phnum; ++k) {
     const auto& h = i->dlpi_phdr[k];
     if (h.p_type != PT_LOAD || !(h.p_flags & PF_W)) {
@@ -111,7 +137,7 @@ int searchLibrary(dl_phdr_info* i, size_t, void* count) {
       if (value < lowest || value > highest) {
         continue;
       }
-      const uintptr_t ours = replacement(value);
+      const uintptr_t ours = replacement(search.swaps, value);
       if (!ours) {
         continue;
       }
@@ -125,10 +151,76 @@ int searchLibrary(dl_phdr_info* i, size_t, void* count) {
       if (locked) {
         mprotect(base, page, PROT_READ);
       }
-      ++*static_cast<int*>(count);
+      ++search.count;
     }
   }
   return 0;
+}
+
+int search(const Swaps& swaps) {
+  Search s{ swaps };
+  if (!swaps.empty()) {
+    dl_iterate_phdr(searchLibrary, &s);
+  }
+  return s.count;
+}
+
+unsigned long long libraryChanges() {
+  unsigned long long now = 0;
+  dl_iterate_phdr([](dl_phdr_info* i, size_t size, void* out) {
+    auto& n = *static_cast<unsigned long long*>(out);
+    if (size >= offsetof(dl_phdr_info, dlpi_subs) + sizeof(i->dlpi_subs)) {
+      n = i->dlpi_adds + i->dlpi_subs;
+      return 1;
+    }
+    ++n;
+    return 0;
+  }, &now);
+  return now;
+}
+
+// The Vulkan layer lies next to this library.
+void* vulkanLayer() {
+  Dl_info own{};
+  void* layer = nullptr;
+  if (dladdr(reinterpret_cast<void*>(&isOwn), &own) && own.dli_fname) {
+    const std::string path = own.dli_fname;
+    layer = dlopen((path.substr(0, path.rfind('/') + 1) + "libVkLayer_RemixPlus.so").c_str(), RTLD_NOW | RTLD_LOCAL);
+  }
+  return layer ? layer : dlopen("libVkLayer_RemixPlus.so", RTLD_NOW | RTLD_LOCAL);
+}
+
+Swaps vulkanSwaps() {
+  Swaps swaps;
+#ifdef __ANDROID__
+  void* const real = dlopen("libvulkan.so", RTLD_NOW | RTLD_LOCAL);
+#else
+  void* const real = dlopen("libvulkan.so.1", RTLD_NOW | RTLD_LOCAL);
+#endif
+  void* const layer = real ? vulkanLayer() : nullptr;
+  if (!layer) {
+    rpm::logf("Vulkan games are not traced here: %s", real ? "the Vulkan layer is missing" : "there is no Vulkan");
+    return swaps;
+  }
+  const auto direct = reinterpret_cast<void (*)(PFN_vkGetInstanceProcAddr, PFN_vkGetDeviceProcAddr)>(dlsym(layer, "remixVulkanDirect"));
+  const auto ours = reinterpret_cast<PFN_vkGetInstanceProcAddr>(dlsym(layer, "vkGetInstanceProcAddr"));
+  const auto instanceProc = reinterpret_cast<PFN_vkGetInstanceProcAddr>(dlsym(real, "vkGetInstanceProcAddr"));
+  if (!direct || !ours || !instanceProc) {
+    rpm::logf("Vulkan games are not traced here: the Vulkan layer is another version");
+    return swaps;
+  }
+  direct(instanceProc, reinterpret_cast<PFN_vkGetDeviceProcAddr>(dlsym(real, "vkGetDeviceProcAddr")));
+  for (const char* name : { "vkGetInstanceProcAddr", "vkGetDeviceProcAddr", "vkCreateInstance", "vkDestroyInstance", "vkCreateDevice", "vkDestroyDevice" }) {
+    add(swaps, dlsym(real, name), reinterpret_cast<void*>(ours(VK_NULL_HANDLE, name)));
+  }
+  uint32_t count = 0;
+  const char* const* const names = remixVulkanNames(&count);
+  for (uint32_t i = 0; i < count; ++i) {
+    add(swaps, dlsym(real, names[i]), reinterpret_cast<void*>(remixVulkanProc(names[i])));
+  }
+  add(swaps, reinterpret_cast<void*>(&dlsym), reinterpret_cast<void*>(caughtDlsym));
+  inOrder(swaps);
+  return swaps;
 }
 
 } // namespace
@@ -172,40 +264,65 @@ void* translatedFunction(const char* name) {
 int catchCalls(const std::vector<std::pair<const char*, void*>>& functions) {
   if (g_swaps.empty()) {
     g_functions = functions;
+    Swaps swaps;
     for (const auto& f : functions) {
       // The same function can have a different address in each of the libraries.
       for (size_t i = 0; i < std::size(kLibraries); ++i) {
-        add(library(i) ? dlsym(library(i), f.first) : nullptr, f.second);
+        add(swaps, library(i) ? dlsym(library(i), f.first) : nullptr, f.second);
       }
-      add(dlsym(RTLD_DEFAULT, f.first), f.second);
-      add(translatedFunction(f.first), f.second);
+      add(swaps, dlsym(RTLD_DEFAULT, f.first), f.second);
+      add(swaps, translatedFunction(f.first), f.second);
     }
-    add(translatedFunction("eglGetProcAddress"), reinterpret_cast<void*>(caughtEglGetProcAddress));
-    add(dlsym(RTLD_DEFAULT, "eglGetProcAddress"), reinterpret_cast<void*>(caughtEglGetProcAddress));
-    add(reinterpret_cast<void*>(&dlsym), reinterpret_cast<void*>(caughtDlsym));
-    std::sort(g_swaps.begin(), g_swaps.end());
-    g_swaps.erase(std::unique(g_swaps.begin(), g_swaps.end()), g_swaps.end());
-    if (g_swaps.empty()) {
-      return 0;
-    }
+    add(swaps, translatedFunction("eglGetProcAddress"), reinterpret_cast<void*>(caughtEglGetProcAddress));
+    add(swaps, dlsym(RTLD_DEFAULT, "eglGetProcAddress"), reinterpret_cast<void*>(caughtEglGetProcAddress));
+    add(swaps, reinterpret_cast<void*>(&dlsym), reinterpret_cast<void*>(caughtDlsym));
+    inOrder(swaps);
+    const std::lock_guard<std::mutex> lock(g_lock);
+    g_swaps = std::move(swaps);
   }
-  int count = 0;
-  dl_iterate_phdr(searchLibrary, &count);
-  return count;
+  return search(g_swaps);
+}
+
+void watchVulkan() {
+#if defined(__ANDROID__) && !defined(__arm__) && !defined(__aarch64__)
+  return;                                                                    // PC code can be a real layer
+#endif
+  static std::once_flag once;
+  std::call_once(once, [] {
+    if (!isTranslated()) {
+      return;
+    }
+    Swaps swaps = vulkanSwaps();
+    if (swaps.empty()) {
+      return;
+    }
+    {
+      const std::lock_guard<std::mutex> lock(g_lock);
+      g_vulkanSwaps = std::move(swaps);
+    }
+    int caught = search(g_vulkanSwaps);
+    logf("running through a translator: %d calls to Vulkan caught in the game", caught);
+    // The library with the game's engine often comes a moment later, and asks for Vulkan right away.
+    std::thread([caught]() mutable {
+      const auto start = std::chrono::steady_clock::now();
+      for (unsigned long long last = 0;;) {
+        const bool starting = std::chrono::steady_clock::now() - start < std::chrono::seconds(20);
+        if (const unsigned long long now = libraryChanges(); now != last) {
+          last = now;
+          if (const int more = search(g_vulkanSwaps)) {
+            caught += more;
+            logf("running through a translator: %d more calls to Vulkan caught in the game, %d in total", more, caught);
+          }
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(starting ? 2 : 250));
+      }
+    }).detach();
+  });
 }
 
 bool librariesChanged() {
   static unsigned long long last = 0;
-  unsigned long long now = 0;
-  dl_iterate_phdr([](dl_phdr_info* i, size_t size, void* out) {
-    auto& n = *static_cast<unsigned long long*>(out);
-    if (size >= offsetof(dl_phdr_info, dlpi_subs) + sizeof(i->dlpi_subs)) {
-      n = i->dlpi_adds + i->dlpi_subs;
-      return 1;
-    }
-    ++n;
-    return 0;
-  }, &now);
+  const unsigned long long now = libraryChanges();
   const bool changed = now != last;
   last = now;
   return changed;

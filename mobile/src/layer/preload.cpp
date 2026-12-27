@@ -29,6 +29,8 @@ static EGLBoolean scriptedSwap(EGLDisplay d, EGLSurface s) {
   ++frame; static auto next = reinterpret_cast<EGLBoolean (*)(EGLDisplay, EGLSurface)>(dlsym(dlopen("libEGL.so.1", RTLD_NOW | RTLD_LOCAL), "eglSwapBuffers"));
   return next(d, s);
 }
+// Android's own windows load the layer before a game asks for Vulkan.
+__attribute__((constructor)) static void loadAtOnce() { if (std::getenv("REMIX_TEST_VULKAN")) AndroidGLESLayer_Initialize(nullptr, driver); }
 static void* driver(void*, const char* name) {
   if (!std::strcmp(name, "eglSwapBuffers") && std::getenv("REMIX_TEST_SCRIPT")) return reinterpret_cast<void*>(scriptedSwap);
   static void* egl = dlopen("libEGL.so.1", RTLD_NOW | RTLD_LOCAL);

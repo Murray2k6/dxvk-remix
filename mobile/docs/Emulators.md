@@ -12,6 +12,8 @@ The ARM versions of `libGLESv2.so` and `libEGL.so` in the emulator cross over to
 - calls OpenGL through these ARM libraries;
 - replaces the addresses of the OpenGL functions in the game's own libraries with its own, and does the same for functions that the game looks up with `dlsym` or `eglGetProcAddress`.
 
+The same goes for Vulkan. Android's Vulkan loader is PC code as well and cannot call a layer of ARM code, so the wrapper opens its own Vulkan layer and gives the game that layer's functions in the place of those in the ARM version of `libvulkan.so`. For this it looks through each library that the game loads, right after it was loaded.
+
 Functions of EGL still arrive through Android, because the Java part of a game calls them as well.
 
 `src/layer/translated.cpp` holds all of this. The wrapper looks for a translator among the libraries of its process. Without one, which is every phone with an ARM processor, nothing changes.
@@ -23,4 +25,4 @@ Functions of EGL still arrive through Android, because the Java part of a game c
 
 ## Testing
 
-`REMIX_MOBILE_TRANSLATED=1` makes the wrapper on the desktop work this way. `tests/run_desktop.sh` compares its picture with the usual one.
+`REMIX_TEST_VULKAN=1` loads the wrapper at once, as Android's own windows do, so that a Vulkan game can be caught. `REMIX_MOBILE_TRANSLATED=1` makes the wrapper on the desktop work this way. `tests/run_desktop.sh` compares its picture with the usual one.

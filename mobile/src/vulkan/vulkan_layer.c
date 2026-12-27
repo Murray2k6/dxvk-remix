@@ -32,6 +32,9 @@ static const char* const kEngines[] = { "Unity", "PPSSPP", "VulkanCheckerEngine"
 static const char* const kNotGames[] = { "android framework", "ANGLE", "mesa zink", "remix-plus-mobile" };
 
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
+// Without a loader above this layer, the functions of Android's loader itself. See remixVulkanDirect().
+static PFN_vkGetInstanceProcAddr g_directInstance;
+static PFN_vkGetDeviceProcAddr g_directDevice;
 static struct { VkInstance instance; PFN_vkGetInstanceProcAddr next; int game; } g_instances[kMaxInstances];
 static struct { VkDevice device; PFN_vkGetDeviceProcAddr next; int game; } g_devices[kMaxInstances];
 
@@ -181,19 +184,22 @@ static VKAPI_ATTR VkResult VKAPI_CALL createInstance(const VkInstanceCreateInfo*
   while (link && !(link->sType == VK_STRUCTURE_TYPE_LOADER_INSTANCE_CREATE_INFO && link->function == VK_LAYER_LINK_INFO)) {
     link = (VkLayerInstanceCreateInfo*)link->pNext;
   }
-  if (!link || !link->u.pLayerInfo) {
+  const int linked = link && link->u.pLayerInfo;
+  if (!linked && !g_directInstance) {
     return VK_ERROR_INITIALIZATION_FAILED;
   }
   const int found = findMain(), game = found && isGame(info->pApplicationInfo);
   if (!(found && g_main.wanted()) && sendToOpenGl(info->pApplicationInfo)) {
     return VK_ERROR_INCOMPATIBLE_DRIVER;
   }
-  const PFN_vkGetInstanceProcAddr next = link->u.pLayerInfo->pfnNextGetInstanceProcAddr;
+  const PFN_vkGetInstanceProcAddr next = linked ? link->u.pLayerInfo->pfnNextGetInstanceProcAddr : g_directInstance;
   const PFN_vkCreateInstance create = (PFN_vkCreateInstance)next(VK_NULL_HANDLE, "vkCreateInstance");
   if (!create) {
     return VK_ERROR_INITIALIZATION_FAILED;
   }
-  link->u.pLayerInfo = link->u.pLayerInfo->pNext;
+  if (linked) {
+    link->u.pLayerInfo = link->u.pLayerInfo->pNext;
+  }
   const VkResult result = create(info, allocator, instance);
   if (result != VK_SUCCESS) {
     return result;
@@ -265,7 +271,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL createDevice(VkPhysicalDevice gpu, const V
     LOG("the driver did not create a Vulkan device (%d)", (int)result);
     return result;
   }
-  if (!linked) {
+  if (!linked && !g_directInstance) {
     LOG("Android left this layer out of the device, so the game is not traced");
     return result;
   }
@@ -341,7 +347,7 @@ EXPORT PFN_vkVoidFunction VKAPI_CALL vkGetDeviceProcAddr(VkDevice device, const 
   }
   int game;
   const PFN_vkGetDeviceProcAddr next = nextOfDevice(device, 0, &game);
-  const PFN_vkVoidFunction driver = next ? next(device, name) : NULL;
+  const PFN_vkVoidFunction driver = next ? next(device, name) : g_directDevice ? g_directDevice(device, name) : NULL;
   // What the driver does not have must stay missing.
   const PFN_vkVoidFunction watched = driver && game ? g_main.proc(name) : NULL;
   return watched ? watched : driver;
@@ -395,12 +401,13 @@ EXPORT PFN_vkVoidFunction VKAPI_CALL vkGetInstanceProcAddr(VkInstance instance, 
     { "vkEnumerateInstanceLayerProperties", (PFN_vkVoidFunction)vkEnumerateInstanceLayerProperties },
     { "vkEnumerateInstanceExtensionProperties", (PFN_vkVoidFunction)vkEnumerateInstanceExtensionProperties }
   };
-  for (size_t i = 0; i < sizeof(own) / sizeof(*own); ++i) {
+  // The last two describe the layer to a loader. Without one, a game asks about the driver.
+  for (size_t i = 0; i < sizeof(own) / sizeof(*own) - (g_directInstance ? 2 : 0); ++i) {
     if (!strcmp(name, own[i].name)) {
       return own[i].function;
     }
   }
-  const PFN_vkGetInstanceProcAddr next = instance ? nextOf(instance, 0) : NULL;
+  const PFN_vkGetInstanceProcAddr known = instance ? nextOf(instance, 0) : NULL, next = known ? known : g_directInstance;
   const PFN_vkVoidFunction driver = next ? next(instance, name) : NULL;
   int game = 0;
   pthread_mutex_lock(&g_lock);
@@ -411,4 +418,11 @@ EXPORT PFN_vkVoidFunction VKAPI_CALL vkGetInstanceProcAddr(VkInstance instance, 
   // A game can ask here for the functions of a device too.
   const PFN_vkVoidFunction watched = driver && game ? g_main.proc(name) : NULL;
   return watched ? watched : driver;
+}
+
+// With a translator no loader can put this library in between, so the main library does it: it gives the game the functions from here, and
+// these go on to the ones given here. See docs/Emulators.md.
+EXPORT void remixVulkanDirect(PFN_vkGetInstanceProcAddr instance, PFN_vkGetDeviceProcAddr device) {
+  g_directInstance = instance;
+  g_directDevice = device;
 }

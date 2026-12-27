@@ -1,7 +1,7 @@
 # Games that draw with Vulkan
 
 The wrapper traces games that draw with OpenGL ES, and since 0.8.0 also games that draw with Vulkan. The second part is new. It has been
-tested with a small Vulkan game on Linux and with PPSSPP on an Android emulator, not on a phone.
+tested with a small Vulkan game on Linux and with PPSSPP on Android emulators, LDPlayer among them, not on a phone.
 
 ## What a game gets
 
@@ -11,7 +11,7 @@ setting `gpu_debug_layers` names it (`VK_LAYER_remixplus_mobile`). The app sets 
 | Who asks for Vulkan | What it gets |
 |---|---|
 | A game that only has Vulkan | Vulkan, with ray tracing |
-| Unity games and PPSSPP, which have both | The answer that there is no Vulkan driver. Both then use OpenGL ES, which the wrapper knows better. |
+| Unity games, and PPSSPP without `mobile.traceVulkan` | The answer that there is no Vulkan driver. Both then use OpenGL ES, which the wrapper knows better. PPSSPP has the option on in its settings file. |
 | The same with `mobile.traceVulkan = True` | Vulkan, with ray tracing |
 | Android's windows, OpenGL drivers that are built on Vulkan, the wrapper's own ray tracing | Vulkan, unchanged |
 
@@ -48,8 +48,7 @@ What a compute shader makes, such as the pose of a character, is copied back fro
 - Indirect draws, and several instances in one draw.
 - Characters that a vertex shader bends stand in their rest pose.
 - A display that has an image of its own, and comes to the screen together with the scene in a single draw, is covered by the picture.
-- PC emulators such as LDPlayer. Their Vulkan driver cannot call into a library for ARM, so the app leaves the layer off there. Games on them
-  are traced when they use OpenGL ES.
+- PC emulators such as LDPlayer cannot load a layer of ARM code. The calls are caught in the game there: [Emulators.md](Emulators.md).
 
 ## Where the library is
 

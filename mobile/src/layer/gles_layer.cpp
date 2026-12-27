@@ -36,8 +36,8 @@
 #include <GLES3/gl32.h>
 #include <GLES2/gl2ext.h>
 
-constexpr const char* kWrapperVersion = "0.8.1";
-namespace rpm { void logf(const char* fmt, ...) __attribute__((format(printf, 1, 2))); void markPosedMesh(remixapi_MeshHandle mesh); bool canPresentWithin(uint32_t milliseconds); std::string presentError(); void askLessOfGpu(); }
+constexpr const char* kWrapperVersion = "0.8.2";
+namespace rpm { void logf(const char* fmt, ...) __attribute__((format(printf, 1, 2))); void markPosedMesh(remixapi_MeshHandle mesh); bool canPresentWithin(uint32_t milliseconds); std::string presentError(); void askLessOfGpu(); void detailWithoutPicture(); }
 namespace rpm { uint64_t frameWithoutDetail(); }
 using rpm::logf;
 
@@ -1845,6 +1845,7 @@ bool start() {
   if (!eglInitialize_(d, nullptr, nullptr) || !eglBindAPI_(EGL_OPENGL_ES_API) || !eglChooseConfig_(d, want, &config, 1, &n) || n < 1) { logf("Vulkan: EGL has no OpenGL ES 3"); return false; }
   const EGLContext context = eglCreateContext_(d, config, EGL_NO_CONTEXT, version); const EGLSurface surface = eglCreatePbufferSurface_(d, config, small);
   if (context == EGL_NO_CONTEXT || !eglMakeCurrent_(d, surface, surface, context)) { logf("Vulkan: no OpenGL ES context to read the game with"); return false; }
+  rpm::detailWithoutPicture();
   Lock l(g_lock);
   if (!g_resolve) g_resolve = [](void*, const char* name) -> void* {
     static void* const libraries[] = { egl, [] { void* p = dlopen("libGLESv3.so", RTLD_NOW); return p ? p : dlopen("libGLESv2.so.2", RTLD_NOW); }() };
@@ -1939,7 +1940,7 @@ remixapi_ErrorCode REMIXAPI_CALL remixapi_mobile_MenuTouch(uint32_t action, floa
   if (action > 3 || !(x >= -1 && x <= 2) || !(y >= -1 && y <= 2)) return REMIXAPI_ERROR_CODE_INVALID_ARGUMENTS;
   rpm_menu::touch(int(action), x, y); return REMIXAPI_ERROR_CODE_SUCCESS;
 }
-void AndroidGLESLayer_Initialize(void* layer, void* (*next)(void*, const char*)) { g_resolve = next; g_resolveUser = layer; logf("Remix Plus Mobile layer loaded"); }
+void AndroidGLESLayer_Initialize(void* layer, void* (*next)(void*, const char*)) { g_resolve = next; g_resolveUser = layer; logf("Remix Plus Mobile layer loaded"); rpm::watchVulkan(); }
 void* AndroidGLESLayer_GetProcAddress(const char* name, RemixProc next) {
   if (rpm::isTranslated() && !std::strncmp(name, "gl", 2)) return reinterpret_cast<void*>(next);
   for (const RemixHook& h : kHooks) if (!std::strcmp(h.name, name)) { if (!next) return nullptr; *h.next = next; return reinterpret_cast<void*>(h.replacement); }

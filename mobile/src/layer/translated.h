@@ -17,6 +17,10 @@ void* translatedFunction(const char* name);
 // game has loaded or looked up since. Returns how many places it changed.
 int catchCalls(const std::vector<std::pair<const char*, void*>>& functions);
 
+// Does the same for the game's calls to Vulkan, now and for every library that the game loads later. Android's Vulkan loader cannot call a
+// layer of ARM code either. Does nothing without a translator.
+void watchVulkan();
+
 // Whether the game has loaded or closed a library since the last call.
 bool librariesChanged();
 

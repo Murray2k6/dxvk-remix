@@ -580,7 +580,9 @@ extern "C" void remixVulkanDeviceGone(VkDevice device) {
   }
 }
 
-extern "C" PFN_vkVoidFunction remixVulkanProc(const char* name) {
-  static const std::unordered_map<std::string, PFN_vkVoidFunction> all = hooks();
-  const auto it = all.find(name); return it == all.end() ? nullptr : it->second;
+static const std::unordered_map<std::string, PFN_vkVoidFunction>& allHooks() { static const auto all = hooks(); return all; }
+extern "C" PFN_vkVoidFunction remixVulkanProc(const char* name) { const auto& all = allHooks(); const auto it = all.find(name); return it == all.end() ? nullptr : it->second; }
+extern "C" const char* const* remixVulkanNames(uint32_t* count) {
+  static const std::vector<const char*> names = [] { std::vector<const char*> n; for (auto& [name, function] : allHooks()) n.push_back(name.c_str()); return n; }();
+  *count = uint32_t(names.size()); return names.data();
 }
