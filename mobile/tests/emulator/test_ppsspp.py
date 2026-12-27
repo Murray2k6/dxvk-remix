@@ -25,11 +25,11 @@ find('PPSSPP.*') or sys.exit(1); time.sleep(1); shot('sheet'); find('Install a c
 tap('Install|Continue', 60, True); until(lambda: COPY in sh(f'pm list packages {COPY}'), 90); time.sleep(4); shot('installed'); print('BOTH', sh(f'pm path {FIRST}; pm path {COPY}'))
 prepare(COPY, '3 (VULKAN)'); uid = sh(f'stat -c %u /data/data/{COPY}').strip()
 sh(f'printf "rtx.resolutionScale = 0.5\\nmobile.logDraws = True\\n{"" if "legacy" in FIRST else "mobile.traceVulkan = True" + chr(92) + "n"}" > /data/data/{COPY}/remix_mobile.conf; chown {uid}:{uid} /data/data/{COPY}/remix_mobile.conf; restorecon /data/data/{COPY}/remix_mobile.conf')
-adb('logcat', '-c'); find('PPSSPP Remix.*'); time.sleep(1); shot('copy-sheet'); find('Play with Remix Plus') or sys.exit(1); time.sleep(12); turn(True); shot('ppsspp-menu'); play(COPY, 90); shot('after'); time.sleep(20); shot('after-later')
+adb('logcat', '-c'); find('PPSSPP.* Remix.*'); time.sleep(1); shot('copy-sheet'); find('Play with Remix Plus') or sys.exit(1); time.sleep(12); turn(True); shot('ppsspp-menu'); play(COPY, 90); shot('after'); time.sleep(20); shot('after-later')
 text = log('RemixMobile|AndroidRuntime|F/DEBUG|F/libc|ANR in'); k = text.find('F/DEBUG'); print(text[:9000]); print('LAST', text[-1500:]); print('CRASH', text[k:k + 5000] if k >= 0 else 'none')
 traced = re.findall(r'frame \d+: (\d+) traced', text); print('TRACED', traced)
 report = sh(f'cat /data/data/{APP}/shared_prefs/reports.xml'); [print('REPORT', l) for l in report.replace('&#10;', '\n').split('\n')]
-turn(False); sh(f'am start -n {APP}/.MainActivity'); time.sleep(8); find('PPSSPP Remix.*'); time.sleep(1); shot('app-report')
+turn(False); sh(f'am start -n {APP}/.MainActivity'); time.sleep(8); find('PPSSPP.* Remix.*'); time.sleep(1); shot('app-report')
 print('WITH REMIX', log('PPSSPP *\\(|RemixMobile.*ulkan|vulkan *\\(')[:6000]); print('GOT VULKAN', re.findall(r'asked for Vulkan.*', text), sh(f'ls -la /data/data/{COPY}/ | grep remix; settings get global gpu_debug_layers'))
 def small(name):                                                 # a screenshot, small enough that only the light and the colors count
     import glob; path = [p for p in glob.glob(os.environ.get('SHOTS', 'shots') + '/*-' + name + '.png')][0]; return subprocess.run(['convert', path, '-resize', '60x27!', '-depth', '8', 'rgb:-'], capture_output=True).stdout

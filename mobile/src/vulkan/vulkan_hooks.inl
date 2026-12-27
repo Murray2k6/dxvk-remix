@@ -225,6 +225,9 @@ RPM_VK(void, CmdExecuteCommands, VkCommandBuffer h, uint32_t n, const VkCommandB
 
 // ---------------------------------------------------------------- the queue and the screen
 
+// Some drivers hand out another handle for the same queue each time, so the ones that the game gets are the ones to know.
+RPM_VK(void, GetDeviceQueue, VkDevice h, uint32_t family, uint32_t index, VkQueue* out) { RPM_DEVICE(h); d.n.GetDeviceQueue(h, family, index, out); if (*out) d.families[*out] = family; }
+RPM_VK(void, GetDeviceQueue2, VkDevice h, const VkDeviceQueueInfo2* i, VkQueue* out) { RPM_DEVICE(h); d.n.GetDeviceQueue2(h, i, out); if (*out && !i->flags) d.families[*out] = i->queueFamilyIndex; }
 RPM_VK(VkResult, QueueSubmit, VkQueue q, uint32_t n, const VkSubmitInfo* s, VkFence f) { RPM_DEVICE(q); std::vector<VkCommandBuffer> all; for (uint32_t i = 0; i < n; ++i) all.insert(all.end(), s[i].pCommandBuffers, s[i].pCommandBuffers + s[i].commandBufferCount); submitted(d, q, all); const VkResult r = d.n.QueueSubmit(q, n, s, f); if (r == VK_SUCCESS) readBack(d, q); return r; }
 RPM_VK(VkResult, QueueSubmit2, VkQueue q, uint32_t n, const VkSubmitInfo2* s, VkFence f) { RPM_DEVICE(q); std::vector<VkCommandBuffer> all; for (uint32_t i = 0; i < n; ++i) for (uint32_t k = 0; k < s[i].commandBufferInfoCount; ++k) all.push_back(s[i].pCommandBufferInfos[k].commandBuffer); submitted(d, q, all); const VkResult r = d.n.QueueSubmit2(q, n, s, f); if (r == VK_SUCCESS) readBack(d, q); return r; }
 
@@ -273,7 +276,7 @@ std::unordered_map<std::string, PFN_vkVoidFunction> hooks() {
   RPM_HOOK(CmdSetViewport) RPM_HOOK(CmdSetScissor) RPM_HOOK(CmdSetLineWidth) RPM_HOOK(CmdSetDepthBias) RPM_HOOK(CmdSetBlendConstants) RPM_HOOK(CmdSetDepthBounds) RPM_HOOK(CmdSetStencilCompareMask) RPM_HOOK(CmdSetStencilWriteMask) RPM_HOOK(CmdSetStencilReference)
   RPM_HOOK(CmdBeginRenderPass) RPM_HOOK2(CmdBeginRenderPass2, KHR) RPM_HOOK(CmdNextSubpass) RPM_HOOK2(CmdNextSubpass2, KHR) RPM_HOOK(CmdEndRenderPass) RPM_HOOK2(CmdEndRenderPass2, KHR) RPM_HOOK2(CmdBeginRendering, KHR) RPM_HOOK2(CmdEndRendering, KHR) RPM_HOOK(CmdClearAttachments)
   RPM_HOOK(CmdDraw) RPM_HOOK(CmdDrawIndexed) RPM_HOOK(CmdCopyBuffer) RPM_HOOK2(CmdCopyBuffer2, KHR) RPM_HOOK(CmdUpdateBuffer) RPM_HOOK(CmdCopyBufferToImage) RPM_HOOK2(CmdCopyBufferToImage2, KHR) RPM_HOOK(CmdExecuteCommands)
-  RPM_HOOK(QueueSubmit) RPM_HOOK2(QueueSubmit2, KHR) RPM_HOOK(CreateSwapchainKHR) RPM_HOOK(GetSwapchainImagesKHR) RPM_HOOK(DestroySwapchainKHR) RPM_HOOK(QueuePresentKHR)
+  RPM_HOOK(GetDeviceQueue) RPM_HOOK(GetDeviceQueue2) RPM_HOOK(QueueSubmit) RPM_HOOK2(QueueSubmit2, KHR) RPM_HOOK(CreateSwapchainKHR) RPM_HOOK(GetSwapchainImagesKHR) RPM_HOOK(DestroySwapchainKHR) RPM_HOOK(QueuePresentKHR)
 #undef RPM_HOOK
 #undef RPM_HOOK2
   return m;

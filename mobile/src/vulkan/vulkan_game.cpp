@@ -54,7 +54,7 @@ const uint32_t kOverlayFrag[] = {
   X(CmdSetLineWidth) X(CmdSetDepthBias) X(CmdSetBlendConstants) X(CmdSetDepthBounds) X(CmdSetStencilCompareMask) X(CmdSetStencilWriteMask) X(CmdSetStencilReference) \
   X(CmdDraw) X(CmdDrawIndexed) X(CmdDrawIndirect) X(CmdDrawIndexedIndirect) X(CmdBeginRenderPass) X(CmdNextSubpass) X(CmdEndRenderPass) X(CmdCopyBuffer) X(CmdUpdateBuffer) X(CmdCopyBufferToImage) X(CmdClearAttachments) X(CmdExecuteCommands) X(CmdPipelineBarrier)
 // Missing on some devices. The names of the extensions stand for those of later versions too.
-#define RPM_LATER(X) X(QueueSubmit2, KHR) X(BindBufferMemory2, KHR) X(CreateRenderPass2, KHR) X(CmdBeginRenderPass2, KHR) X(CmdNextSubpass2, KHR) X(CmdEndRenderPass2, KHR) X(CmdBeginRendering, KHR) X(CmdEndRendering, KHR) \
+#define RPM_LATER(X) X(GetDeviceQueue2, ) X(QueueSubmit2, KHR) X(BindBufferMemory2, KHR) X(CreateRenderPass2, KHR) X(CmdBeginRenderPass2, KHR) X(CmdNextSubpass2, KHR) X(CmdEndRenderPass2, KHR) X(CmdBeginRendering, KHR) X(CmdEndRendering, KHR) \
   X(CmdCopyBuffer2, KHR) X(CmdCopyBufferToImage2, KHR) X(CreateDescriptorUpdateTemplate, KHR) X(DestroyDescriptorUpdateTemplate, KHR) X(UpdateDescriptorSetWithTemplate, KHR) X(CmdBindVertexBuffers2, EXT)
 #define RPM_SWAPCHAIN(X) X(CreateSwapchainKHR) X(DestroySwapchainKHR) X(GetSwapchainImagesKHR) X(QueuePresentKHR)
 
