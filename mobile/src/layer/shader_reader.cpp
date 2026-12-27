@@ -776,6 +776,14 @@ std::shared_ptr<ShaderReader> ShaderReader::open(const std::string& vertex, cons
   } catch (const std::exception& e) { if (problem) *problem = e.what(); return nullptr; }
 }
 
+int ShaderReader::element(const Uniforms& uniforms, const std::string& attribute, double value, const std::string& matrices) const {
+  std::vector<std::string> names; Machine v(m->vertex, uniforms, names);
+  for (const Global& g : m->vertex.globals) if (g.role == Global::In) { Value a = v.zero(g.type); if (g.name == attribute) a.v[0] = value; v.globals[g.name] = a; }
+  v.run(); int found = -1;
+  for (const std::string& n : names) if (n.size() > matrices.size() + 1 && !n.compare(0, matrices.size(), matrices) && n[matrices.size()] == '[') { if (found >= 0) return -1; found = std::atoi(n.c_str() + matrices.size() + 1); }
+  return found;
+}
+
 bool ShaderReader::moved(const Uniforms& uniforms, const std::string& position, const std::string& matrix, double by[3], std::vector<std::string>& names) const {
   // The last vertex is off the axes, where anything that is not a plain move shows.
   static constexpr double kAt[3][3] = { { 0, 0, 0 }, { 1, 2, 3 }, { -40, 7, 25 } };

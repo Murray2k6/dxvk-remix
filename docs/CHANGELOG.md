@@ -30,6 +30,12 @@ Entry format:
 
 ## 2026-12-26
 
+### Remix Plus Mobile 0.7.5: parts with their own matrix, see-through colors and plants
+A tester's block game showed a ship's sails beside it and bluish plants, and in the stand-in scene for it the water was gray. One draw holds many parts and an attribute picks the matrix of each, but the wrapper gave all of them the first one. The colors of see-through surfaces were already multiplied by their alpha, and got multiplied again. And the game paints gray textures with vertex colors, which Remix weakens by default.
+- Options: added `mobile.matrix.perVertex` and `mobile.premultipliedAlpha` (both default off; on in the settings file of the game that needs them, and in the menu under Stats). That file also sets `rtx.vertexColorStrength = 1`. No graphics preset changes them, because they say how a game draws.
+- Checked with the stand-in scene for that game, and in LDPlayer in the game itself: sails and plants are right. The water of the game itself is still missing, for another reason. No other test game changed.
+- Commits: the commit that adds this entry.
+
 ### Remix Plus Mobile 0.7.4: games on PC emulators that translate ARM code
 In emulators such as LDPlayer, every game closed at its first OpenGL call with the wrapper. Android's graphics library is PC code there, and the wrapper called it directly from ARM code. Now it notices the translator, calls the ARM version of the library, and catches the game's calls in the game's own libraries. Phones keep the usual way.
 - Options: none. It depends on the translator in the process, and there is nothing to choose.

@@ -11,7 +11,7 @@ const uint NO_TEXTURE = 0xffffffffu;
 
 const uint ALPHA_OPAQUE = 0u, ALPHA_TEST = 1u, ALPHA_BLEND = 2u, ALPHA_ADDITIVE = 3u;
 const uint MAT_ALPHA_MASK = 3u, MAT_CLAMP_U = 4u, MAT_CLAMP_V = 8u, MAT_ALBEDO_LINEAR = 16u, MAT_NEAREST = 32u,
-  MAT_UNLIT = 64u, MAT_GLOW = 128u;   // shows its own colors whatever the light is; its bright parts give light
+  MAT_UNLIT = 64u, MAT_GLOW = 128u, MAT_PREMULTIPLIED = 256u;   // shows its own colors whatever the light is; its bright parts give light
 const uint MASK_WORLD = 1u, MASK_SKY = 2u, MASK_ADDITIVE = 4u, MASK_EYE = 16u;   // the eye has a mask of its own: some objects cast no shadow, others show only in reflections
 const uint MODE_DIRECT = 1u, MODE_INDIRECT = 2u, MODE_ROULETTE = 4u, MODE_WHITE = 8u;
 const uint FLAG_HAS_SKY = 1u, FLAG_HAS_ADDITIVE = 2u, FLAG_RESET = 4u, FLAG_NUMOS = 8u;

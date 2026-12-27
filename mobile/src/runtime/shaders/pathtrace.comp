@@ -105,6 +105,7 @@ vec4 baseColor(Material m, vec2 uv, uint color, float lod) {
   vec4 v = unpackUnorm4x8(color).bgra;   // D3DCOLOR byte order
   c.rgb *= mix(vec3(1.0), toLinear(v.rgb), m.vertexColor);
   c.a *= v.a;
+  if ((m.flags & MAT_PREMULTIPLIED) != 0u && c.a > 0.0) c.rgb = min(c.rgb * pow(c.a, -2.2), vec3(1.0));   // the game stores its colors times their alpha
   return c;
 }
 #ifdef SOFT_RT

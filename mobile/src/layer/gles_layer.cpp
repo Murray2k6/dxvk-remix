@@ -34,7 +34,7 @@
 #include <GLES3/gl32.h>
 #include <GLES2/gl2ext.h>
 
-constexpr const char* kWrapperVersion = "0.7.4";
+constexpr const char* kWrapperVersion = "0.7.5";
 namespace rpm { void logf(const char* fmt, ...) __attribute__((format(printf, 1, 2))); void markPosedMesh(remixapi_MeshHandle mesh); bool canPresentWithin(uint32_t milliseconds); }
 namespace rpm { uint64_t frameWithoutDetail(); }
 using rpm::logf;
@@ -131,6 +131,7 @@ struct Program {
   uint64_t mark = 0;                                                  // names the program in the texture lists, for draws without a texture
   rpm::ShaderFacts facts; uint64_t factsKey = 0; std::map<uint64_t, rpm::ShaderFacts> readBefore; std::map<std::string, int> attributes; std::unordered_map<std::string, int> uniformByName; int uvAt[2] = { 0, 1 }; uint64_t askAgain = 0; int asked = 0;
   bool moves = false; double movedBy[3] = {}; uint64_t movedKey = 0; std::vector<std::string> movedUniforms;   // with mobile.movingOrigin
+  int matrixIndex = -1; std::string matrixIndexName; std::map<uint32_t, int> elements;   // the attribute that picks a matrix, with mobile.matrix.perVertex
   Program() { std::fill(std::begin(role), std::end(role), -1); }
 };
 // Buffers, textures and programs belong to a context and those that share with it. Another context uses the same numbers for its own.
@@ -160,7 +161,7 @@ struct Record {
 struct Config {
   bool enable = true, menu = true, rayTracing = true, skipRaster = false, logDraws = false, dumpTextures = false, captureSkinned = true, autoSky = true, vertexColors = true;
   // For single games. games/ turns them on, so that no other game changes.
-  bool streamedMeshes = false, pictureInScene = false, readClipDistances = false, transposed = false, materialColors = false, movingOrigin = false;
+  bool streamedMeshes = false, pictureInScene = false, readClipDistances = false, transposed = false, materialColors = false, movingOrigin = false, perVertex = false;
   int textureSize = 512, texturesPerFrame = 8, evictFrames = 240, skinnedVertexLimit = 65536;
   std::vector<std::string> names[kRoles], albedoSamplers, materialColorNames, viewport; std::unordered_set<uint64_t> uiTextures;
   std::vector<std::pair<std::string, std::string>> runtime; std::string path, folder, menuButton = "right, 0.38";
@@ -208,7 +209,7 @@ std::vector<std::string> split(const std::string& s) { std::vector<std::string> 
 bool* boolSetting(const std::string& k) {
   Config& c = g_config; static const std::unordered_map<std::string, bool*> t = { { "mobile.enable", &c.enable }, { "mobile.menu", &c.menu }, { "mobile.skipRaster", &c.skipRaster }, { "mobile.logDraws", &c.logDraws }, { "mobile.dumpTextures", &c.dumpTextures },
     { "mobile.captureSkinned", &c.captureSkinned }, { "mobile.autoSky", &c.autoSky }, { "mobile.vertexColors", &c.vertexColors },
-    { "mobile.streamedMeshes", &c.streamedMeshes }, { "mobile.pictureInScene", &c.pictureInScene }, { "mobile.readClipDistances", &c.readClipDistances }, { "mobile.matrix.transposed", &c.transposed }, { "mobile.materialColors", &c.materialColors }, { "mobile.movingOrigin", &c.movingOrigin } };
+    { "mobile.streamedMeshes", &c.streamedMeshes }, { "mobile.pictureInScene", &c.pictureInScene }, { "mobile.readClipDistances", &c.readClipDistances }, { "mobile.matrix.transposed", &c.transposed }, { "mobile.materialColors", &c.materialColors }, { "mobile.movingOrigin", &c.movingOrigin }, { "mobile.matrix.perVertex", &c.perVertex } };
   auto it = t.find(k); return it == t.end() ? nullptr : it->second;
 }
 struct IntSetting { int* value; int low, high; };
@@ -396,6 +397,7 @@ void reflect(GLuint id, Program& p) {
     if (p.about.size() < 400) { p.about += p.about.empty() ? "in " : ", "; p.about += name; }
     std::string s = simplify(name);
     if (has(s, { "weight", "joint", "bone", "blendindic", "skin" })) { p.skinned = true; continue; }
+    if (p.matrixIndex < 0 && has(s, { "instance" }) && (type == GL_FLOAT || type == GL_INT || type == GL_UNSIGNED_INT)) { p.matrixIndex = loc; p.matrixIndexName = name; }
     int score = has(s, { "position" }) ? 4 : has(s, { "pos", "vertex" }) ? 3 : 0;
     if (has(s, { "normal", "color", "uv", "coord", "tangent", "instance" })) score = 0;
     if (type != GL_FLOAT_VEC2 && type != GL_FLOAT_VEC3 && type != GL_FLOAT_VEC4) score = 0;
@@ -574,6 +576,20 @@ void followOrigin(GLuint id, Program& p, Record& r) {
   std::memcpy(r.clip, r.viewProj, 64);
 }
 
+// Some games draw the parts of an object together, each with a matrix from a list. Whether this program does, and with which matrices.
+int matrixList(const Program& p) { for (Role role : { kMvp, kWorld }) if (const int i = p.role[role]; i >= 0 && p.uniforms[size_t(i)].size > 1 && p.uniforms[size_t(i)].type == GL_FLOAT_MAT4 && p.uniforms[size_t(i)].block < 0) return i; return -1; }
+
+// Gives the record the matrix of one part.
+bool pickMatrix(GLuint id, Program& p, uint32_t part, Record& r) {
+  const int list = matrixList(p); const Uniform& u = p.uniforms[size_t(list)];
+  auto [it, fresh] = p.elements.try_emplace(part, int(part));
+  if (fresh && p.reader) try { it->second = p.reader->element([&](const std::string& n, float* out, int count) { return uniformValue(id, p, n, out, count); }, p.matrixIndexName, part, u.name.substr(0, u.name.find('['))); } catch (const std::exception&) {}
+  if (it->second < 0 || size_t(it->second + 1) * 16 > u.value.size()) return false;
+  const float* m = u.value.data() + size_t(it->second) * 16;
+  if (list == p.role[kMvp]) { std::memcpy(r.clip, m, 64); r.hasWorld = false; } else { std::memcpy(r.world, m, 64); if (r.hasViewProj) mul(r.world, r.viewProj, r.clip); }
+  return true;
+}
+
 // ---------------------------------------------------------------- geometry
 
 size_t typeSize(GLenum t) { switch (t) { case GL_BYTE: case GL_UNSIGNED_BYTE: return 1; case GL_SHORT: case GL_UNSIGNED_SHORT: case GL_HALF_FLOAT: case GL_HALF_FLOAT_OES: return 2; default: return 4; } }
@@ -627,12 +643,12 @@ bool readIndices(const DrawCall& d, const Vao& vao, std::vector<uint32_t>& out) 
 }
 
 // Turns the draw into Remix vertices with compact indices. False when its data is not on the CPU side.
-bool readGeometry(const Context& c, const Program& p, const DrawCall& d, bool flip, std::vector<remixapi_HardcodedVertex>& vertices, std::vector<uint32_t>& indices, uint32_t& lowest, std::vector<uint32_t>* layers = nullptr) {
+bool readGeometry(const Context& c, const Program& p, const DrawCall& d, bool flip, std::vector<remixapi_HardcodedVertex>& vertices, std::vector<uint32_t>& indices, uint32_t& lowest, std::vector<uint32_t>* layers = nullptr, int layerAt = -1) {
   const Vao& vao = c.vaos.at(c.vao);
   if (!readIndices(d, vao, indices)) return false;
   auto [lo, hi] = std::minmax_element(indices.begin(), indices.end()); lowest = *lo; const size_t count = size_t(*hi) - lowest + 1;
   if (count > 4000000) return false;
-  struct Source { const uint8_t* data; size_t stride; const Attrib* a; } src[5]; const int locs[5] = { p.position, p.normal, p.texcoord, g_config.vertexColors ? p.color : -1, layers ? p.layer : -1 };
+  struct Source { const uint8_t* data; size_t stride; const Attrib* a; } src[5]; const int locs[5] = { p.position, p.normal, p.texcoord, g_config.vertexColors ? p.color : -1, layers ? layerAt >= 0 ? layerAt : p.layer : -1 };
   for (int k = 0; k < 5; ++k) {
     src[k] = { nullptr, 0, nullptr }; if (locs[k] < 0) continue;
     const Attrib& a = vao.a[locs[k]];
@@ -647,8 +663,8 @@ bool readGeometry(const Context& c, const Program& p, const DrawCall& d, bool fl
     auto& v = vertices[i]; float f[4]; const size_t at = lowest + i;
     decode(*src[0].a, src[0].data + at * src[0].stride, f); std::memcpy(v.position, f, 12); if (src[0].a->size == 4 && f[3] != 0 && f[3] != 1) for (float& x : v.position) x /= f[3];
     if (src[1].data) { decode(*src[1].a, src[1].data + at * src[1].stride, f); std::memcpy(v.normal, f, 12); }
-    if (src[2].data) { decode(*src[2].a, src[2].data + at * src[2].stride, f); v.texcoord[0] = f[p.uvAt[0]]; v.texcoord[1] = f[p.uvAt[1]]; if (layers && src[2].a->size >= 3) (*layers)[i] = uint32_t(std::max(0.0f, f[2] + 0.5f)); }
-    if (src[4].data) { decode(*src[4].a, src[4].data + at * src[4].stride, f); (*layers)[i] = uint32_t(std::max(0.0f, f[0])); }
+    if (src[2].data) { decode(*src[2].a, src[2].data + at * src[2].stride, f); v.texcoord[0] = f[p.uvAt[0]]; v.texcoord[1] = f[p.uvAt[1]]; if (layers && layerAt < 0 && src[2].a->size >= 3) (*layers)[i] = uint32_t(std::max(0.0f, f[2] + 0.5f)); }
+    if (src[4].data) { decode(*src[4].a, src[4].data + at * src[4].stride, f); (*layers)[i] = uint32_t(std::max(0.0f, f[0] + 0.001f)); }
     v.color = 0xffffffff;
     if (src[3].data) { decode(*src[3].a, src[3].data + at * src[3].stride, f); auto b = [](float x) { return uint32_t(std::lround(std::clamp(x, 0.0f, 1.0f) * 255)); }; if (!p.facts.vertexColor) f[0] = f[1] = f[2] = 1; if (!p.facts.vertexAlpha) f[3] = 1; if (const float top = std::max({ f[0], f[1], f[2] }); p.facts.bakedLight && top > 0) for (int k = 0; k < 3; ++k) f[k] /= top; v.color = b(f[3]) << 24 | b(f[0]) << 16 | b(f[1]) << 8 | b(f[2]); }
   }
@@ -1319,27 +1335,28 @@ bool onDraw(const DrawCall& d) {
   // A game that sends its whole scene again in new buffers for every frame has other buffers and places in them each time, so only the content counts.
   if (!g_config.streamedMeshes) { const int64_t range[4] = { d.count, d.first, int64_t(d.indexType), d.baseVertex }; key = hashBytes(range, sizeof(range), key); }
   if (d.indexType && vao.elements && !g_config.streamedMeshes) { const uint64_t e[3] = { vao.elements, buffers()[vao.elements].version, reinterpret_cast<uint64_t>(d.indices) }; key = hashBytes(e, sizeof(e), key); }
-  const bool layered = p.arraySampler && r.texture; const int meaning[5] = { p.uvAt[0], p.uvAt[1], p.facts.vertexColor, p.facts.vertexAlpha, p.facts.bakedLight }; key = hashBytes(meaning, sizeof(meaning), key);
-  for (int loc : { p.position, p.normal, p.texcoord, p.color, layered ? p.layer : -1 }) {
+  const bool listed = g_config.perVertex && p.matrixIndex >= 0 && vao.a[p.matrixIndex].on && matrixList(p) >= 0;
+  const bool layered = !listed && p.arraySampler && r.texture; const int partAt = listed ? p.matrixIndex : layered ? p.layer : -1; const int meaning[5] = { p.uvAt[0], p.uvAt[1], p.facts.vertexColor, p.facts.vertexAlpha, p.facts.bakedLight }; key = hashBytes(meaning, sizeof(meaning), key);
+  for (int loc : { p.position, p.normal, p.texcoord, p.color, partAt }) {
     if (loc < 0) { key = hashValue(loc, key); continue; }
     const Attrib& a = vao.a[loc]; client |= a.on && !a.buffer;
     if (g_config.streamedMeshes) continue;
     const uint64_t e[9] = { a.on, a.buffer, a.buffer ? buffers()[a.buffer].version : 0, uint64_t(a.size), a.type, a.norm, uint64_t(a.stride), a.buffer ? reinterpret_cast<uint64_t>(a.ptr) : 0, a.divisor }; key = hashBytes(e, sizeof(e), key);
   }
-  std::vector<remixapi_HardcodedVertex> vertices; std::vector<uint32_t> indices, layers; uint32_t first = 0; auto* const wantLayers = layered ? &layers : nullptr;
+  std::vector<remixapi_HardcodedVertex> vertices; std::vector<uint32_t> indices, layers; uint32_t first = 0; auto* const wantLayers = layered || listed ? &layers : nullptr;
   if (client) { // client arrays carry no version, so the content is the key
-    if (!readGeometry(c, p, d, flip, vertices, indices, first, wantLayers)) { ++g_stats.noShadow; left(kNoData); return true; }
+    if (!readGeometry(c, p, d, flip, vertices, indices, first, wantLayers, listed ? partAt : -1)) { ++g_stats.noShadow; left(kNoData); return true; }
     key = hashBytes(indices.data(), indices.size() * 4, hashBytes(vertices.data(), vertices.size() * sizeof(vertices[0]), hashBytes(layers.data(), layers.size() * 4, key)));
   }
   auto [it, fresh] = g_meshes.try_emplace(key);
   if (fresh) {
     it->second.born = g_frame;
-    if (!client && !readGeometry(c, p, d, flip, vertices, indices, first, wantLayers)) { ++g_stats.noShadow; left(kNoData); }
-    else if (layered && !indices.empty()) addLayers(key, vertices, indices, layers);
+    if (!client && !readGeometry(c, p, d, flip, vertices, indices, first, wantLayers, listed ? partAt : -1)) { ++g_stats.noShadow; left(kNoData); }
+    else if ((layered || listed) && !indices.empty()) addLayers(key, vertices, indices, layers);
     else addMesh(it->second, key, vertices, indices);
   }
   if (g_config.pictureInScene) { g_target.fbo = c.drawFbo; std::memcpy(g_target.area, c.viewport, sizeof(g_target.area)); }
-  SceneMesh& mesh = g_meshes[key]; mesh.used = g_frame; auto record = [&](uint64_t k, const SceneMesh& m) { if (m.handle) { r.mesh = k; r.triangles = m.triangles; r.layer = m.layer; g_records.push_back(r); } };
+  SceneMesh& mesh = g_meshes[key]; mesh.used = g_frame; auto record = [&](uint64_t k, const SceneMesh& m) { if (!m.handle || (listed && !pickMatrix(c.program, p, m.layer, r))) return; r.mesh = k; r.triangles = m.triangles; r.layer = listed ? 0 : m.layer; g_records.push_back(r); };
   if (mesh.parts.empty()) { if (!mesh.handle) return true; record(key, mesh); }
   for (uint64_t part : mesh.parts) if (auto m = g_meshes.find(part); m != g_meshes.end()) { m->second.used = g_frame; record(part, m->second); }
   return !g_config.skipRaster || !g_havePicture;

@@ -91,7 +91,13 @@ import sys
 game, on, off = (open(f, 'rb').read()[-640 * 360 * 3:] for f in sys.argv[1:])
 grass = [i for i in range(0, len(game), 3) if game[i + 1] > 1.4 * max(game[i], game[i + 2]) and game[i + 1] > 60]
 def share(d): return sum(d[i + 1] > 1.15 * d[i] for i in grass) / len(grass)
-print(f'block world: {share(on):.0%} of the grass is where the game has it, {share(off):.0%} without the setting'); sys.exit(share(on) < 0.95 or share(off) > 0.2)
+print(f'block world: {share(on):.0%} of the grass is where the game has it, {share(off):.0%} without the setting')
+# The sails are parts of one draw with a matrix each, and the water is see-through.
+sails = [i for i in range(640 * 30 * 3, 640 * 70 * 3, 3) if min(game[i], game[i + 2]) > 3 * game[i + 1] + 40]
+water = [i for i in range(640 * 200 * 3, len(game), 3) if game[i + 2] > 1.3 * game[i] and game[i + 1] > 1.2 * game[i]]
+def right(at, test): return sum(test(on[i:i + 3]) for i in at) / max(len(at), 1)
+seen = right(sails, lambda p: min(p[0], p[2]) > 1.5 * p[1]), right(water, lambda p: p[2] > 1.4 * p[0])
+print(f'block world: {seen[0]:.0%} of the sails and {seen[1]:.0%} of the water are right'); sys.exit(share(on) < 0.95 or share(off) > 0.2 or min(seen) < 0.95 or min(len(sails), len(water)) < 500)
 PY
 # As in a PC emulator that translates the game: the calls are caught in the game itself, and the picture has to be the same.
 printf "rtx.resolutionScale = 1\nmobile.syncPresent = True\nmobile.autoResolution = 0\n" > "$out/translated.conf"

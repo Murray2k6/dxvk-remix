@@ -35,7 +35,7 @@ struct remixapi_LightHandle_T { uint64_t hash; GpuLight light; bool distant; };
 namespace {
 
 struct Options {
-  bool enableRaytracing = true, zUp = false, ignoreBakedVertexColor = false, syncPresent = false, profiler = false, fullDetail = true;
+  bool enableRaytracing = true, zUp = false, ignoreBakedVertexColor = false, syncPresent = false, profiler = false, fullDetail = true, premultipliedAlpha = false;
   int pathMaxBounces = 1, fallbackLightMode = 1, samplesPerPixel = 1, denoisePasses = 4, maxHistory = 32, blasTriangles = 250000;
   int autoResolution = 1; float autoResolutionMs = 50;   // 0 never, 1 on GPUs without ray tracing hardware, 2 always
   float resolutionScale = 0, fallbackLightAngle = 5, skyBrightness = 1, emissiveIntensity = 1, exposureBias = 0, exposure = 0.5f, vertexColorStrength = 0.6f;
@@ -171,7 +171,7 @@ template <typename F> bool withOption(const std::string& key, F&& fn) {
   RPM_OPT("rtx.tonemap.exposureBias", exposureBias) RPM_OPT("mobile.samplesPerPixel", samplesPerPixel) RPM_OPT("mobile.denoisePasses", denoisePasses)
   RPM_OPT("mobile.autoResolution", autoResolution) RPM_OPT("mobile.autoResolutionMs", autoResolutionMs)
   RPM_OPT("mobile.maxHistory", maxHistory) RPM_OPT("mobile.blasTrianglesPerFrame", blasTriangles) RPM_OPT("mobile.syncPresent", syncPresent)
-  RPM_OPT("mobile.profiler", profiler) RPM_OPT("mobile.fullDetail", fullDetail)
+  RPM_OPT("mobile.profiler", profiler) RPM_OPT("mobile.fullDetail", fullDetail) RPM_OPT("mobile.premultipliedAlpha", premultipliedAlpha)
   RPM_OPT("rtx.skyMode", skyMode) RPM_OPT("rtx.sceneScale", sceneScale) RPM_OPT("rtx.weather.preset", weather) RPM_OPT("rtx.weather.transitionSeconds", weatherSeconds)
   RPM_OPT("rtx.autoExposure.enabled", autoExposure) RPM_OPT("rtx.autoExposure.halo.target", meterTarget) RPM_OPT("rtx.autoExposure.halo.speed", meterSpeed)
   RPM_OPT("rtx.autoExposure.halo.centreWeight", meterMiddle) RPM_OPT("rtx.autoExposure.halo.minEv", meterMinEv) RPM_OPT("rtx.autoExposure.halo.maxEv", meterMaxEv)
@@ -739,7 +739,8 @@ remixapi_ErrorCode renderFrame() {
       if ((d.category & REMIXAPI_INSTANCE_CATEGORY_BIT_IGNORE_ALPHA_CHANNEL) || tagged("rtx.ignoreAlphaOnTextures", m->albedoTex)) mode = kAlphaOpaque;
       opaque &= mode == kAlphaOpaque; additive |= mode == kAlphaAdditive;
       bool baked = o.ignoreBakedVertexColor || tagged("rtx.ignoreBakedLightingTextures", m->albedoTex) || (d.category & REMIXAPI_INSTANCE_CATEGORY_BIT_IGNORE_BAKED_LIGHTING) || (d.hasBlend && d.blend.isVertexColorBakedLighting);
-      auto [it, fresh] = materialIds.try_emplace({ m, mode | (unlit ? uint32_t(kMatUnlit) : 0u) | (tagged("rtx.glowTextures", tex) ? uint32_t(kMatGlow) : 0u), ref, baked }, uint32_t(in.materials.size()));
+      const bool premultiplied = o.premultipliedAlpha && mode == kAlphaBlend && !replaced && d.hasBlend && d.blend.srcColorBlendFactor == VK_BLEND_FACTOR_ONE;
+      auto [it, fresh] = materialIds.try_emplace({ m, mode | (premultiplied ? uint32_t(kMatPremultiplied) : 0u) | (unlit ? uint32_t(kMatUnlit) : 0u) | (tagged("rtx.glowTextures", tex) ? uint32_t(kMatGlow) : 0u), ref, baked }, uint32_t(in.materials.size()));
       if (fresh) {
         remixapi_MaterialHandle_T changed; if (replaced) { changed = *m; applyMod(changed, *replaced, textureBudget); m = &changed; }
         GpuMaterial gm{}; std::memcpy(gm.albedo, m->albedo, 16); std::memcpy(gm.tint, m->tint, 12); std::memcpy(gm.emissive, m->emissive, 12); gm.emissive[3] = m->emissiveIntensity;

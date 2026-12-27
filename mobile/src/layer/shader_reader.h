@@ -39,6 +39,9 @@ public:
   // anything else with it. uniforms: what the answer depends on.
   bool moved(const Uniforms& uniforms, const std::string& position, const std::string& matrix, double by[3], std::vector<std::string>& names) const;
 
+  // Which element of an array of matrices the vertex shader takes when the attribute has this value, or -1 when that is not clear.
+  int element(const Uniforms& uniforms, const std::string& attribute, double value, const std::string& matrices) const;
+
 private:
   ShaderReader();
   struct Impl; std::unique_ptr<Impl> m;

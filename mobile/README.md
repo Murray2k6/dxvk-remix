@@ -10,7 +10,7 @@ Path tracing for Android games through the Remix Plus API. It lives in this fold
 
 ![The same program without and with the wrapper](docs/compare.png)
 
-Status: 0.7.4, a test build. A game on a phone with a Snapdragon 8 Gen 3 and a PSP game in PPSSPP have run with ray tracing, and both pictures had errors that later versions address. The fixes have not been confirmed on a phone. The wrapper was tested on Linux, where Mesa drew the games and a software Vulkan driver traced them, through the same layer entry points Android calls.
+Status: 0.7.5, a test build. A game on a phone with a Snapdragon 8 Gen 3 and a PSP game in PPSSPP have run with ray tracing, and both pictures had errors that later versions address. The fixes have not been confirmed on a phone. The wrapper was tested on Linux, where Mesa drew the games and a software Vulkan driver traced them, through the same layer entry points Android calls.
 
 ## What it needs
 
@@ -141,6 +141,8 @@ Set `mobile.logDraws = True` in `remix_mobile.conf` and follow the log.
 | Stretched picture, the game's display is gone | `mobile.pictureInScene = True` |
 | Objects scattered or bent | `mobile.matrix.transposed = True`. If they are upside down or beside their place, the shader may place the picture itself: `mobile.matrix.viewport` |
 | The ground is missing or far away, other objects are in place | `mobile.movingOrigin = True` |
+| Parts of an object are in the same place | `mobile.matrix.perVertex = True` |
+| Water or glass is too dark | `mobile.premultipliedAlpha = True` |
 | The number of meshes keeps growing | `mobile.streamedMeshes = True` |
 | `unknown name gl_ClipDistance` | `mobile.readClipDistances = True` |
 | Objects without a texture are white | `mobile.materialColors = True`, and the uniform's name in `mobile.materialColorNames` |
