@@ -81,7 +81,7 @@ print('emulator: bars, display and colors are right' if not bad else 'emulator W
 PY
 done; unset REMIX_DEMO_PIXELS
 # A finger opens the menu and moves it by its top bar. After a restart it is there again, and the button takes it to the other side.
-menu() { REMIX_DEMO_TOUCH="$1" REMIX_MOBILE_CONF="$out/menu.conf" LD_PRELOAD="$build/libRemixPlusMobilePreload.so" "$build/gles_demo" mvp 24 "$out/menu.ppm" > /dev/null 2>&1; got=$(grep menuButton "$out/menu.conf"); echo "menu: $got"; [ "$got" = "mobile.menuButton = $2" ]; }
+menu() { REMIX_DEMO_PACE=25 REMIX_DEMO_TOUCH="$1" REMIX_MOBILE_CONF="$out/menu.conf" LD_PRELOAD="$build/libRemixPlusMobilePreload.so" "$build/gles_demo" mvp 24 "$out/menu.ppm" > /dev/null 2>&1; got=$(grep menuButton "$out/menu.conf"); echo "menu: $got"; [ "$got" = "mobile.menuButton = $2" ]; }
 printf "rtx.resolutionScale = 0.5\nmobile.menuButton = right, 0.38\n" > "$out/menu.conf"
 menu "3 tap 0.985 0.4; 14 down 0.60 0.06; 15 move 0.55 0.07; 16 move 0.45 0.07; 17 move 0.40 0.07; 18 up 0.40 0.07" "right, 0.38, 0.57"
 menu "3 tap 0.985 0.4; 14 down 0.6 0.8; 15 move 0.6 0.5; 16 up 0.6 0.5; 18 tap 0.575 0.08" "left, 0.38"
