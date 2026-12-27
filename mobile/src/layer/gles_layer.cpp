@@ -36,7 +36,7 @@
 #include <GLES3/gl32.h>
 #include <GLES2/gl2ext.h>
 
-constexpr const char* kWrapperVersion = "0.8.3";
+constexpr const char* kWrapperVersion = "0.8.4";
 namespace rpm { void logf(const char* fmt, ...) __attribute__((format(printf, 1, 2))); void markPosedMesh(remixapi_MeshHandle mesh); bool canPresentWithin(uint32_t milliseconds); std::string presentError(); void askLessOfGpu(); void detailWithoutPicture(); }
 namespace rpm { uint64_t frameWithoutDetail(); }
 using rpm::logf;
@@ -204,7 +204,7 @@ uint64_t g_gameFrames = 0, g_androidFrames = 0, g_tracedFrames = 0; std::string 
 // the game's display in the last frame.
 struct SceneTarget { GLuint fbo = 0; GLint area[4] = {}; } g_target; size_t g_lastRecords = 0;
 uint64_t g_frame = 1; bool g_injected = false, g_configLoaded = false; EGLint g_surfaceW = 0, g_surfaceH = 0;
-Stats g_lastTotals, g_lastFrame; uint32_t g_traced = 0, g_tracedNow = 0; bool g_cutNext = false; std::string g_problem; bool g_havePicture = false, g_preparing = false;
+Stats g_lastTotals, g_lastFrame; uint32_t g_traced = 0, g_tracedNow = 0; bool g_kept = false, g_keptNow = false; bool g_cutNext = false; std::string g_problem; bool g_havePicture = false, g_preparing = false;
 int g_gpuFailures = 0; std::string g_gpuFailure;                             // how often the GPU gave up in this run, and what it said last
 
 // A Vulkan game, see mirror.h.
@@ -1204,10 +1204,10 @@ void restartAfterFailure() {
 void submitScene(Context& c) {
   ScopedCpuProfileZoneN("Hand over the scene");
   float view[16], proj[16], viewProj[16]; double inverse[16]; bool cut;
-  g_tracedNow = 0;
+  g_tracedNow = 0; g_keptNow = false;
   // The game runs on this thread, and Android closes one that does not react to a touch for five seconds.
   // So a frame that the GPU is slow with, such as the first one, is left to finish, and the last picture stays.
-  if (!rpm::canPresentWithin(g_havePicture ? 250 : 15)) { g_preparing = !g_havePicture; if (g_havePicture) showPicture(c); return; }
+  if (!rpm::canPresentWithin(g_havePicture ? 250 : 15)) { g_preparing = !g_havePicture; if (g_havePicture) showPicture(c); g_keptNow = g_havePicture; return; }
   auto became = [](const Record& r, Outcome o) { if (auto p = programs().find(r.program); p != programs().end()) p->second.outcomes[o] += r.triangles; };
   if (!pickCamera(view, proj, viewProj, cut) || !invert(viewProj, inverse)) { for (const Record& r : g_records) became(r, kNoCamera); g_stats.unresolved += uint32_t(g_records.size()); return; }
   remixapi_CameraInfo cam{}; cam.sType = REMIXAPI_STRUCT_TYPE_CAMERA_INFO; cam.type = REMIXAPI_CAMERA_TYPE_WORLD; std::memcpy(cam.view, view, 64); std::memcpy(cam.projection, proj, 64);
@@ -1429,7 +1429,7 @@ void endFrame() {
   else { if (g_scene) leaveScene(); if (w * h < g_largest) return; g_largest = w * h; }
   if (!g_injected && !g_records.empty()) inject();
   if (g_tracedNow) ++g_tracedFrames;
-  g_traced = g_tracedNow; g_tracedNow = 0;
+  g_traced = g_tracedNow; g_tracedNow = 0; g_kept = g_keptNow; g_keptNow = false;   // kept: the GPU was busy, and the last picture stays
   g_lastFrame.instanced = g_stats.instanced - g_lastTotals.instanced; g_lastFrame.otherCamera = g_stats.otherCamera - g_lastTotals.otherCamera; g_lastFrame.noShadow = g_stats.noShadow - g_lastTotals.noShadow;
   g_lastFrame.noPosition = g_stats.noPosition - g_lastTotals.noPosition; g_lastFrame.notTriangles = g_stats.notTriangles - g_lastTotals.notTriangles; g_lastFrame.unresolved = g_stats.unresolved - g_lastTotals.unresolved; g_lastTotals = g_stats;
   loadConfig(); drawMenu();
@@ -1893,7 +1893,7 @@ void deleteBuffer(uint32_t id) { Lock l(g_lock); buffers().erase(id); }
 void depthCleared(uint32_t target) { Lock l(g_lock); Context& c = ctx(); if (!g_records.empty() && !g_injected) { c.front = true; c.clearedFbo = target; } }
 void size(int width, int height) { Lock l(g_lock); g_mirror.width = width; g_mirror.height = height; }
 bool pictureInScene() { Lock l(g_lock); return g_config.pictureInScene; }
-bool wantsPicture() { Lock l(g_lock); return g_state == kRunning && g_havePicture && g_config.rayTracing && g_traced; }
+bool wantsPicture() { Lock l(g_lock); return g_state == kRunning && g_havePicture && g_config.rayTracing && (g_traced || g_kept); }
 
 Seen draw(const Draw& d) {
   Lock l(g_lock); Context& c = ctx(); constexpr GLuint kSamplers = 1u << 20; g_mirror.seen = Seen::kUnknown;

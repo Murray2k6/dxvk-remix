@@ -8,7 +8,7 @@ jobs:
   emulator:
     runs-on: ubuntu-latest
     timeout-minutes: 45
-    strategy: { fail-fast: false, matrix: { include: [{ game: ppsspp-legacy, device: new }] } }
+    strategy: { fail-fast: false, matrix: { include: [{ game: ppsspp-2_0_2, device: new }, { game: ppsspp-legacy, device: new }] } }
     # All of them: strategy: { fail-fast: false, matrix: { game: [luanti, ppsspp-2_0_2, ppsspp-1_20_4], device: [new], include: [{ game: ppsspp-2_0_2, device: older }, { game: ppsspp-2_0_2, device: budget }] } }
     env:
       GH_TOKEN: ${{ github.token }}
