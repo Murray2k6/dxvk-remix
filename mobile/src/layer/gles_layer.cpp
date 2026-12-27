@@ -208,7 +208,7 @@ Stats g_lastTotals, g_lastFrame; uint32_t g_traced = 0, g_tracedNow = 0; bool g_
 int g_gpuFailures = 0; std::string g_gpuFailure;                             // how often the GPU gave up in this run, and what it said last
 
 // A Vulkan game, see mirror.h.
-struct Mirror { bool on = false; int width = 0, height = 0; bool flipped = true, reversedDepth = false; rpm::mirror::Seen seen = rpm::mirror::Seen::kUnknown; GLuint fbo = 0, texture = 0; int fboW = 0, fboH = 0; int box[4] = {}; } g_mirror;
+struct Mirror { bool on = false; int width = 0, height = 0, turn = 0; bool flipped = true, reversedDepth = false; rpm::mirror::Seen seen = rpm::mirror::Seen::kUnknown; GLuint fbo = 0, texture = 0; int fboW = 0, fboH = 0; int box[4] = {}; } g_mirror;
 
 Context& ctx() {
   if (!t_ctx) { Lock l(g_lock); t_ctx = &g_contexts[GLR(eglGetCurrentContext) ? GLR(eglGetCurrentContext)() : EGL_NO_CONTEXT]; }
@@ -607,12 +607,22 @@ bool runForClip(GLuint id, Program& p, float* out) {
   return true;
 }
 
+// Whether the code of a shader reads this member of a block.
+bool usesMember(const std::string& source, const std::string& name) {
+  const size_t dot = name.rfind('.'); if (dot == std::string::npos) return true;
+  const std::string member = name.substr(dot, name.find('[', dot) - dot);
+  for (size_t at = source.find(member); at != std::string::npos; at = source.find(member, at + 1)) if (const char next = at + member.size() < source.size() ? source[at + member.size()] : ' '; !std::isalnum(uint8_t(next)) && next != '_') return true;
+  return false;
+}
+
 // Finds out which uniforms are the matrices of a shader without names. The shader shows where a vertex ends up, and the matrix of the camera
 // is the one that leaves a plain transform when it is taken out of that. After that, the draws only read the two uniforms.
 void learnMatrices(GLuint id, Program& p) {
   constexpr int kFound = 1, kFlatOnly = 2;
   if (p.learned == kFound || g_frame < p.learnAt) return;
   for (size_t i = 0; i < p.uniforms.size(); ++i) if (const Uniform& u = p.uniforms[i]; isMatrix(u) && (u.type == GL_FLOAT_MAT3x4 || u.type == GL_FLOAT_MAT4x3)) if (const Role r = roleOf(u.name); r != kNone && p.role[r] < 0) p.role[r] = int(i);
+  // A block of uniforms lists all of its members, also those that this shader leaves alone.
+  for (int& role : p.role) if (role >= 0 && p.uniforms[size_t(role)].block >= 0 && !usesMember(p.vertexSource, p.uniforms[size_t(role)].name)) role = -1;
   if (p.role[kMvp] >= 0 || p.role[kViewProj] >= 0 || (p.role[kProj] >= 0 && (p.role[kModelView] >= 0 || p.role[kView] >= 0))) {
     // Such a shader can also throw away what is outside of the screen, so running it would not help. Its own formula is known.
     float probe[16] = {}; p.ownViewport = g_config.viewport.size() == 4 && p.role[kProj] >= 0 && placedByShader(id, p, probe); p.learned = kFound; return;
@@ -1375,7 +1385,7 @@ const char* const kMenuFs = "precision mediump float; varying highp vec2 uv; var
 
 void drawMenu() {
   ScopedCpuProfileZoneN("Menu");
-  EGLint w = 0, h = 0; surfaceSize(w, h); std::fill(std::begin(g_mirror.box), std::end(g_mirror.box), 0);
+  EGLint w = 0, h = 0; surfaceSize(w, h); std::fill(std::begin(g_mirror.box), std::end(g_mirror.box), 0); if (g_mirror.turn & 1) std::swap(w, h);
   if (w < 64 || h < 64) return;
   static auto last = std::chrono::steady_clock::now(); auto now = std::chrono::steady_clock::now(); const float seconds = std::chrono::duration<float>(now - last).count(); last = now;
   rpm_menu::startTouch();
@@ -1899,8 +1909,8 @@ Seen draw(const Draw& d) {
   return g_mirror.seen;
 }
 
-void endFrame(int width, int height, Menu& menu) {
-  Lock l(g_lock); size(width, height); menu = {}; Context& c = ctx();
+void endFrame(int width, int height, int turn, Menu& menu) {
+  Lock l(g_lock); size(width, height); menu = {}; Context& c = ctx(); g_mirror.turn = turn; if (turn & 1) std::swap(width, height);
   if (g_mirror.fboW != width || g_mirror.fboH != height) {
     if (!g_mirror.fbo) { GLR(glGenFramebuffers)(1, &g_mirror.fbo); GLR(glGenTextures)(1, &g_mirror.texture); }
     next_glBindTexture(GL_TEXTURE_2D, g_mirror.texture); next_glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr); GLR(glTexParameteri)(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);

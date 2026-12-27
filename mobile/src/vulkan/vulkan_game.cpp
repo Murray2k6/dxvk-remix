@@ -81,7 +81,7 @@ struct Layout { std::vector<std::shared_ptr<SetLayout>> sets; };
 struct Subpass { std::vector<uint32_t> colors; };
 struct RenderPass { std::vector<Subpass> subpasses; std::vector<bool> shown, depthCleared; std::vector<VkFormat> formats; int depth = -1; };
 struct Framebuffer { std::vector<VkImageView> views; uint32_t width = 0, height = 0; };
-struct Swapchain { VkFormat format = VK_FORMAT_UNDEFINED; uint32_t width = 0, height = 0; std::vector<VkImage> images; };
+struct Swapchain { VkFormat format = VK_FORMAT_UNDEFINED; uint32_t width = 0, height = 0; std::vector<VkImage> images; int turn = 0; };   // turn: see mirror::endFrame()
 struct Module { std::vector<uint32_t> words; };
 
 enum Class { kUnknown, kScene, kFlat, kPostProcess };
@@ -404,7 +404,7 @@ bool reserve(Device& d, OwnBuffer& b, VkDeviceSize size, bool host) {
   b.map = static_cast<uint8_t*>(map); b.size = size; return true;
 }
 
-struct Header { int32_t size[2], origin[2], part[2], pad[2]; };
+struct Header { int32_t size[2], origin[2], part[2], turn, pad; };
 struct Target { float size[2], origin[2]; uint32_t linear; };
 
 VkDescriptorSet setFor(Device& d, VkDescriptorSet set, VkBuffer buffer) {
@@ -489,7 +489,7 @@ void uploadPicture(Device& d, VkQueue queue) {
   }
   Slot& s = d.uploads[d.nextUpload++ % d.uploads.size()]; if (!ownCommands(d, family->second, s)) return;
   if (!reserve(d, s.staging, most, true)) { d.n.EndCommandBuffer(s.commands); return; }
-  const Header h = { { have ? int32_t(f.width) : 0, have ? int32_t(f.height) : 0 }, { 0, 0 }, { int32_t(f.width), int32_t(f.height) }, { 0, 0 } }; std::memcpy(s.staging.map, &h, sizeof(h)); if (have) std::memcpy(s.staging.map + sizeof(h), f.pixels, size_t(bytes));
+  const Header h = { { have ? int32_t(f.width) : 0, have ? int32_t(f.height) : 0 }, { 0, 0 }, { int32_t(f.width), int32_t(f.height) }, 0, 0 }; std::memcpy(s.staging.map, &h, sizeof(h)); if (have) std::memcpy(s.staging.map + sizeof(h), f.pixels, size_t(bytes));
   VkBufferMemoryBarrier b{ VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER, nullptr, VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED, d.picture.handle, 0, VK_WHOLE_SIZE }; const VkBufferCopy r{ 0, 0, sizeof(h) + bytes };
   d.n.CmdPipelineBarrier(s.commands, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 1, &b, 0, nullptr); d.n.CmdCopyBuffer(s.commands, s.staging.handle, d.picture.handle, 1, &r); std::swap(b.srcAccessMask, b.dstAccessMask);
   d.n.CmdPipelineBarrier(s.commands, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0, nullptr, 1, &b, 0, nullptr); d.n.EndCommandBuffer(s.commands);
@@ -541,7 +541,7 @@ VkSemaphore drawMenu(Device& d, VkQueue queue, const Swapchain& chain, VkImage i
   }
   const VkBuffer before = s.staging.handle; if (!reserve(d, s.staging, sizeof(Header) + menu.pixels.size(), true)) return give();
   if (s.staging.handle != before || !s.set) s.set = setFor(d, s.set, s.staging.handle); if (!s.set) return give();
-  const Header h = { { int32_t(chain.width), int32_t(chain.height) }, { menu.x, menu.y }, { menu.width, menu.height }, { 0, 0 } }; std::memcpy(s.staging.map, &h, sizeof(h)); std::memcpy(s.staging.map + sizeof(h), menu.pixels.data(), menu.pixels.size());
+  const Header h = { { int32_t(chain.turn & 1 ? chain.height : chain.width), int32_t(chain.turn & 1 ? chain.width : chain.height) }, { menu.x, menu.y }, { menu.width, menu.height }, chain.turn, 0 }; std::memcpy(s.staging.map, &h, sizeof(h)); std::memcpy(s.staging.map + sizeof(h), menu.pixels.data(), menu.pixels.size());
   Pass p; p.renderPass = d.menuPass; const VkPipeline pipeline = overlayFor(d, p, VK_SAMPLE_COUNT_1_BIT, 1); if (!pipeline) return give();
   VkRenderPassBeginInfo bi{ VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO, nullptr, d.menuPass, s.framebuffer, { { 0, 0 }, { chain.width, chain.height } }, 0, nullptr }; d.n.CmdBeginRenderPass(s.commands, &bi, VK_SUBPASS_CONTENTS_INLINE); drawOverlay(d, s.commands, pipeline, s.set, { { 0, 0 }, { chain.width, chain.height } }, isLinear(chain.format)); d.n.CmdEndRenderPass(s.commands); d.n.EndCommandBuffer(s.commands);
   const std::vector<VkPipelineStageFlags> stages(info.waitSemaphoreCount, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT);

@@ -4,7 +4,8 @@ layout(set = 0, binding = 0, std430) readonly buffer Picture {
   ivec2 size;        // of the picture that the pixels are a part of, 0: there is none
   ivec2 origin;      // where that part begins
   ivec2 part;
-  ivec2 pad;
+  int turn;          // how many quarters the image is turned clockwise
+  int pad;
   uint pixels[];
 };
 layout(push_constant) uniform Target { vec2 size; vec2 origin; uint linear; } target;   // where to, and linear: the image turns what is written into sRGB by itself
@@ -19,7 +20,9 @@ void main() {
   if (size.x < 1) {
     discard;
   }
-  vec2 p = (gl_FragCoord.xy - target.origin) / target.size * vec2(size) - 0.5;
+  vec2 p = (gl_FragCoord.xy - target.origin) / target.size;
+  p = turn == 1 ? vec2(p.y, 1.0 - p.x) : turn == 2 ? 1.0 - p : turn == 3 ? vec2(1.0 - p.y, p.x) : p;
+  p = p * vec2(size) - 0.5;
   ivec2 corner = ivec2(floor(p));
   vec2 f = p - vec2(corner);
   color = mix(mix(at(corner), at(corner + ivec2(1, 0)), f.x), mix(at(corner + ivec2(0, 1)), at(corner + ivec2(1, 1)), f.x), f.y);

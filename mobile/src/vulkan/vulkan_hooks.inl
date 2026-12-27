@@ -231,7 +231,7 @@ RPM_VK(void, GetDeviceQueue2, VkDevice h, const VkDeviceQueueInfo2* i, VkQueue* 
 RPM_VK(VkResult, QueueSubmit, VkQueue q, uint32_t n, const VkSubmitInfo* s, VkFence f) { RPM_DEVICE(q); std::vector<VkCommandBuffer> all; for (uint32_t i = 0; i < n; ++i) all.insert(all.end(), s[i].pCommandBuffers, s[i].pCommandBuffers + s[i].commandBufferCount); submitted(d, q, all); const VkResult r = d.n.QueueSubmit(q, n, s, f); if (r == VK_SUCCESS) readBack(d, q); return r; }
 RPM_VK(VkResult, QueueSubmit2, VkQueue q, uint32_t n, const VkSubmitInfo2* s, VkFence f) { RPM_DEVICE(q); std::vector<VkCommandBuffer> all; for (uint32_t i = 0; i < n; ++i) for (uint32_t k = 0; k < s[i].commandBufferInfoCount; ++k) all.push_back(s[i].pCommandBufferInfos[k].commandBuffer); submitted(d, q, all); const VkResult r = d.n.QueueSubmit2(q, n, s, f); if (r == VK_SUCCESS) readBack(d, q); return r; }
 
-RPM_VK(VkResult, CreateSwapchainKHR, VkDevice h, const VkSwapchainCreateInfoKHR* i, const VkAllocationCallbacks* a, VkSwapchainKHR* out) { RPM_DEVICE(h); const VkResult r = d.n.CreateSwapchainKHR(h, i, a, out); if (r == VK_SUCCESS) { d.swapchains[*out] = { i->imageFormat, i->imageExtent.width, i->imageExtent.height, {} }; g_width = int(i->imageExtent.width); g_height = int(i->imageExtent.height); logf("Vulkan: the game draws into %d x %d, format %d", g_width, g_height, int(i->imageFormat)); } return r; }
+RPM_VK(VkResult, CreateSwapchainKHR, VkDevice h, const VkSwapchainCreateInfoKHR* i, const VkAllocationCallbacks* a, VkSwapchainKHR* out) { RPM_DEVICE(h); const VkResult r = d.n.CreateSwapchainKHR(h, i, a, out); if (r == VK_SUCCESS) { d.swapchains[*out] = { i->imageFormat, i->imageExtent.width, i->imageExtent.height, {}, i->preTransform == VK_SURFACE_TRANSFORM_ROTATE_90_BIT_KHR ? 1 : i->preTransform == VK_SURFACE_TRANSFORM_ROTATE_180_BIT_KHR ? 2 : i->preTransform == VK_SURFACE_TRANSFORM_ROTATE_270_BIT_KHR ? 3 : 0 }; g_width = int(i->imageExtent.width); g_height = int(i->imageExtent.height); logf("Vulkan: the game draws into %d x %d, format %d", g_width, g_height, int(i->imageFormat)); } return r; }
 RPM_VK(VkResult, GetSwapchainImagesKHR, VkDevice h, VkSwapchainKHR s, uint32_t* n, VkImage* images) {
   RPM_DEVICE(h); const VkResult r = d.n.GetSwapchainImagesKHR(h, s, n, images); Swapchain* o = find(d.swapchains, s);
   if ((r == VK_SUCCESS || r == VK_INCOMPLETE) && images && o) { o->images.assign(images, images + *n); for (uint32_t i = 0; i < *n; ++i) { Image& m = d.images[images[i]]; if (!m.serial) m.serial = ++g_serial; m.format = o->format; m.width = o->width; m.height = o->height; m.screen = true; } }
@@ -249,7 +249,7 @@ RPM_VK(VkResult, QueuePresentKHR, VkQueue q, const VkPresentInfoKHR* i) {
   RPM_DEVICE(q); Swapchain* s = i->swapchainCount ? find(d.swapchains, i->pSwapchains[0]) : nullptr; VkSemaphore done = VK_NULL_HANDLE;
   if (s && i->pImageIndices[0] < s->images.size()) {
     mirror::Menu menu; g_reader.run([&] {
-      mirror::endFrame(int(s->width), int(s->height), menu); g_wantsPicture = mirror::wantsPicture();
+      mirror::endFrame(int(s->width), int(s->height), s->turn, menu); g_wantsPicture = mirror::wantsPicture();
       if (g_frame % 60 == 0) for (auto it = g_ranges.begin(); it != g_ranges.end();) if (it->second.used + 240 < g_frame) { mirror::deleteBuffer(it->second.id); it = g_ranges.erase(it); } else ++it;
     });
     done = drawMenu(d, q, *s, s->images[i->pImageIndices[0]], menu, *i);
