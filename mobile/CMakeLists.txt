@@ -150,7 +150,7 @@ if(NOT ANDROID)
     target_link_libraries(usd_test PRIVATE Threads::Threads)
     # A small Vulkan game. Its shaders have no names, like those of finished games.
     set(DEMO_INC)
-    foreach(SHADER scene.vert scene.frag hud.vert hud.frag bend.comp)
+    foreach(SHADER scene.vert scene.frag hud.vert hud.frag bend.comp chain.vert)
       set(OUT ${SHADER_OUT}/demo_${SHADER}.inc)
       add_custom_command(OUTPUT ${OUT} COMMAND ${GLSLANG} -V --quiet --target-env vulkan1.0 -o ${OUT}.spv ${CMAKE_CURRENT_SOURCE_DIR}/tests/vulkan/${SHADER} COMMAND ${SPIRV_OPT} --strip-debug ${OUT}.spv -o ${OUT}.stripped
         COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/vulkan/words.py ${OUT}.stripped ${OUT} DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/tests/vulkan/${SHADER} VERBATIM)

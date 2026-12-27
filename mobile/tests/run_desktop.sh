@@ -54,7 +54,7 @@ cp "$build/libRemixPlusMobile.so" "$vk/"; printf 'rtx.resolutionScale = 1.0\nmob
 vkgame() { VK_LAYER_PATH="$vk:/usr/share/vulkan/explicit_layer.d" VK_INSTANCE_LAYERS="$layers" REMIX_MOBILE_VULKAN_MARK="$vk/mark" REMIX_MOBILE_CONF="${conf:-$vk/remix.conf}" "$build/vulkan_demo" 20 "$vk/$1.ppm" "$vk/$1-shown.ppm" > "$vk/$1.log" 2>&1 || { cat "$vk/$1.log"; exit 1; }; if grep -q VUID "$vk/$1.log"; then grep -m 5 VUID "$vk/$1.log"; exit 1; fi; }
 checker=$([ -n "$REMIX_MOBILE_VALIDATION" ] && echo :VK_LAYER_KHRONOS_validation || true)
 layers=${checker#:} vkgame plain; layers=VK_LAYER_remixplus_mobile$checker; vkgame traced; REMIX_DEMO_REVERSED=1 vkgame reversed; REMIX_DEMO_FLIPPED=1 vkgame flipped; REMIX_MOBILE_SOFT=1 vkgame soft; conf="$vk/keep.conf" REMIX_DEMO_ENGINE=Unity vkgame kept
-REMIX_DEMO_IMAGE=1 vkgame image; REMIX_DEMO_COMPUTE=1 vkgame bent
+REMIX_DEMO_IMAGE=1 vkgame image; REMIX_DEMO_COMPUTE=1 vkgame bent; REMIX_DEMO_CHAIN=1 vkgame chain
 python3 - "$vk" <<'PY'
 import sys
 def read(name): return open(f'{sys.argv[1]}/{name}.ppm', 'rb').read()[-640 * 360 * 3:]
@@ -63,11 +63,11 @@ def far(a, b): return sum(abs(p - q) for p, q in zip(a, b)) / len(a)
 plain, traced = read('plain'), read('traced'); bad = []
 if far(part(plain, 0, 60, 640, 360), part(traced, 0, 60, 640, 360)) < 20: bad.append('nothing was traced')
 if far(part(plain, 20, 17, 200, 30), part(traced, 20, 17, 200, 30)) > 1: bad.append('the display is gone')
-for name in ('reversed', 'flipped', 'soft', 'kept', 'image'):
+for name in ('reversed', 'flipped', 'soft', 'kept', 'image', 'chain'):
     if (d := far(traced, read(name))) > 4: bad.append(f'{name} differs by {d:.1f}')
 if far(part(traced, 140, 60, 310, 100), part(read('bent'), 140, 60, 310, 100)) < 8: bad.append('the box that a compute shader bends is not bent')
 if far(part(read('traced-shown'), 620, 100, 640, 260), part(traced, 620, 100, 640, 260)) < 5: bad.append('there is no menu button')
-print('Vulkan game: traced in 7 ways, with its display and the menu' if not bad else 'Vulkan game WRONG: ' + ', '.join(bad)); sys.exit(bool(bad))
+print('Vulkan game: traced in 8 ways, with its display and the menu' if not bad else 'Vulkan game WRONG: ' + ', '.join(bad)); sys.exit(bool(bad))
 PY
 rm -rf "$out/usd"; mkdir -p "$out/usd"; "$build/usd_test" "$(cd "$(dirname "$0")/usd" && pwd)" "$(cd "$out/usd" && pwd)"
 "$build/gles_demo" textures 24 "$out/textures-raster.ppm"

@@ -447,9 +447,11 @@ void reflect(GLuint id, Program& p) {
   for (GLint i = 0; i < n; ++i) {
     Uniform u; GLint size; GLR(glGetActiveUniform)(id, GLuint(i), sizeof(name), nullptr, &size, &u.type, name); u.name = name; u.size = size;
     const int index = int(p.uniforms.size()); const bool mat = u.type == GL_FLOAT_MAT4, vec4 = u.type == GL_FLOAT_VEC4, vec3 = u.type == GL_FLOAT_VEC3;
+    // Matrices of 3 by 4 and the like, for the shader reader. They keep their columns apart by their own stride.
+    const bool columns = mat || u.type == GL_FLOAT_MAT2 || u.type == GL_FLOAT_MAT3 || (u.type >= GL_FLOAT_MAT2x3 && u.type <= GL_FLOAT_MAT4x3);
     if (es3) {
       GLuint k = GLuint(i); GLint v = -1; GLR(glGetActiveUniformsiv)(id, 1, &k, GL_UNIFORM_BLOCK_INDEX, &v); u.block = v;
-      if (v >= 0) { GLR(glGetActiveUniformsiv)(id, 1, &k, GL_UNIFORM_OFFSET, &u.offset); GLR(glGetActiveUniformsiv)(id, 1, &k, mat ? GL_UNIFORM_MATRIX_STRIDE : GL_UNIFORM_ARRAY_STRIDE, &u.stride); GLR(glGetActiveUniformsiv)(id, 1, &k, GL_UNIFORM_IS_ROW_MAJOR, &v); u.rowMajor = v > 0; }
+      if (v >= 0) { GLR(glGetActiveUniformsiv)(id, 1, &k, GL_UNIFORM_OFFSET, &u.offset); GLR(glGetActiveUniformsiv)(id, 1, &k, columns ? GL_UNIFORM_MATRIX_STRIDE : GL_UNIFORM_ARRAY_STRIDE, &u.stride); GLR(glGetActiveUniformsiv)(id, 1, &k, GL_UNIFORM_IS_ROW_MAJOR, &v); u.rowMajor = v > 0; }
     }
     std::string base = u.name.substr(0, u.name.find('[')), s = simplify(u.name);
     if (u.block < 0) {
@@ -509,7 +511,7 @@ bool uniformValue(GLuint id, const Program& p, const std::string& path, float* o
   }
   const Context& c = *t_ctx; auto b = c.uniformBuffers.find(size_t(u.block) < p.blockBinding.size() ? p.blockBinding[size_t(u.block)] : 0); if (b == c.uniformBuffers.end()) return false;
   auto obj = buffers().find(GLuint(b->second[0])); if (obj == buffers().end()) return false;
-  int rows = count, columns = 1; switch (u.type) { case GL_FLOAT_MAT2: rows = columns = 2; break; case GL_FLOAT_MAT3: rows = columns = 3; break; case GL_FLOAT_MAT4: rows = columns = 4; break; default: break; }
+  int rows = count, columns = 1; switch (u.type) { case GL_FLOAT_MAT2: rows = columns = 2; break; case GL_FLOAT_MAT3: rows = columns = 3; break; case GL_FLOAT_MAT4: rows = columns = 4; break; case GL_FLOAT_MAT3x4: columns = 3; rows = 4; break; case GL_FLOAT_MAT4x3: columns = 4; rows = 3; break; case GL_FLOAT_MAT2x3: columns = 2; rows = 3; break; case GL_FLOAT_MAT3x2: columns = 3; rows = 2; break; case GL_FLOAT_MAT2x4: columns = 2; rows = 4; break; case GL_FLOAT_MAT4x2: columns = 4; rows = 2; break; default: break; }
   const bool whole = u.type == GL_INT || u.type == GL_UNSIGNED_INT || u.type == GL_BOOL || (u.type >= GL_INT_VEC2 && u.type <= GL_BOOL_VEC4);
   const size_t size = obj->second.data.size(), start = size_t(b->second[1]) + size_t(u.offset) + size_t(element) * size_t(std::max(u.stride, 0)) * size_t(columns);
   for (int k = 0; k < columns; ++k) for (int y = 0; y < rows; ++y) {
@@ -570,6 +572,18 @@ void toOpenGl(float* m) {
   }
 }
 
+bool isMatrix(const Uniform& u) { return u.size == 1 && (u.type == GL_FLOAT_MAT4 || u.type == GL_FLOAT_MAT3x4 || u.type == GL_FLOAT_MAT4x3) ? true : u.type == GL_FLOAT_VEC4 && (u.size == 4 || u.size == 3); }
+
+// A matrix of any of these kinds, filled up to 4 by 4 and turned so that p' = p * M. The kinds with 12 numbers leave out what never changes.
+bool readMatrix(GLuint id, const Program& p, int index, float* out) {
+  const Uniform& u = p.uniforms[size_t(index)]; const bool rows = u.type == GL_FLOAT_MAT3x4 || (u.type == GL_FLOAT_VEC4 && u.size == 3), short_ = u.type == GL_FLOAT_MAT4x3;
+  if (!rows && !short_) return readFloats(p, index, 16, out);
+  float v[12] = {}; if (u.type != GL_FLOAT_VEC4) { if (!uniformValue(id, p, u.name, v, 12)) return false; }
+  else for (int k = 0; k < 3; ++k) if (!uniformValue(id, p, u.name.substr(0, u.name.find('[')) + "[" + std::to_string(k) + "]", v + k * 4, 4)) return false;
+  for (int i = 0; i < 4; ++i) { for (int j = 0; j < 3; ++j) out[i * 4 + j] = rows ? v[j * 4 + i] : v[i * 3 + j]; out[i * 4 + 3] = i == 3; }
+  return true;
+}
+
 // What the shader does to a position, by running it. Returns false when that is no matrix.
 bool runForClip(GLuint id, Program& p, float* out) {
   uint64_t key = 0x636c6970ull; for (const std::string& u : p.clipUniforms) { float v[16] = {}; uniformValue(id, p, u, v, 16); key = hashBytes(v, sizeof(v), key); }
@@ -587,7 +601,7 @@ bool runForClip(GLuint id, Program& p, float* out) {
 void learnMatrices(GLuint id, Program& p) {
   constexpr int kFound = 1, kFlatOnly = 2;
   if (p.learned == kFound || g_frame < p.learnAt) return;
-  if (p.role[kMvp] >= 0 || p.role[kViewProj] >= 0 || p.role[kProj] >= 0) { p.learned = kFound; return; }
+  if (p.role[kMvp] >= 0 || p.role[kViewProj] >= 0 || (p.role[kProj] >= 0 && (p.role[kModelView] >= 0 || p.role[kView] >= 0) && !g_config.transposed)) { p.learned = kFound; return; }
   if (!p.opened) { p.opened = true; p.reader = rpm::ShaderReader::open(p.vertexSource, p.fragmentSource, &p.readProblem, true); if (!p.reader && g_config.logDraws) logf("program %u: its shader was not read: %s", id, p.readProblem.c_str()); }
   p.learnAt = g_frame + (++p.tries < 5 ? 1 : 120);
   float clip[16]; double inverse[16];
@@ -596,10 +610,10 @@ void learnMatrices(GLuint id, Program& p) {
   auto same = [](const float* a, const float* b) { float d = 0, n = 1e-6f; for (int i = 0; i < 16; ++i) { d = std::max(d, std::fabs(a[i] - b[i])); n = std::max(n, std::fabs(b[i])); } return d < 1e-4f * n; };
   auto turn = [](float* m) { for (int i = 0; i < 4; ++i) for (int j = 0; j < i; ++j) std::swap(m[i * 4 + j], m[j * 4 + i]); };
   struct Candidate { int index; bool turned; float m[16]; }; std::vector<Candidate> all;
-  for (size_t i = 0; i < p.uniforms.size(); ++i) if (const Uniform& u = p.uniforms[i]; u.type == GL_FLOAT_MAT4 || (u.type == GL_FLOAT_VEC4 && u.size == 4)) {
-    Candidate c{ int(i), false, {} }; if (!readFloats(p, int(i), 16, c.m)) continue; all.push_back(c); turn(c.m); c.turned = true; all.push_back(c);
+  for (size_t i = 0; i < p.uniforms.size(); ++i) if (const Uniform& u = p.uniforms[i]; isMatrix(u)) {
+    Candidate c{ int(i), false, {} }; if (!readMatrix(id, p, int(i), c.m)) continue; all.push_back(c); if (u.type == GL_FLOAT_MAT3x4 || u.type == GL_FLOAT_MAT4x3 || u.size == 3) continue; turn(c.m); c.turned = true; all.push_back(c);
   }
-  const Candidate *camera = nullptr, *world = nullptr; float left[16];
+  const Candidate *camera = nullptr, *world = nullptr, *view = nullptr; float left[16]; std::fill(std::begin(p.role), std::end(p.role), -1);
   for (const Candidate& c : all) if (!camera && same(c.m, clip)) { p.role[kMvp] = c.index; p.turned = c.turned << kMvp; p.learned = kFound; }
   for (const Candidate& c : all) {
     if (p.learned == kFound || !isPerspective(c.m) || !invert(c.m, inverse)) continue;
@@ -607,11 +621,16 @@ void learnMatrices(GLuint id, Program& p) {
     if (std::fabs(x[3]) + std::fabs(x[7]) + std::fabs(x[11]) > 1e-3 * std::max(most, 1e-6) || std::fabs(x[15] - 1) > 1e-2) continue;
     for (int i = 0; i < 16; ++i) left[i] = float(x[i]);
     const Candidate* fits = nullptr; for (const Candidate& w : all) if (&w != &c && isAffine(w.m) && same(left, w.m)) { fits = &w; break; }
-    if (!camera || fits) { camera = &c; world = fits; } if (fits) break;
+    if (!camera || fits) { camera = &c; world = fits; }
+    // The object, the camera and the lens each on their own.
+    if (!fits) for (const Candidate& w : all) for (const Candidate& e : all) if (!view && &w != &e && w.index != e.index && isAffine(w.m) && isAffine(e.m)) { float both[16]; mul(w.m, e.m, both); if (same(both, left)) { camera = &c; world = &w; view = &e; } }
+    if (fits || view) break;
   }
-  if (camera && world) { p.role[kViewProj] = camera->index; p.role[kWorld] = world->index; p.turned = uint32_t(camera->turned) << kViewProj | uint32_t(world->turned) << kWorld; p.learned = kFound; }
+  if (camera && world && view) { p.role[kProj] = camera->index; p.role[kWorld] = world->index; p.role[kView] = view->index; p.turned = uint32_t(camera->turned) << kProj | uint32_t(world->turned) << kWorld | uint32_t(view->turned) << kView; p.learned = kFound; }
+  else if (camera && world && isProjection(camera->m)) { p.role[kProj] = camera->index; p.role[kModelView] = world->index; p.turned = uint32_t(camera->turned) << kProj | uint32_t(world->turned) << kModelView; p.learned = kFound; }
+  else if (camera && world) { p.role[kViewProj] = camera->index; p.role[kWorld] = world->index; p.turned = uint32_t(camera->turned) << kViewProj | uint32_t(world->turned) << kWorld; p.learned = kFound; }
   else if (p.learned != kFound) { p.byRun = true; p.learned = kFound; }
-  const std::string found = p.byRun ? "none in the uniforms, the shader is run for each draw" : p.role[kMvp] >= 0 ? "mvp " + p.uniforms[size_t(p.role[kMvp])].name : "view-projection " + p.uniforms[size_t(p.role[kViewProj])].name + ", world " + p.uniforms[size_t(p.role[kWorld])].name;
+  const std::string found = p.byRun ? "none in the uniforms, the shader is run for each draw" : p.role[kMvp] >= 0 ? "mvp " + p.uniforms[size_t(p.role[kMvp])].name : [&] { static const char* const roles[] = { "world", "view", "projection", "modelView", "viewProjection", "mvp" }; std::string s; for (int r = 0; r < kRoles; ++r) if (p.role[r] >= 0) s += (s.empty() ? "" : ", ") + std::string(roles[r]) + " " + p.uniforms[size_t(p.role[r])].name; return s; }();
   p.about += "; matrices found by running it: " + found; if (g_config.logDraws) logf("program %u: matrices: %s", id, found.c_str());
 }
 
@@ -633,13 +652,13 @@ bool readMatrices(const Program& p, Record& r) {
   }
   if (g_mirror.on && p.learned != 1) return false;                        // drawn flat, or not understood
   float m[kRoles][16]; bool got[kRoles];
-  for (int i = 0; i < kRoles; ++i) got[i] = p.role[i] >= 0 && readFloats(p, p.role[i], 16, m[i]);
+  for (int i = 0; i < kRoles; ++i) got[i] = p.role[i] >= 0 && (g_mirror.on ? readMatrix(ctx().program, p, p.role[i], m[i]) : readFloats(p, p.role[i], 16, m[i]) != nullptr);
   for (int role = 0; role < kRoles; ++role) if (p.turned >> role & 1 && got[role]) for (int i = 0; i < 4; ++i) for (int j = 0; j < i; ++j) std::swap(m[role][i * 4 + j], m[role][j * 4 + i]);
   if (g_mirror.on) for (Role role : { kProj, kViewProj, kMvp }) if (got[role]) toOpenGl(m[role]);
   // The shader multiplies these from the other side.
-  if (g_config.transposed) for (Role role : { kWorld, kView, kModelView }) if (got[role]) for (int i = 0; i < 4; ++i) for (int j = 0; j < i; ++j) std::swap(m[role][i * 4 + j], m[role][j * 4 + i]);
+  if (g_config.transposed && !g_mirror.on) for (Role role : { kWorld, kView, kModelView }) if (got[role]) for (int i = 0; i < 4; ++i) for (int j = 0; j < i; ++j) std::swap(m[role][i * 4 + j], m[role][j * 4 + i]);
   // The shader places the picture itself: pixel = xy / w * scale + offset - origin, then position = ((pixel + area.xy) * area.zw - 1) * w.
-  if (g_config.viewport.size() == 4 && got[kProj]) {
+  if (g_config.viewport.size() == 4 && got[kProj] && !g_mirror.on) {
     float v[4][4] = {}; int found = 0; static const int kSize[4] = { 3, 3, 2, 4 };
     for (int k = 0; k < 4; ++k) found += uniformValue(ctx().program, p, g_config.viewport[size_t(k)], v[k], kSize[k]);
     if (found == 4) for (int i = 0; i < 4; ++i) for (int c = 0; c < 2; ++c) m[kProj][i * 4 + c] = m[kProj][i * 4 + c] * v[0][c] * v[3][c + 2] + m[kProj][i * 4 + 3] * ((v[1][c] - v[2][c] + v[3][c]) * v[3][c + 2] - 1);
