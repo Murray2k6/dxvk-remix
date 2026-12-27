@@ -17,11 +17,12 @@ adb('logcat', '-c'); sh(f'am start -n {APP}/.MainActivity'); time.sleep(12); sho
 tap('Luanti.*|.*Minetest.*', 40) or sys.exit(1); shot('sheet'); find('Install a copy') or sys.exit(1); until(lambda: any(t == 'Install' for t, _ in nodes()), 90)
 tap('Install|Continue', 60, True); until(lambda: COPY in sh('pm list packages'), 90); time.sleep(4); shot('installed'); world(COPY)
 # Without the wrapper first, so that a crash of the translator itself is not blamed on it.
-adb('logcat', '-c'); start = sh(f'cmd package resolve-activity --brief {COPY}').strip().split('\n')[-1]; print(sh(f'am start -n {start}')); time.sleep(40); shot('without-remix'); print('WITHOUT', 'alive' if sh(f'pidof {COPY}').strip() else 'gone', 'crashed' if 'F/DEBUG' in log('F/DEBUG') else 'no crash'); sh(f'am force-stop {COPY}')
+adb('logcat', '-c'); start = sh(f'cmd package resolve-activity --brief {COPY}').strip().split('\n')[-1]; print(sh(f'am start -n {start}')); time.sleep(40); shot('without-remix'); print('WITHOUT', 'alive' if sh(f'pidof {COPY}').strip() else 'gone', 'crashed' if 'F/DEBUG' in log('F/DEBUG') else 'no crash'); sh(f'am force-stop {COPY}; am force-stop {APP}')
+sh('settings put system accelerometer_rotation 0; settings put system user_rotation 0; input keyevent 3'); time.sleep(5)   # the game leaves the screen on its side
 uid = sh(f'stat -c %u /data/data/{COPY}').strip(); sh(f'printf "rtx.resolutionScale = 0.25\\nrtx.pathMaxBounces = 0\\nmobile.logDraws = True\\n" > /data/data/{COPY}/remix_mobile.conf; chown {uid}:{uid} /data/data/{COPY}/remix_mobile.conf; restorecon /data/data/{COPY}/remix_mobile.conf')
-adb('logcat', '-c'); sh(f'am start -n {APP}/.MainActivity'); time.sleep(8); tap('Luanti Remix.*', 30); find('Play with Remix Plus'); time.sleep(40); shot('with-remix')
+adb('logcat', '-c'); sh(f'am start -n {APP}/.MainActivity'); time.sleep(8); shot('app-again'); tap('Luanti Remix.*', 30); find('Play with Remix Plus') or sys.exit(1); time.sleep(40); shot('with-remix')
 for i in range(3): at(641, 317); time.sleep(25); shot(f'play-{i}')
-text = log('RemixMobile|AndroidRuntime|F/DEBUG|F/libc|ANR in|libEGL'); k = text.find('F/DEBUG'); alive = sh(f'pidof {COPY}').strip(); print('LOG', text[:9000]); print('WITH', 'alive' if alive else 'gone', 'crashed' if k >= 0 else 'no crash')
+text = log('RemixMobile|E/AndroidRuntime|F/DEBUG|F/libc|ANR in|I/libEGL|ndk_translation'); k = text.find('F/DEBUG'); alive = sh(f'pidof {COPY}').strip(); print('LOG', text[:9000]); print('WITH', 'alive' if alive else 'gone', 'crashed' if k >= 0 else 'no crash')
 if k >= 0: print(text[k:k + 5000])
 sh(f'am start -n {APP}/.MainActivity'); time.sleep(8); report = sh(f'cat /data/data/{APP}/shared_prefs/reports.xml'); [print('REPORT', l) for l in report.replace('&#10;', '\n').split('\n')]
 sys.exit(k >= 0 or not alive)
