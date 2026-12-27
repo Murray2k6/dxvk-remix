@@ -33,14 +33,14 @@ Entry format:
 ### Remix Plus Mobile 0.7.4: games on PC emulators that translate ARM code
 In emulators such as LDPlayer, every game closed at its first OpenGL call with the wrapper. Android's graphics library is PC code there, and the wrapper called it directly from ARM code. Now it notices the translator, calls the ARM version of the library, and catches the game's calls in the game's own libraries. Phones keep the usual way.
 - Options: none. It depends on the translator in the process, and there is nothing to choose.
-- Checked on the desktop, where the picture is the same as the usual one (largest difference 1 of 255), and with an ARM program under Google's translator, where all calls were caught and tracing started. Not confirmed in LDPlayer yet.
+- Checked on the desktop, where the picture is the same as the usual one (largest difference 1 of 255), and with an ARM program under Google's translator, where all calls were caught and tracing started. In LDPlayer 14, the game that closed before now runs and is traced at 25 to 50 frames per second.
 - Commits: the commit that adds this entry.
 - Docs: [Emulators.md](../mobile/docs/Emulators.md)
 
 ### Remix Plus Mobile 0.7.3: the ground of games that draw around the player
 Some games keep their world far from zero, and their shader subtracts a point near the player from it. The wrapper did not, so the ground was somewhere else while other objects were in place. Now it runs the game's shader to find how far the ground is moved, and makes one camera for all.
 - Options: added `mobile.movingOrigin` (default off; on in the settings file of the two versions of the block game that needs it, and in the menu under Stats).
-- Checked with a stand-in scene: all of its grass is where the game draws it, and none without the option. No other test game changed. Not confirmed in the game itself or on a phone yet.
+- Checked with a stand-in scene: all of its grass is where the game draws it, and none without the option. No other test game changed. In the game itself, run in LDPlayer 14, the ground is where it belongs. Not confirmed on a phone yet.
 - Commits: the commit that adds this entry.
 
 ### Remix Plus Mobile 0.7.2: full detail at a low resolution
