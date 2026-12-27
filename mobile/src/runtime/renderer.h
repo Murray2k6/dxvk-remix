@@ -51,7 +51,7 @@ struct Texture {
 };
 
 struct GpuSurface  { uint32_t vertices[2], indices[2], material, flags, pad[2]; float prev[3][4]; };
-struct GpuMaterial { float albedo[4], tint[4], emissive[4]; float roughness, metallic, alphaRef, vertexColor; uint32_t texAlbedo, texEmissive, texRoughness, texMetallic, flags, texNormal = kNone, pad[2]; static constexpr uint32_t kNone = 0xffffffffu; float uvRow0[4], uvRow1[4]; };
+struct GpuMaterial { float albedo[4], tint[4], emissive[4]; float roughness, metallic, alphaRef, vertexColor; uint32_t texAlbedo, texEmissive, texRoughness, texMetallic, flags, texNormal = kNone; float seconds = 0, hexCells = 0; static constexpr uint32_t kNone = 0xffffffffu; float uvRow0[4], uvRow1[4]; };
 struct GpuLight    { float posRadius[4], radianceType[4], dir[4], xAxis[4], yAxis[4], shapeDir[4]; };
 struct GpuFrame {
   float camToWorld[16], prevViewProj[16], projXY[4], camera[4], skyZenith[4], skyHorizon[4], params[4];
@@ -62,11 +62,12 @@ struct GpuFrame {
   float lens[4], glow[4], surface[4], surface2[4]; uint32_t modes[4];   // see common.glsl
   uint32_t tables[4], soft[4];           // without ray tracing hardware: where things begin in the scene buffer
   uint32_t detail[4];                    // the picture in full detail: its size, and where it begins in the output
+  uint32_t before[4];                    // the traced size of the last frame, when it was another one
 };
 static_assert(sizeof(GpuSurface) == 80 && sizeof(GpuMaterial) == 128 && sizeof(GpuLight) == 96, "std430 layouts");
 
 enum : uint32_t { kNoTexture = 0xffffffffu, kAlphaOpaque = 0, kAlphaTest = 1, kAlphaBlend = 2, kAlphaAdditive = 3,
-                  kMatClampU = 4, kMatClampV = 8, kMatAlbedoLinear = 16, kMatNearest = 32, kMatUnlit = 64, kMatGlow = 128, kMatPremultiplied = 256,
+                  kMatClampU = 4, kMatClampV = 8, kMatAlbedoLinear = 16, kMatNearest = 32, kMatUnlit = 64, kMatGlow = 128, kMatPremultiplied = 256, kMatHexTiling = 512, kMatWater = 1024, kMatGround = 2048, kMatSharp = 4096, kMatScreen = 8192,
                   kMaskWorld = 1, kMaskSky = 2, kMaskAdditive = 4, kMaskEye = 16 /* what the eye's own rays look for */, kMaskNumos = 8 /* what every NUMOS ray looks for */, kFlagHasSky = 1, kFlagHasAdditive = 2, kFlagReset = 4, kFlagNumos = 8, kModeDirect = 1, kModeIndirect = 2, kModeRoulette = 4, kModeWhite = 8 };
 
 struct InstanceInput {
@@ -78,6 +79,7 @@ struct FrameInput {
   uint32_t width, height, denoisePasses;
   uint32_t detailWidth = 0, detailHeight = 0; // the size in which surfaces are drawn once more, with the light of the traced picture (0: not)
   bool sync;
+  bool tagged = false;                   // some material needs the larger version of the shaders
   uint32_t care = 0;                     // how often this GPU gave up before: the more, the smaller the jobs it gets
   bool numos = false; SkyInput sky;      // the sky's camera, settings and weather
   float exposure = 1;                    // the picture is multiplied by this
@@ -108,6 +110,7 @@ public:
 
   Mesh* createMesh(const std::vector<Vertex>& vertices, const std::vector<uint32_t>& indices, std::vector<SurfaceRange> surfaces);
   void destroyMesh(Mesh* mesh);
+  bool readMesh(const Mesh& mesh, std::vector<Vertex>& vertices, std::vector<uint32_t>& indices) const;   // of a mesh with one surface
   // Data holds all mips, tightly packed. With one mip of an uncompressed format, the chain is generated.
   Texture* createTexture(uint32_t w, uint32_t h, uint32_t mips, VkFormat format, const void* data, size_t size);
   void destroyTexture(Texture* texture);
@@ -127,7 +130,7 @@ public:
   uint32_t frameHeight() const { return m_done.detailAt ? m_done.detailHeight : m_done.height; }
   uint64_t frameIndex() const { return m_done.index; }
   uint64_t submittedFrame() const { return m_next - 1; }
-  bool submittedDetail() const { return m_pending.detailWidth != 0; }   // rays draw the surfaces of that frame in detail
+  uint32_t submittedDetail() const { return m_pending.detailWidth; }   // the width in which rays draw the surfaces of that frame once more, or 0
   void buildGently() { m_gentle = true; }                               // for a GPU that gave up: one tree after the other, and simple ones
   float gpuMs() const { return m_gpuMs; }
   const std::string& error() const { return m_error; }   // the last call that failed, and with what
@@ -153,7 +156,8 @@ private:
   struct PipelineBuild;
   bool createLayouts();
   uint64_t frameTimeLeft() const;
-  bool resize(uint32_t w, uint32_t h, uint32_t detailWidth, uint32_t detailHeight);
+  bool resize(uint32_t w, uint32_t h);
+  void dropOldImages();
   void writeFrameDescriptors();
   void finishFrame();
   void later(std::function<void()> fn) { m_trash.push_back(std::move(fn)); }
@@ -182,14 +186,16 @@ private:
   VkCommandPool m_cmdPool = VK_NULL_HANDLE; VkCommandBuffer m_cmd = VK_NULL_HANDLE; std::vector<VkCommandBuffer> m_cmds; size_t m_cmdUsed = 0; VkFence m_fence = VK_NULL_HANDLE; VkQueryPool m_queries = VK_NULL_HANDLE;
   VkDescriptorSetLayout m_setLayout = VK_NULL_HANDLE; VkPipelineLayout m_layout = VK_NULL_HANDLE; VkDescriptorPool m_descPool = VK_NULL_HANDLE; VkDescriptorSet m_sets[2]{};
   VkSampler m_samplers[8]{};
-  std::shared_ptr<PipelineBuild> m_build; std::chrono::steady_clock::time_point m_submitted{}; bool m_pipelinesReady = false;
+  std::shared_ptr<PipelineBuild> m_build, m_taggedBuild; void start(PipelineBuild& build); bool readyTagged(bool wait); bool m_taggedFailed = false;
+  VkPipeline m_taggedTrace = VK_NULL_HANDLE, m_taggedDetail[2]{}; std::chrono::steady_clock::time_point m_submitted{}; bool m_pipelinesReady = false;
   VkPipeline m_trace = VK_NULL_HANDLE, m_temporal = VK_NULL_HANDLE, m_compose[2]{}, m_bloom[4]{}, m_detail[2]{}; std::array<VkPipeline, 5> m_atrous{};
 
   bool m_gentle = false;
   bool m_soft = false, m_images = true; Arena m_scene, m_texels; uint32_t m_tablesAt = 0, m_tablesWords = 0; Buffer m_screen; std::vector<uint32_t> m_textureTable; bool m_full = false;
-  uint32_t m_width = 0, m_height = 0, m_detailWidth = 0, m_detailHeight = 0;
+  uint32_t m_width = 0, m_height = 0; VkDeviceSize m_outputBytes[2] = {}; bool m_resized = false;
   std::unique_ptr<NumosSky> m_sky; Image m_environment, m_cloudShadow; float m_radianceScale = 1, m_pendingScale = 1; Meter m_meter;
   Image m_light, m_albedo, m_base, m_normal[2], m_motion, m_history[2], m_ping, m_pong; bool m_imagesNew = false;
+  Image m_oldNormal, m_oldHistory; Buffer m_oldScreen; uint32_t m_oldWidth = 0, m_oldHeight = 0;   // the light of the last frame, when that had another size
   Buffer m_output[2], m_frameBuf, m_surfaceBuf, m_materialBuf, m_lightBuf, m_instanceBuf, m_scratch, m_tlasBuf;
   VkAccelerationStructureKHR m_tlas = VK_NULL_HANDLE; VkDeviceSize m_tlasSize = 0;
 

@@ -31,6 +31,7 @@ code is under two licenses, and each file's header says which applies:
   `mobile/third_party/spirv_cross/LICENSE`), Dear ImGui 1.91.9b, unmodified (MIT,
   `mobile/third_party/imgui/LICENSE.txt`), and a subset of the Roboto Medium font (Apache License 2.0,
   `mobile/third_party/Roboto-LICENSE.txt`). Both are in `ThirdPartyLicenses.txt`.
+  Its shaders include Remix's `hex_tiling.h` by NVIDIA, unmodified (MIT).
   It also builds in NUMOS with its night sky data and xxHash, both unmodified, bcdec by Sergii Kudlai
   (`mobile/third_party/bcdec/bcdec.h`, MIT) and stb_image by Sean Barrett (`include/stb/stb_image.h`, public domain), which read the textures
   of mods. The app shows all notices under "Licences".

@@ -10,7 +10,7 @@ Path tracing for Android games through the Remix Plus API. It lives in this fold
 
 ![The same program without and with the wrapper](docs/compare.png)
 
-Status: 0.8.6, a test build. A game on a phone with a Snapdragon 8 Gen 3 and a PSP game in PPSSPP have run with ray tracing, and both pictures had errors that later versions address. The fixes have not been confirmed on a phone. The wrapper was tested on Linux, where Mesa drew the games and a software Vulkan driver traced them, through the same layer entry points Android calls.
+Status: 0.8.7, a test build. A game on a phone with a Snapdragon 8 Gen 3 and a PSP game in PPSSPP have run with ray tracing, and both pictures had errors that later versions address. The fixes have not been confirmed on a phone. The wrapper was tested on Linux, where Mesa drew the games and a software Vulkan driver traced them, through the same layer entry points Android calls.
 
 ## What it needs
 
@@ -66,7 +66,7 @@ The first start of a game shows it as usual for a while, until the ray tracing s
 - **Quality:** Fast, Balanced and High presets, resolution, bounces, rays, noise filter, bloom, lens effects, materials, view distance and debug views.
 - **Light:** exposure, auto exposure, glow.
 - **Sky:** a simple sky, or Numos with the desktop's tabs: weather presets, sun and time of day, clouds, haze, night, and every Numos setting.
-- **Textures:** tap a texture and mark it as World, UI, Sky or Ignore. More categories holds the other marks of the desktop that a phone can use. Objects without a texture are in the list too, as a plain tile.
+- **Textures:** tap a texture and mark it as World, UI, Sky or Ignore. **More categories** holds the other marks of the desktop. [docs/TextureTags.md](docs/TextureTags.md) says what each one does. Objects without a texture are in the list too, as a plain tile.
 - **Mods:** export the scene as USD, and switch Remix mods on and off. See below.
 - **Stats:** frame rate, ray tracing time, which draws were left out and why, and a switch for the Tracy profiler.
 
@@ -78,7 +78,7 @@ The first start of a game shows it as usual for a while, until the ray tracing s
 
 A texture that is the same picture on the PC and the phone has the same name on both, so a PC mod's materials can fit an Android port. Meshes are named by the phone's own rule, so mesh replacements have to be made from a capture taken on the phone.
 
-**Undo** and **Save** appear once something changed. Save writes to `remix_mobile.conf` on the phone and keeps your comments.
+**Undo** and **Save** appear once something changed. Save writes to `remix_mobile.conf` on the phone and keeps your comments. In an emulator with cores, such as RetroArch, it writes to `remix_mobile.<core>.conf` next to it, and only that core uses those values.
 Touches outside the menu still go to the game. The touch part needs Android 12 or later. `mobile.menu = False` removes the tab.
 
 ## Building and patching on a PC (Windows)

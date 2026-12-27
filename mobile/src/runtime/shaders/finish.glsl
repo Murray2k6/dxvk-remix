@@ -8,6 +8,17 @@ vec3 bloomAt(vec2 p) {
   }
   return sum;
 }
+// Remix's motion blur: the average along the way that this spot has moved since the last frame. COLOR_AT reads the traced picture. What is
+// marked to stay sharp neither blurs nor smears over others.
+vec3 motionBlur(vec3 c, ivec2 p, float finer) {
+  if (F.detail.w == 0u) return c;
+  vec4 moved = imageLoad(inMotion, p); if (moved.w > 0.5) return c;
+  vec2 way = moved.xy * float(F.detail.w) * 1e-6; float len = length(way), most = 0.02 * length(vec2(F.size.xy)); if (!(len * finer > 1.0) || !(len < 5e3)) return c;
+  if (len > most) way *= most / len;
+  float jitter = fract(52.9829189 * fract(dot(vec2(p), vec2(0.06711056, 0.00583715)))); vec3 sum = c; float n = 1.0; ivec2 last = ivec2(F.size.xy) - 1;
+  for (int i = 0; i < 6; ++i) { ivec2 q = clamp(p + ivec2(round(way * ((float(i) + jitter) / 6.0 - 0.5))), ivec2(0), last); if (imageLoad(inMotion, q).w > 0.5) continue; sum += COLOR_AT(q); n += 1.0; }
+  return mix(c, sum / n, clamp(len * finer - 1.0, 0.0, 1.0));
+}
 // Where red (xy) and blue (zw) come from: they bend apart towards the edge, as in Remix's lens effects.
 vec4 lensSpread(vec2 middle) {
   float d = dot(middle, middle) * 0.5; vec2 spread = 1.0 + F.lens.x * vec2(1.0, float(F.size.x) / float(F.size.y)) * (1.0 - max(0.0, 1.0 - d * (1.0 - F.lens.y)));

@@ -74,7 +74,7 @@ The ray tracing shaders are built in the background, from the first `Present` on
 
 Everything else is skipped and shows up in `TakeIgnoredStructs`. Of the base material, normal and tangent textures and sprite sheets are ignored. Mods can bring normal textures.
 
-Instance categories with an effect: `SKY`, `IGNORE`, `HIDDEN`, `WORLD_UI` (shows its own colors), `PARTICLE`, `BEAM`, the decals, `THIRD_PERSON_PLAYER_MODEL`, `THIRD_PERSON_PLAYER_BODY`, `ALPHA_BLEND_TO_CUTOUT`, `IGNORE_BAKED_LIGHTING`, `IGNORE_ALPHA_CHANNEL`.
+Instance categories with an effect: `SKY`, `IGNORE`, `HIDDEN`, `WORLD_UI` (shows its own colors), `PARTICLE`, `BEAM`, the decals, `THIRD_PERSON_PLAYER_MODEL`, `THIRD_PERSON_PLAYER_BODY`, `ALPHA_BLEND_TO_CUTOUT`, `IGNORE_BAKED_LIGHTING`, `IGNORE_ALPHA_CHANNEL`, `TERRAIN`, `ANIMATED_WATER`, `HAIR_CARDS`, `HEX_TILING`, `IGNORE_MOTION_BLUR`, `IGNORE_OPACITY_MICROMAP`. [TextureTags.md](TextureTags.md) says what they do, together with the texture sets for games.
 
 ## Errors
 

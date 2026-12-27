@@ -181,6 +181,7 @@ void qualityPage() {
   if (section("Lens effects")) {
     dim(!onOff("rtx.postfx.enable", "Lens effects"));
     onOff("rtx.postfx.enableVignette", "Dark corners"); value("rtx.postfx.vignetteIntensity", "Darkness", "%.2f", 0, 5, 0.05f); value("rtx.postfx.vignetteRadius", "Radius", "%.2f", 0, 1.4f, 0.01f); value("rtx.postfx.vignetteSoftness", "Softness", "%.2f", 0, 1, 0.01f);
+    onOff("rtx.postfx.enableMotionBlur", "Motion blur"); value("rtx.postfx.exposureFraction", "Blur length", "%.2f", 0, 1, 0.01f);
     onOff("rtx.postfx.enableChromaticAberration", "Color fringes"); value("rtx.postfx.chromaticAberrationAmount", "Fringe width", "%.3f", 0, 0.1f, 0.001f); value("rtx.postfx.chromaticCenterAttenuationAmount", "Sharp middle", "%.2f", 0, 1, 0.01f);
     undim(); endSection();
   }
@@ -239,13 +240,23 @@ void texturePage() {
   auto picked = std::find_if(list.begin(), list.end(), [](const TextureItem& t) { return t.hash == g_picked; });
   if (picked == list.end()) { g_picked = 0; note("Tap a texture, then say what it is."); }
   else { note(picked->glTexture ? format("%016llX  %u\xC3\x97%u", static_cast<unsigned long long>(picked->hash), picked->width, picked->height) : format("%016llX  objects without a texture", static_cast<unsigned long long>(picked->hash))); gap(4); if (int k = segments("tag", names, 4, picked->tag); k >= 0) g_host->tag(picked->hash, Tag(k));
-    static const std::pair<const char*, const char*> more[] = { { "rtx.worldSpaceUiTextures", "World Space UI Texture" }, { "rtx.particleTextures", "Particle Texture" }, { "rtx.beamTextures", "Beam Texture" }, { "rtx.decalTextures", "Decal Texture" },
+    static const std::pair<const char*, const char*> more[] = { { "rtx.worldSpaceUiTextures", "World Space UI Texture" }, { "rtx.worldSpaceUiBackgroundTextures", "World Space UI Background Texture" }, { "rtx.hideInstanceTextures", "Hide Texture Instance" }, { "rtx.lightmapTextures", "Lightmap Texture" }, { "rtx.ignoreLights", "Ignore Lights" },
+      { "rtx.particleTextures", "Particle Texture" }, { "rtx.hairCardTextures", "Hair Cards Texture" }, { "rtx.hexTilingTextures", "Hide Texture Repetition" }, { "rtx.beamTextures", "Beam Texture" }, { "rtx.decalTextures", "Decal Texture" },
+      { "rtx.terrainTextures", "Terrain Texture" }, { "rtx.animatedWaterTextures", "Water Texture" }, { "rtx.antiCulling.antiCullingTextures", "Anti-Culling Texture" }, { "rtx.postfx.motionBlurMaskOutTextures", "Motion Blur Mask-Out Texture" }, { "rtx.opacityMicromapIgnoreTextures", "Opacity Micromap Ignore Texture" }, { "rtx.raytracedRenderTargetTextures", "Raytraced Render Target Texture" },
       { "rtx.glowTextures", "Glow Texture, bright parts emit" }, { "rtx.lightConverter", "Add Light to Textures" }, { "rtx.playerModelTextures", "Player Model Texture" }, { "rtx.playerModelBodyTextures", "Player Model Body Texture" },
-      { "rtx.hideInstanceTextures", "Hide Texture Instance" }, { "rtx.ignoreAlphaOnTextures", "Ignore Alpha Channel" }, { "rtx.ignoreBakedLightingTextures", "Ignore Baked Lighting" } };
+      { "rtx.particleEmitterTextures", "Particle Emitters" }, { "rtx.smoothNormalsTextures", "Smooth Normals" }, { "rtx.ignoreAlphaOnTextures", "Ignore Alpha Channel" }, { "rtx.ignoreBakedLightingTextures", "Ignore Baked Lighting" } };
     int marks = 0; for (auto& [key, name] : more) marks += g_host->in(key, picked->hash);
     if (section(marks ? "More categories (in use)" : "More categories")) {
       for (auto& [key, name] : more) { const bool on = g_host->in(key, picked->hash); if (toggle(name, on)) g_host->put(key, picked->hash, !on); }
-      float power = number("rtx.effectLightIntensity"); if (wideSlider("Added light", format("%.2f", double(power)), 0, 100, 0.01f, power)) set("rtx.effectLightIntensity", power);
+      auto value = [](const char* key, const char* name, const char* shown, float low, float high, float step) { float v = number(key); char t[48]; shownNumber(t, sizeof(t), shown, v); if (wideSlider(name, t, low, high, step, v)) set(key, v); };
+      if (g_host->in("rtx.ignoreLights", picked->hash) && !flag("mobile.gameLights")) note("Needs \"Lights of the game\" under Stats, How this game draws.");
+      if (g_host->in("rtx.postfx.motionBlurMaskOutTextures", picked->hash) && !(flag("rtx.postfx.enable") && flag("rtx.postfx.enableMotionBlur"))) note("Needs the motion blur, on the Quality page.");
+      if (g_host->in("rtx.lightConverter", picked->hash)) value("rtx.effectLightIntensity", "Added light", "%.2f", 0, 100, 0.01f);
+      if (g_host->in("rtx.hexTilingTextures", picked->hash)) value("rtx.hexTiling.cellSize", "Size of a cell", "%.2f of the texture", 0.1f, 4, 0.05f);
+      if (g_host->in("rtx.particleEmitterTextures", picked->hash)) {
+        value("rtx.particles.globalPreset.spawnRatePerSecond", "Particles per second", "%.0f", 0, 400, 5); value("rtx.particles.globalPreset.maxParticleLife", "Life", "%.1f s", 0.1f, 10, 0.1f); value("rtx.particles.globalPreset.maxSpawnSize", "Size", "%.0f cm", 1, 200, 1);
+        value("rtx.particles.globalPreset.initialVelocityFromNormal", "Speed", "%.0f cm/s", 0, 1000, 10); value("rtx.particles.globalPreset.gravityForce", "Gravity", "%.0f", -1000, 1000, 10); note("All emitters share these.");
+      }
       endSection();
     } }
   gap(8);
@@ -316,6 +327,7 @@ void readingSection() {
     onOff("mobile.otherCameras", "Several cameras", "Turn this on if the report counts many triangles as other camera, or objects are missing.");
     onOff("mobile.projectedVertices", "Points already on the screen", "For emulators that place the points themselves. The scene is rebuilt from their distances. New, so expect faults.");
     if (flag("mobile.projectedVertices")) { float lens = number("mobile.fieldOfView"); if (slider("Field of view", format("%.0f\xC2\xB0", double(lens)), 30, 110, 1, lens)) set("mobile.fieldOfView", int(lens)); note("Shadows and corners look bent when this is wrong."); gap(4); }
+    onOff("mobile.gameLights", "Lights of the game", "Traces the lights that the game gives its shaders, instead of the wrapper's own sun. For PSP games, Unity games and others with common names.");
     onOff("mobile.softwareRays", "Without ray tracing hardware", "Traces with a compute shader. Only for a driver whose ray tracing is broken. Save, then start the game again.");
     onOff("mobile.movingOrigin", "World around the player", "Turn this on if the ground is missing or far away, and other objects are where they belong.");
     onOff("mobile.matrix.perVertex", "Matrices in a list", "Turn this on if the parts of an object are all in the same place.");

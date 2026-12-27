@@ -4,6 +4,10 @@
 #extension GL_EXT_ray_query : require
 #endif
 #include "common.glsl"
+#ifdef TAGGED_SURFACES
+// Only this version of the shader knows water, terrain layers and hidden repetition. It is built when the first such texture is marked.
+#include "rtx/utility/hex_tiling.h"
+#endif
 layout(local_size_x = 8, local_size_y = 8) in;
 // A slow GPU gets the picture in several pieces, each a job of its own.
 layout(push_constant) uniform Piece { uint firstRow; } piece;
@@ -24,15 +28,19 @@ layout(set = 0, binding = 5, std430) buffer Output { uint pixels[]; };
 #define inAlbedo LAYER_ALBEDO
 #define inBase LAYER_BASE
 #define inNormal LAYER_NORMAL
+#define inMotion LAYER_MOTION
 #define ping LAYER_PING
 #define pong LAYER_PONG
 #else
 layout(set = 0, binding = 7,  rgba8)   uniform readonly image2D inAlbedo;
 layout(set = 0, binding = 8,  rgba16f) uniform readonly image2D inBase;
 layout(set = 0, binding = 9,  rgba16f) uniform readonly image2D inNormal;
+layout(set = 0, binding = 11, rgba16f) uniform readonly image2D inMotion;
 layout(set = 0, binding = 14, rgba16f) uniform readonly image2D ping;
 layout(set = 0, binding = 15, rgba16f) uniform readonly image2D pong;
 #endif
+vec3 tracedColor(ivec2 q);
+#define COLOR_AT tracedColor
 #include "finish.glsl"
 #elif defined(SCREEN_BUFFER)
 #define outLight LAYER_LIGHT
@@ -65,6 +73,10 @@ layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer Ind
 struct Hit {
   vec3 pos, prevPos, geoNormal, normal, albedo, emission;
   float t, roughness, metallic, alpha;
+  bool water, sharp;
+#ifdef TAGGED_SURFACES
+  uint material; vec2 uv;                            // for screens
+#endif
 };
 
 vec2 transformUv(Material m, vec2 uv) { return vec2(dot(m.uvRow0.xyz, vec3(uv, 1.0)), dot(m.uvRow1.xyz, vec3(uv, 1.0))); }
@@ -97,10 +109,37 @@ vec4 sampleTexture(uint tex, uint samp, vec2 uv, float lod) {
   return textureLod(sampler2D(textures[nonuniformEXT(tex)], samplers[nonuniformEXT(samp)]), uv, max(0.0, lod + 0.5 * log2(size.x * size.y)));
 }
 #endif
+// Reads one of the material's textures. With rtx.hexTilingTextures, each cell of a grid of hexagons shows it from another place, see hex_tiling.h.
+vec4 sampleMaterial(Material m, uint tex, vec2 uv, float lod) {
+  uint samp = samplerOf(m);
+#ifdef TAGGED_SURFACES
+  if ((m.flags & MAT_HEX_TILING) == 0u) return sampleTexture(tex, samp, uv, lod);
+  HexTilingGrid grid = hexTilingCreateGrid(uv, m.hexCells, 16.0); vec4 sum = vec4(0.0); float total = 0.0;
+  for (uint corner = 0u; corner < 3u; ++corner) {
+    float w = grid.weights[corner]; if (w < 0.01) continue;
+    HexTilingCell cell = hexTilingCorner(grid, corner);
+    sum += w * sampleTexture(tex, samp & 4u, hexTilingTextureCoordinates(cell, hexTilingCellTransform(cell, false), uv, m.hexCells), lod); total += w;
+  }
+  return sum / total;
+#else
+  return sampleTexture(tex, samp, uv, lod);
+#endif
+}
+
+#ifdef TAGGED_SURFACES
+// Waves on water as a tilt of the surface. They repeat with the texture, and fade where a pixel holds many of them.
+vec3 ripple(Material m, vec3 n, vec2 uv, float lod) {
+  const vec4 kWaves[5] = vec4[5](vec4(2, 1, 0.035, 1.1), vec4(-1, 3, 0.03, 1.7), vec4(4, -3, 0.022, 2.3), vec4(5, 6, 0.016, 3.1), vec4(-7, 4, 0.012, 3.7));
+  vec2 slope = vec2(0.0);
+  for (int i = 0; i < 5; ++i) slope += normalize(kWaves[i].xy) * kWaves[i].z * cos(2.0 * PI * dot(kWaves[i].xy, uv) + kWaves[i].w * m.seconds) * clamp(1.0 - exp2(lod) * length(kWaves[i].xy) * 1.5, 0.0, 1.0);
+  vec3 t, b; basis(n, t, b); return normalize(n + t * slope.x + b * slope.y);
+}
+#endif
+
 vec4 baseColor(Material m, vec2 uv, uint color, float lod) {
   vec4 c = m.albedo;
   if (m.texAlbedo != NO_TEXTURE) {
-    c = sampleTexture(m.texAlbedo, samplerOf(m), uv, lod);
+    c = sampleMaterial(m, m.texAlbedo, uv, lod);
     c.rgb = (m.flags & MAT_ALBEDO_LINEAR) != 0u ? c.rgb * toLinear(clamp(m.tint.rgb, 0.0, 1.0)) : toLinear(clamp(c.rgb * m.tint.rgb, 0.0, 1.0));
     c.a *= m.albedo.a;
   }
@@ -189,21 +228,29 @@ void describe(uint s, uint prim, vec2 bary, mat4x3 toWorld, mat4x3 toObject, flo
     vec2 t1 = vec2(dot(m.uvRow0.xy, d1), dot(m.uvRow1.xy, d1)), t2 = vec2(dot(m.uvRow0.xy, d2), dot(m.uvRow1.xy, d2)); float way = t1.x * t2.y - t1.y * t2.x < 0.0 ? -1.0 : 1.0;
     vec3 tangent = way * (e1 * t2.y - e2 * t1.y), along = way * (e2 * t1.x - e1 * t2.x); tangent -= ns * dot(ns, tangent); tangent = normalize(tangent + ns * 1e-20);
     vec3 other = cross(ns, tangent); if (dot(other, along) < 0.0) other = -other;
-    vec2 o = sampleTexture(m.texNormal, samplerOf(m), uv, lod).rg * 2.0 - 1.0; o = vec2(o.x + o.y, o.x - o.y) * 0.5; vec3 n = normalize(vec3(o, 1.0 - abs(o.x) - abs(o.y)));
+    vec2 o = sampleMaterial(m, m.texNormal, uv, lod).rg * 2.0 - 1.0; o = vec2(o.x + o.y, o.x - o.y) * 0.5; vec3 n = normalize(vec3(o, 1.0 - abs(o.x) - abs(o.y)));
     vec3 bent = normalize(tangent * n.x + other * n.y + ns * n.z); if (dot(bent, d) > -0.02) bent = normalize(bent - d * (dot(bent, d) + 0.02));
     h.normal = dot(bent, ng) > 0.0 ? bent : ns;
   }
 
+  h.water = (m.flags & MAT_WATER) != 0u; h.sharp = (m.flags & MAT_SHARP) != 0u;
+#ifdef TAGGED_SURFACES
+  if (h.water) h.normal = ripple(m, h.normal, uv, lod);
+#endif
+
   vec4 v = unpackUnorm4x8(a.color) * w.x + unpackUnorm4x8(b.color) * w.y + unpackUnorm4x8(c.color) * w.z;
-  vec4 base = baseColor(m, uv, packUnorm4x8(v), lod);
+  vec4 base = (m.flags & MAT_SCREEN) != 0u ? vec4(0.1, 0.1, 0.1, 1.0) : baseColor(m, uv, packUnorm4x8(v), lod);
+#ifdef TAGGED_SURFACES
+  h.material = surf.material; h.uv = uv;
+#endif
   h.albedo = min(base.rgb, vec3(0.95)); h.alpha = base.a;
-  uint samp = samplerOf(m);
-  h.roughness = clamp(m.texRoughness != NO_TEXTURE ? sampleTexture(m.texRoughness, samp, uv, lod).r : m.roughness, 0.05, 1.0);
-  h.metallic = m.texMetallic != NO_TEXTURE ? sampleTexture(m.texMetallic, samp, uv, lod).r : m.metallic;
+  h.roughness = clamp(m.texRoughness != NO_TEXTURE ? sampleMaterial(m, m.texRoughness, uv, lod).r : m.roughness, 0.05, 1.0);
+  h.metallic = m.texMetallic != NO_TEXTURE ? sampleMaterial(m, m.texMetallic, uv, lod).r : m.metallic;
   h.roughness = clamp(h.roughness * F.surface.x + F.surface.y, 0.05, 1.0); h.metallic = clamp(h.metallic * F.surface.z + F.surface.w, 0.0, 1.0); h.albedo = clamp(h.albedo * F.surface2.x + F.surface2.y, vec3(0.0), vec3(0.95));
   if ((F.modes.x & MODE_WHITE) != 0u) { h.albedo = vec3(0.7); h.metallic = 0.0; h.roughness = 1.0; }
   h.emission = m.emissive.rgb * m.emissive.w * F.params.w;
-  if (m.texEmissive != NO_TEXTURE) h.emission = toLinear(sampleTexture(m.texEmissive, samp, uv, lod).rgb) * m.emissive.w * F.params.w;
+  if (m.texEmissive != NO_TEXTURE) h.emission = toLinear(sampleMaterial(m, m.texEmissive, uv, lod).rgb) * m.emissive.w * F.params.w;
+  if ((m.flags & MAT_SCREEN) != 0u) h.emission = vec3(0.0);   // its numbers are the camera
   if ((m.flags & MAT_GLOW) != 0u) h.emission += h.albedo * smoothstep(0.25, 0.7, max(h.albedo.r, max(h.albedo.g, h.albedo.b))) * 4.0 * F.params.w;
   if ((m.flags & MAT_UNLIT) != 0u) { h.emission = h.albedo / max(F.params.x, 1e-6); h.albedo = vec3(0.0); h.metallic = 0.0; h.roughness = 1.0; }
 }
@@ -258,7 +305,7 @@ vec3 skyAmbient() {
 // What the camera sees, in order. Randomly keeping or dropping a see-through layer would be noise that no filter removes, since it is
 // part of the picture and not of the light. So the camera ray collects the layers and blends them. All other rays do choose at random.
 const int LAYERS = 6;
-struct Layer { float t; vec4 color; vec3 normal, emission; };
+struct Layer { float t; vec4 color; vec3 normal, emission; uint flags; };
 Layer layers[LAYERS];
 int layerCount = 0;
 
@@ -287,7 +334,13 @@ bool traceCamera(vec3 o, vec3 d, float coneWidth, out Hit h) {
     int at = layerCount;                              // sorted by distance; the farthest one drops out when there are too many
     if (layerCount == LAYERS) { if (layers[LAYERS - 1].t <= t) continue; at = LAYERS - 1; } else ++layerCount;
     for (; at > 0 && layers[at - 1].t > t; --at) layers[at] = layers[at - 1];
-    layers[at] = Layer(t, color, ng, m.emissive.rgb * m.emissive.w * F.params.w);
+#ifdef TAGGED_SURFACES
+    if ((m.flags & MAT_WATER) != 0u) {
+      vec3 w = vec3(1.0 - bary.x - bary.y, bary); vec2 uv = transformUv(m, vec2(a.u, a.v) * w.x + vec2(b.u, b.v) * w.y + vec2(c.u, c.v) * w.z);
+      ng = ripple(m, dot(ng, d) > 0.0 ? -ng : ng, uv, 0.5 * log2(max(uvArea, 1e-12) / area2) + log2(max(coneWidth * t / max(abs(dot(ng, d)), 0.1), 1e-12)));
+    }
+#endif
+    layers[at] = Layer(t, color, ng, m.emissive.rgb * m.emissive.w * F.params.w, m.flags);
   }
   if (rayQueryGetIntersectionTypeEXT(q, true) == RAY_NOTHING) return false;
   describe(HIT_SURFACE(q, true), rayQueryGetIntersectionPrimitiveIndexEXT(q, true), rayQueryGetIntersectionBarycentricsEXT(q, true),
@@ -411,14 +464,46 @@ vec3 viewRay(vec2 at) {
   return vec3((ndc.x - F.projXY.z * vz) / F.projXY.x, (ndc.y - F.projXY.w * vz) / F.projXY.y, vz);
 }
 
+#ifdef TAGGED_SURFACES
+// What water mirrors, and how much of it. Without any randomness, because it is part of the picture and not of the light.
+vec3 waterMirror(vec3 p, vec3 n, vec3 d, float t, out float share) {
+  float facing = clamp(dot(n, -d), 0.0, 1.0); share = 0.02 + 0.98 * pow(1.0 - facing, 5.0);
+  vec3 r = reflect(d, n); Hit seen;
+  if (!traceSurface(p + n * max(t * 1e-3, 1e-4), r, MASK_WORLD, RAY_NONE, 0.01, seen)) return sky(r);
+  return seen.albedo * layerLight(seen.pos, seen.normal, t) + seen.emission;
+}
+#endif
+
+#ifdef TAGGED_SURFACES
+// What the camera of a screen sees at a point of it. The material keeps the camera: its place, then a step to the right, up and ahead.
+vec3 screenView(Material m, vec2 uv) {
+  vec3 o = m.albedo.xyz, right = vec3(m.albedo.w, m.tint.xy), up = vec3(m.tint.zw, m.emissive.x), d = normalize(m.emissive.yzw + right * (uv.x * 2.0 - 1.0) + up * (uv.y * 2.0 - 1.0)); Hit seen;
+  if (!traceSurface(o, d, MASK_WORLD, RAY_NONE, 2.0 * F.camera.y, seen)) return sky(d);
+  return seen.albedo * layerLight(seen.pos, seen.normal, seen.t) + seen.emission;
+}
+#endif
+
 // Everything in front of the first solid surface goes into base. Through tells how much of what lies behind it is seen.
 bool look(vec3 o, vec3 d, float cone, out Hit h, out vec3 base, out float through) {
   base = vec3(0.0); through = 1.0;
   bool hit = traceCamera(o, d, cone, h);
   for (int i = 0; i < layerCount; ++i) {
     if (hit && layers[i].t >= h.t) break;
-    vec4 c = layers[i].color; base += through * c.a * (min(c.rgb, vec3(0.95)) * layerLight(o + d * layers[i].t, layers[i].normal, layers[i].t) + layers[i].emission); through *= 1.0 - c.a;
+#ifdef TAGGED_SURFACES
+    if (hit && (layers[i].flags & MAT_GROUND) != 0u && layers[i].t > h.t * 0.98) continue;   // see below
+#endif
+    vec3 at = o + d * layers[i].t; vec4 c = layers[i].color;
+#ifdef TAGGED_SURFACES
+    if ((layers[i].flags & MAT_WATER) != 0u) { float share; vec3 mirror = waterMirror(at, layers[i].normal, d, layers[i].t, share); base += through * share * mirror; through *= 1.0 - share; }
+#endif
+    base += through * c.a * (min(c.rgb, vec3(0.95)) * layerLight(at, layers[i].normal, layers[i].t) + layers[i].emission); through *= 1.0 - c.a;
   }
+#ifdef TAGGED_SURFACES
+  // Layers of a terrain are paint on the ground, so they get the ground's light. The nearest one was painted last.
+  if (hit) for (int i = layerCount - 1; i >= 0; --i) if ((layers[i].flags & MAT_GROUND) != 0u && layers[i].t < h.t && layers[i].t > h.t * 0.98) h.albedo = mix(h.albedo, min(layers[i].color.rgb, vec3(0.95)), layers[i].color.a);
+  if (hit) { Material m = materialAt(h.material); if ((m.flags & MAT_SCREEN) != 0u) { base += through * screenView(m, h.uv); h.albedo = vec3(0.0); } }
+  if (hit && h.water) { float share; vec3 mirror = waterMirror(h.pos, h.normal, d, h.t, share); base += through * share * mirror; through *= 1.0 - share; }
+#endif
 
   if ((F.counts.w & FLAG_HAS_ADDITIVE) != 0u && isRay(o, d)) {      // additive glows and particles in front of the surface
     rayQueryEXT q;
@@ -475,7 +560,7 @@ void main() {
   if (!hit) { if (!numos || !found) c = base + sky(d) * through; }
   else if (!numos) c = (found ? c : skyAmbient()) * demod + base + h.emission * through;
   else if (!found) c = skyAmbient() * demod + base + h.emission * through;
-  c = min(c, vec3(1000.0));
+  c = motionBlur(min(c, vec3(1000.0)), clamp(ivec2(at * vec2(F.size.xy)), ivec2(0), last), float(size.y) / float(F.size.y));
   vec2 middle = at * 2.0 - 1.0;
   if (F.lens.x > 0.0) { ivec2 here = clamp(ivec2(at * vec2(F.size.xy)), ivec2(0), last); vec4 bent = lensSpread(middle); c.r = max(c.r + tracedColor(clamp(ivec2(bent.xy), ivec2(0), last)).r - tracedColor(here).r, 0.0); c.b = max(c.b + tracedColor(clamp(ivec2(bent.zw), ivec2(0), last)).b - tracedColor(here).b, 0.0); }
   pixels[F.detail.z + uint(p.y * size.x + p.x)] = packUnorm4x8(vec4(clamp(finish(c, middle, p), 0.0, 1.0), 1.0));
@@ -531,6 +616,6 @@ void main() {
   imageStore(outAlbedo, p, vec4(sqrt(demod * through), 1.0));
   imageStore(outBase, p, vec4(min(base, vec3(1000.0)), 1.0));
   imageStore(outNormal, p, vec4(h.normal, h.t / viewLen));
-  imageStore(outMotion, p, vec4(clamp(motion, vec2(-1e4), vec2(1e4)), prevClip.w, 0.0));
+  imageStore(outMotion, p, vec4(clamp(motion, vec2(-1e4), vec2(1e4)), prevClip.w, h.sharp ? 1.0 : 0.0));
 }
 #endif

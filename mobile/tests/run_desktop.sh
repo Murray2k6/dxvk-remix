@@ -173,6 +173,21 @@ done
 { sed 's/ *#.*//' games/com.retroarch*.conf; cat "$out/translated.conf"; } > "$out/core.conf"
 core() { REMIX_MOBILE_LATE_LIBRARY=late_scene REMIX_MOBILE_CONF="$out/core.conf" LD_PRELOAD="$2" "$build/late_core" "$build/liblate_scene.so" 24 "$out/core-$1.ppm"; }
 core game ""; core phone "$build/libRemixPlusMobilePreload.so"; REMIX_MOBILE_TRANSLATED=1 core emulator "$build/libRemixPlusMobilePreload.so" 2> "$out/core.txt"; grep "just loaded" "$out/core.txt"
+# A core has settings of its own next to the shared ones. Here they switch ray tracing off for this core alone.
+rm -rf "$out/cores"; mkdir -p "$out/cores"; cp "$build/liblate_scene.so" "$out/cores/some_libretro_android.so"; cp "$build/liblate_scene.so" "$out/cores/other_libretro_android.so"; cp "$out/core.conf" "$out/cores/remix_mobile.conf"
+echo "rtx.enableRaytracing = False   # this core only" > "$out/cores/remix_mobile.some.conf"
+for core in some other; do REMIX_MOBILE_CONF="$out/cores/remix_mobile.conf" LD_PRELOAD="$build/libRemixPlusMobilePreload.so" "$build/late_core" "$out/cores/${core}_libretro_android.so" 24 "$out/core-$core.ppm" 2> "$out/core-$core.txt"; done
+grep -q "core some: settings from" "$out/core-some.txt"; grep -q "core other: no settings of its own" "$out/core-other.txt"
+python3 - "$out" <<'PY'
+import sys
+some, other, plain = [open(f'{sys.argv[1]}/core-{n}.ppm', 'rb').read() for n in ('some', 'other', 'phone')]
+far = lambda a, b: sum(abs(x - y) for x, y in zip(a, b)) / len(a)
+print(f'cores: {far(some, plain):.1f} of 255 away with settings of its own, {far(other, plain):.2f} without'); sys.exit(not (far(some, plain) > 5 and far(other, plain) < 0.5))
+PY
+# The menu saves to the file of the core.
+printf "rtx.resolutionScale = 0.5\nmobile.menuButton = right, 0.38\n" > "$out/cores/remix_mobile.conf"; cp "$out/cores/remix_mobile.conf" "$out/cores/before.conf"
+REMIX_DEMO_PACE=25 REMIX_DEMO_TOUCH="3 tap 0.985 0.4; 16 tap 0.94 0.79; 24 tap 0.85 0.91" REMIX_MOBILE_CONF="$out/cores/remix_mobile.conf" LD_PRELOAD="$build/libRemixPlusMobilePreload.so $out/cores/other_libretro_android.so" "$build/gles_demo" mvp 34 "$out/menu.ppm" > /dev/null 2>&1
+cmp "$out/cores/remix_mobile.conf" "$out/cores/before.conf"; grep -q "mobile.fullDetail = False" "$out/cores/remix_mobile.other.conf"
 { cat "$out/core.conf"; echo "mobile.otherCameras = True"; } > "$out/cameras.conf"; sed -i "s/^mobile.matrix.find.*//" "$out/cameras.conf"
 LATE_CAMERAS=1 REMIX_MOBILE_CONF="$out/cameras.conf" LD_PRELOAD="$build/libRemixPlusMobilePreload.so" "$build/late_core" "$build/liblate_scene.so" 24 "$out/core-cameras.ppm"
 # As from a core that projects the vertices on the CPU. The scene is rebuilt from their distances, and stays where it is while the camera moves.
@@ -205,6 +220,54 @@ other = sum(abs(a - b) for a, b in zip(phone[640 * 235 * 3:], cameras[640 * 235 
 print(f'several cameras: {other:.1f} of 255 from the picture with one')
 print(f'core loaded late: {same} of 255 between phone and emulator, the color of the sky off by {sky:.0%}, {pink} pixels of the marker color, floor changed by {floor:.0f}')
 sys.exit(same > 6 or sky > 0.08 or pink > 50 or floor < 5 or other > 3)
+PY
+# The texture categories, each in a scene of its own, with and without the mark.
+gold=0x4A61621B73CE8529
+category() { name=$1; scene=$2; shift 2; { cat "$out/translated.conf"; for line in "$@"; do echo "$line"; done; } > "$out/category.conf"
+  REMIX_MOBILE_CONF="$out/category.conf" LD_PRELOAD="$build/libRemixPlusMobilePreload.so" "$build/category_demo" $scene 40 "$out/category-$name.ppm" 2> "$out/category-$name.txt"; }
+for scene in lightmap terrain ball culled light cutout tiles; do category $scene-off $scene "mobile.logDraws = True"; done
+category screen-off screen "mobile.logDraws = True"; picture=$(sed -n 's/.*picture \(0x[0-9A-F]*\).*/\1/p' "$out/category-screen-off.txt" | head -1)
+category lightmap-on lightmap "rtx.lightmapTextures = 0xB26CD8B10634FD22"; category terrain-on terrain "rtx.terrainTextures = 0x65222DF635D6AFE0"; category ball-on ball "rtx.smoothNormalsTextures = $gold"
+category culled-on culled "rtx.antiCulling.antiCullingTextures = $gold"; category cutout-on cutout "rtx.opacityMicromapIgnoreTextures = 0x93C733C13C0896CF"; category screen-on screen "rtx.raytracedRenderTargetTextures = $picture"
+category light-on light "mobile.gameLights = True"; category light-ignored light "mobile.gameLights = True" "rtx.ignoreLights = $gold, 0x8CFFAB42C5B72798"
+blur="rtx.postfx.enable = True
+rtx.postfx.enableVignette = False
+rtx.postfx.enableChromaticAberration = False"
+category moving-off moving "$blur"; category moving-on moving "$blur" "rtx.postfx.enableMotionBlur = True" "rtx.postfx.exposureFraction = 1"
+category moving-sharp moving "$blur" "rtx.postfx.enableMotionBlur = True" "rtx.postfx.exposureFraction = 1" "rtx.postfx.motionBlurMaskOutTextures = $gold"
+category hair-on cutout "rtx.hairCardTextures = 0x93C733C13C0896CF"; category water-on ball "rtx.animatedWaterTextures = 0x8CFFAB42C5B72798"; category tiles-on tiles "rtx.hexTilingTextures = 0xB26CD8B10634FD22"; category sparks-on light "rtx.particleEmitterTextures = $gold" "rtx.sceneScale = 0.02" "rtx.particles.globalPreset.initialVelocityFromNormal = 60" "rtx.particles.globalPreset.maxSpawnSize = 30"
+python3 - "$out" <<'PY'
+import sys
+W = 640; bad = []
+def read(n): return open(f'{sys.argv[1]}/category-{n}.ppm', 'rb').read()[-W * 360 * 3:]
+def box(d, x0, y0, x1, y1): return [sum(d[(y * W + x) * 3 + k] for y in range(y0, y1) for x in range(x0, x1)) / ((x1 - x0) * (y1 - y0)) for k in range(3)]
+def far(a, b, *r): return sum(abs(p - q) for y in range(r[1], r[3]) for p, q in zip(a[(y * W + r[0]) * 3:(y * W + r[2]) * 3], b[(y * W + r[0]) * 3:(y * W + r[2]) * 3])) / (3 * (r[2] - r[0]) * (r[3] - r[1]))
+def need(ok, what): bad.append(what) if not ok else None
+def red(c): return c[0] > 1.5 * c[1]
+need(not red(box(read('lightmap-off'), 200, 300, 400, 350)) and red(box(read('lightmap-on'), 200, 300, 400, 350)), 'lightmap')
+t = read('terrain-on'); left, right = box(t, 60, 290, 200, 340), box(t, 420, 290, 580, 340); need(left[1] > 1.3 * left[0] and red(right), 'terrain')
+a, b = read('ball-off'), read('ball-on'); need(far(a, b, 250, 120, 390, 260) > 3 and far(a, b, 420, 260, 600, 350) < 2, 'smooth normals')
+a, b = read('culled-off'), read('culled-on'); need(max(sum(box(a, x, y, x + 8, y + 8)) - sum(box(b, x, y, x + 8, y + 8)) for x in range(100, 540, 8) for y in range(230, 352, 8)) > 60, 'anti-culling')
+need(far(read('cutout-off'), read('cutout-on'), 0, 0, 600, 360) < 0.5, 'cutouts in parts')
+a, b, c = read('light-off'), read('light-on'), read('light-ignored'); need(far(a, b, 300, 230, 600, 340) > 15 and far(a, c, 0, 0, 600, 360) < 1, 'lights of the game')
+a, b = read('screen-off'), read('screen-on'); need(far(a, b, 340, 130, 470, 260) > 15 and far(b, b, 0, 0, 1, 1) == 0 and red(box(b, 440, 225, 470, 255)), 'screen')
+a, b, c = read('moving-off'), read('moving-on'), read('moving-sharp'); need(far(a, b, 290, 225, 365, 270) > 2 * far(a, c, 290, 225, 365, 270) + 0.5, 'motion blur')
+need(far(read('ball-off'), read('water-on'), 0, 240, 600, 350) > 4, 'water'); need(far(read('tiles-off'), read('tiles-on'), 0, 230, 600, 350) > 1, 'hidden repetition'); need(far(read('light-off'), read('sparks-on'), 250, 150, 400, 300) > 0.3, 'particles')
+print('categories: ' + ('all of them act' if not bad else 'WRONG: ' + ', '.join(bad))); sys.exit(bool(bad))
+PY
+# A change of the resolution keeps the light that was collected, and the picture that is shown until the next one is ready.
+sharpness() { name=$1; from=$2; change=$3; shift 3; { grep -v resolutionScale "$out/translated.conf"; echo "rtx.resolutionScale = $from"; for line in "$@"; do echo "$line"; done; } > "$out/category.conf"
+  REMIX_DEMO_SET="$change" REMIX_MOBILE_CONF="$out/category.conf" LD_PRELOAD="$build/libRemixPlusMobilePreload.so" "$build/category_demo" ball 41 "$out/change-$name.ppm" 2> "$out/change-$name.txt"; }
+for soft in 0 1 2; do if [ $soft != 0 ]; then export REMIX_MOBILE_SOFT=$soft; fi
+  sharpness $soft-same 0.5 ""; sharpness $soft-up 0.35 "40 rtx.resolutionScale 0.5"; sharpness $soft-down 0.7 "40 rtx.resolutionScale 0.5"; unset REMIX_MOBILE_SOFT
+done
+REMIX_DEMO_PACE=60 sharpness waiting 0.7 "40 rtx.resolutionScale 0.5" "mobile.syncPresent = False"; "$build/category_demo" ball 41 "$out/change-game.ppm"
+python3 - "$out" <<'PY'
+import sys
+def read(n): return open(f'{sys.argv[1]}/change-{n}.ppm', 'rb').read()[-640 * 360 * 3:]
+def far(a, b): return sum(abs(p - q) > 8 for p, q in zip(a, b))
+worst = max(far(read(f'{s}-same'), read(f'{s}-{k}')) for s in range(3) for k in ('up', 'down')); shown, game = far(read('0-same'), read('waiting')), far(read('0-same'), read('game'))
+print(f'change of resolution: {worst} values differ in the first frame, {shown} while the next one is on its way, {game} without ray tracing'); sys.exit(worst > 6000 or shown > game / 10)
 PY
 # A quarter of the size, with and without the surfaces in full detail. Both are compared with the full size.
 for sky in 0 1 soft; do

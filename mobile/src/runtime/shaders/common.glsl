@@ -11,13 +11,15 @@ const uint NO_TEXTURE = 0xffffffffu;
 
 const uint ALPHA_OPAQUE = 0u, ALPHA_TEST = 1u, ALPHA_BLEND = 2u, ALPHA_ADDITIVE = 3u;
 const uint MAT_ALPHA_MASK = 3u, MAT_CLAMP_U = 4u, MAT_CLAMP_V = 8u, MAT_ALBEDO_LINEAR = 16u, MAT_NEAREST = 32u,
-  MAT_UNLIT = 64u, MAT_GLOW = 128u, MAT_PREMULTIPLIED = 256u;   // shows its own colors whatever the light is; its bright parts give light
+  MAT_UNLIT = 64u, MAT_GLOW = 128u, MAT_PREMULTIPLIED = 256u,   // shows its own colors whatever the light is; its bright parts give light
+  MAT_HEX_TILING = 512u, MAT_WATER = 1024u, MAT_GROUND = 2048u,  // hides that it repeats; has waves and mirrors; is painted onto what lies under it
+  MAT_SHARP = 4096u, MAT_SCREEN = 8192u;                      // motion does not blur it; shows the world as another camera sees it
 const uint MASK_WORLD = 1u, MASK_SKY = 2u, MASK_ADDITIVE = 4u, MASK_EYE = 16u;   // the eye has a mask of its own: some objects cast no shadow, others show only in reflections
 const uint MODE_DIRECT = 1u, MODE_INDIRECT = 2u, MODE_ROULETTE = 4u, MODE_WHITE = 8u;
 const uint FLAG_HAS_SKY = 1u, FLAG_HAS_ADDITIVE = 2u, FLAG_RESET = 4u, FLAG_NUMOS = 8u;
 
 struct Surface { uvec2 vertices; uvec2 indices; uint material; uint flags; uint pad0, pad1; vec4 prev0, prev1, prev2; };
-struct Material { vec4 albedo; vec4 tint; vec4 emissive; float roughness, metallic, alphaRef, vertexColor; uint texAlbedo, texEmissive, texRoughness, texMetallic; uint flags, texNormal, pad1, pad2; vec4 uvRow0, uvRow1; };
+struct Material { vec4 albedo; vec4 tint; vec4 emissive; float roughness, metallic, alphaRef, vertexColor; uint texAlbedo, texEmissive, texRoughness, texMetallic; uint flags, texNormal; float seconds, hexCells; vec4 uvRow0, uvRow1; };
 struct Light { vec4 posRadius; vec4 radianceType; vec4 dir; vec4 xAxis; vec4 yAxis; vec4 shapeDir; };
 
 layout(set = 0, binding = 0, std140) uniform Frame {
@@ -41,7 +43,8 @@ layout(set = 0, binding = 0, std140) uniform Frame {
   uvec4 modes;       // MODE_*, the debug view, bounces before a path may end early, how far the bloom reaches
   uvec4 tables;      // without ray tracing hardware: where surfaces, materials, lights and instances begin in the scene buffer
   uvec4 soft;        // the same for the upper tree: its first link, its nodes, and the table of textures
-  uvec4 detail;      // width and height of the picture in full detail, and where it begins in the output (0: none)
+  uvec4 detail;      // width and height of the picture in full detail, and where it begins in the output (0: none); w: the motion blur, a share of the way between two frames, in 1/1000000
+  uvec4 before;      // width and height of the last frame, when it was traced in another size (0: it was not)
 } F;
 
 #ifdef SOFT_RT
@@ -56,7 +59,7 @@ Surface surfaceAt(uint i) {
 }
 Material materialAt(uint i) {
   uint at = F.tables.y + i * 32u; vec4 r = sceneVec4(at + 12u);
-  return Material(sceneVec4(at), sceneVec4(at + 4u), sceneVec4(at + 8u), r.x, r.y, r.z, r.w, scene[at + 16u], scene[at + 17u], scene[at + 18u], scene[at + 19u], scene[at + 20u], scene[at + 21u], 0u, 0u, sceneVec4(at + 24u), sceneVec4(at + 28u));
+  return Material(sceneVec4(at), sceneVec4(at + 4u), sceneVec4(at + 8u), r.x, r.y, r.z, r.w, scene[at + 16u], scene[at + 17u], scene[at + 18u], scene[at + 19u], scene[at + 20u], scene[at + 21u], uintBitsToFloat(scene[at + 22u]), uintBitsToFloat(scene[at + 23u]), sceneVec4(at + 24u), sceneVec4(at + 28u));
 }
 Light lightAt(uint i) { uint at = F.tables.z + i * 24u; return Light(sceneVec4(at), sceneVec4(at + 4u), sceneVec4(at + 8u), sceneVec4(at + 12u), sceneVec4(at + 16u), sceneVec4(at + 20u)); }
 #else

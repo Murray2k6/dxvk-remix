@@ -18,7 +18,8 @@
 
 using namespace rpm;
 
-struct remixapi_TextureHandle_T { uint64_t hash; Texture* gpu; bool srgbData; };
+// Opacity: the lowest and the highest alpha in each of 32 by 32 parts of the texture.
+struct remixapi_TextureHandle_T { uint64_t hash; Texture* gpu; bool srgbData; std::vector<std::array<uint8_t, 2>> opacity = {}; uint32_t version = 0; };
 struct remixapi_MaterialHandle_T {
   uint64_t hash = 0, albedoTex = 0, emissiveTex = 0, roughnessTex = 0, metallicTex = 0, normalTex = 0; int mod = -1;   // mod: its number in the mods' list
   float albedo[4] = { 1, 1, 1, 1 }, tint[3] = { 1, 1, 1 }, emissive[3] = { 0, 0, 0 };
@@ -29,7 +30,9 @@ struct remixapi_MaterialHandle_T {
   float uvScale[2] = { 1, 1 }, uvOffset[2] = { 0, 0 }, uvRotation = 0, scrollRate = 0, scrollAngle = 0;
 };
 // The name comes from the triangles, so it is the same in every run.
-struct remixapi_MeshHandle_T { uint64_t hash; Mesh* gpu; std::vector<remixapi_MaterialHandle> materials; std::vector<std::array<float, 12>> lastTransforms, transforms; uint64_t lastFrame = 0, name = 0, posedName = 0; bool posed = false; };
+// A cutout in two parts: triangles without any hole, and those whose texture each ray has to look at. Triangles that are all hole are left out.
+struct CutoutParts { Mesh *solid = nullptr, *rest = nullptr; };
+struct remixapi_MeshHandle_T { uint64_t hash; Mesh* gpu; std::vector<remixapi_MaterialHandle> materials; std::vector<std::array<float, 12>> lastTransforms, transforms; uint64_t lastFrame = 0, name = 0, posedName = 0; bool posed = false; std::vector<std::array<float, 6>> spots; std::map<uint64_t, CutoutParts> parts; };   // spots: places on it, with their normals, where particles start
 struct remixapi_LightHandle_T { uint64_t hash; GpuLight light; bool distant; };
 
 namespace {
@@ -47,9 +50,12 @@ struct Options {
   bool autoExposure = true; float meterTarget = 0.2f, meterSpeed = 2, meterMiddle = 0.75f, meterMinEv = -16, meterMaxEv = 4, meterSkyWeight = 1, meterSkyLow = 0.01f, meterSkyHigh = 0.1f, meterCoverage = 0.05f;
   float nightStops = 0, nightEv = 0, dayEv = 12;
   // The rest of the desktop's rendering menu that a phone can do.
-  bool directLight = true, bounces = true, roulette = true, whiteMaterial = false, bloom = false, postFx = false, vignette = true, aberration = true;
+  bool directLight = true, bounces = true, roulette = true, whiteMaterial = false, bloom = false, postFx = false, vignette = true, aberration = true, motionBlur = false;
   int minBounces = 1, bloomSteps = 5, debugView = 0, viewDistanceMode = 0;
   float rouletteMax = 0.9f, fireflies = 20, bloomStrength = 1, bloomThreshold = 0.25f, vignetteStrength = 0.6f, vignetteRadius = 0.8f, vignetteSoftness = 0.2f, aberrationAmount = 0.02f, aberrationMiddle = 0.975f, viewDistance = 500;
+  float exposureFraction = 0.4f;                                       // of the time between two frames, for the motion blur
+  float hexCell = 0.5f;                                                // of the texture, for rtx.hexTilingTextures
+  float particleRate = 100, particleLife = 1, particleSize = 10, particleSpeed = 0, particleGravity = 0;   // for rtx.particleEmitterTextures, in centimeters and seconds
   float effectLight = 1, effectLightRadius = 5, effectLightColor[3] = { 1, 1, 1 };   // for the textures in rtx.lightConverter
   bool replacements = true, replaceMaterials = true, replaceMeshes = true, replaceLights = true; int replacementTextureSize = 1024;   // Remix mods
   float albedoScale = 1, albedoBias = 0, roughnessScale = 1, roughnessBias = 0, metallicScale = 1, metallicBias = 0;
@@ -70,6 +76,13 @@ struct State {
   std::unordered_map<uint64_t, remixapi_LightHandle> lights;
   std::set<const void*> live;                                          // every handle that may be passed in
   std::vector<DrawnInstance> drawn;
+  struct Culled { DrawnInstance instance; uint64_t seen; };
+  struct GameLight { float place[4], color[3], falloff[3]; };
+  std::vector<GameLight> gameLights; std::unordered_map<uint64_t, std::array<float, 12>> screens;   // what the wrapper found in the game's shaders and its other pictures
+  std::unordered_map<uint64_t, Culled> culled;                         // with rtx.antiCulling.antiCullingTextures
+  struct Particle { float place[3], speed[3], age, life; };
+  struct Emitter { std::vector<Particle> particles; float owed = 0; };
+  std::unordered_map<const remixapi_MaterialHandle_T*, Emitter> emitters; remixapi_MeshHandle particleMesh = nullptr; uint32_t random = 1;
   std::map<std::pair<uint32_t, uint32_t>, uint32_t> ignored;
   uint32_t outWidth = 1280, outHeight = 720;
   std::unordered_map<uint64_t, GpuLight> lastLights; float history = 255;
@@ -152,7 +165,7 @@ uint32_t packNormal(const float n[3]) {
 // ---------------------------------------------------------------- options
 
 bool parseHash(const char* s, uint64_t& out) { char* end; out = std::strtoull(s, &end, 16); while (*end == ' ' || *end == '\t') ++end; return end != s && !*end && out; }
-bool isTextureSet(const std::string& key) { return key == "rtx.lightConverter" || (key.compare(0, 4, "rtx.") == 0 && key.size() > 12 && key.compare(key.size() - 8, 8, "Textures") == 0); }
+bool isTextureSet(const std::string& key) { return key == "rtx.lightConverter" || key == "rtx.ignoreLights" || (key.compare(0, 4, "rtx.") == 0 && key.size() > 12 && key.compare(key.size() - 8, 8, "Textures") == 0); }
 
 bool parse(const char* v, float& o) { char* e; float x = std::strtof(v, &e); if (e == v || !std::isfinite(x)) return false; o = x; return true; }
 bool parse(const char* v, int& o) { char* e; long x = std::strtol(v, &e, 10); if (e == v) return false; o = int(x); return true; }
@@ -185,6 +198,9 @@ template <typename F> bool withOption(const std::string& key, F&& fn) {
   RPM_OPT("rtx.postfx.vignetteSoftness", vignetteSoftness) RPM_OPT("rtx.postfx.enableChromaticAberration", aberration) RPM_OPT("rtx.postfx.chromaticAberrationAmount", aberrationAmount)
   RPM_OPT("rtx.postfx.chromaticCenterAttenuationAmount", aberrationMiddle) RPM_OPT("rtx.viewDistance.distanceMode", viewDistanceMode) RPM_OPT("rtx.viewDistance.distanceThreshold", viewDistance)
   RPM_OPT("rtx.enableReplacementAssets", replacements) RPM_OPT("rtx.enableReplacementMaterials", replaceMaterials) RPM_OPT("rtx.enableReplacementMeshes", replaceMeshes) RPM_OPT("rtx.enableReplacementLights", replaceLights) RPM_OPT("mobile.replacementTextureSize", replacementTextureSize)
+  RPM_OPT("rtx.postfx.enableMotionBlur", motionBlur) RPM_OPT("rtx.postfx.exposureFraction", exposureFraction)
+  RPM_OPT("rtx.hexTiling.cellSize", hexCell) RPM_OPT("rtx.particles.globalPreset.spawnRatePerSecond", particleRate) RPM_OPT("rtx.particles.globalPreset.maxParticleLife", particleLife) RPM_OPT("rtx.particles.globalPreset.maxSpawnSize", particleSize)
+  RPM_OPT("rtx.particles.globalPreset.initialVelocityFromNormal", particleSpeed) RPM_OPT("rtx.particles.globalPreset.gravityForce", particleGravity)
   RPM_OPT("rtx.effectLightIntensity", effectLight) RPM_OPT("rtx.effectLightRadius", effectLightRadius) RPM_OPT("rtx.effectLightColor", effectLightColor)
   RPM_OPT("rtx.debugView.debugViewIdx", debugView) RPM_OPT("rtx.opaqueMaterial.albedoScale", albedoScale) RPM_OPT("rtx.opaqueMaterial.albedoBias", albedoBias)
   RPM_OPT("rtx.opaqueMaterial.roughnessScale", roughnessScale) RPM_OPT("rtx.opaqueMaterial.roughnessBias", roughnessBias) RPM_OPT("rtx.opaqueMaterial.metallicScale", metallicScale) RPM_OPT("rtx.opaqueMaterial.metallicBias", metallicBias)
@@ -233,7 +249,7 @@ void destroyAll() {
   for (auto& [h, t] : g.textures) { if (g.renderer) g.renderer->destroyTexture(t->gpu); delete t; }
   for (auto& [h, m] : g.materials) delete m;
   for (auto& [h, l] : g.lights) delete l;
-  g.meshes.clear(); g.textures.clear(); g.materials.clear(); g.lights.clear(); g.live.clear(); g.drawn.clear();
+  g.meshes.clear(); g.textures.clear(); g.materials.clear(); g.lights.clear(); g.live.clear(); g.drawn.clear(); g.culled.clear(); g.emitters.clear(); g.particleMesh = nullptr;
   g.haveCamera = g.havePrev = false;
 }
 
@@ -256,6 +272,20 @@ remixapi_ErrorCode REMIXAPI_CALL Shutdown() {
 
 // ---------------------------------------------------------------- textures and materials
 
+constexpr uint32_t kOpacityParts = 32;
+// Empty when the texture has no holes, or its format is not read. A part counts the texels beside it too, because rays see a mix of neighbors.
+std::vector<std::array<uint8_t, 2>> opacityOf(const remixapi_TextureInfo& info, VkFormat format) {
+  std::vector<std::array<uint8_t, 2>> out; const uint32_t w = info.width, h = info.height;
+  if ((format != VK_FORMAT_R8G8B8A8_UNORM && format != VK_FORMAT_R8G8B8A8_SRGB && format != VK_FORMAT_B8G8R8A8_UNORM && format != VK_FORMAT_B8G8R8A8_SRGB) || info.dataSize < uint64_t(w) * h * 4) return out;
+  const auto* texels = static_cast<const uint8_t*>(info.data); bool holes = false; for (uint64_t i = 0; i < uint64_t(w) * h && !holes; ++i) holes = texels[i * 4 + 3] < 250; if (!holes) return out;
+  out.assign(kOpacityParts * kOpacityParts, { 255, 0 });
+  for (uint32_t py = 0; py < kOpacityParts; ++py) for (uint32_t px = 0; px < kOpacityParts; ++px) {
+    auto& part = out[py * kOpacityParts + px]; const int x0 = int(px * w / kOpacityParts) - 1, x1 = int(((px + 1) * w + kOpacityParts - 1) / kOpacityParts), y0 = int(py * h / kOpacityParts) - 1, y1 = int(((py + 1) * h + kOpacityParts - 1) / kOpacityParts);
+    for (int y = y0; y <= y1; ++y) for (int x = x0; x <= x1; ++x) { const uint8_t a = texels[(uint64_t((y + int(h)) % int(h)) * w + uint64_t((x + int(w)) % int(w))) * 4 + 3]; part[0] = std::min(part[0], a); part[1] = std::max(part[1], a); }
+  }
+  return out;
+}
+
 remixapi_ErrorCode REMIXAPI_CALL CreateTexture(const remixapi_TextureInfo* info, remixapi_TextureHandle* out) {
   if (!info || !out || info->sType != REMIXAPI_STRUCT_TYPE_TEXTURE_INFO || !info->data || !info->hash || !info->width || !info->height || info->depth > 1) return BAD_ARGS;
   Lock l(g.lock);
@@ -275,8 +305,9 @@ remixapi_ErrorCode REMIXAPI_CALL CreateTexture(const remixapi_TextureInfo* info,
            || format == VK_FORMAT_BC1_RGBA_SRGB_BLOCK || format == VK_FORMAT_BC2_SRGB_BLOCK || format == VK_FORMAT_BC3_SRGB_BLOCK || format == VK_FORMAT_BC7_SRGB_BLOCK
            || format == VK_FORMAT_ETC2_R8G8B8_SRGB_BLOCK || format == VK_FORMAT_ETC2_R8G8B8A1_SRGB_BLOCK || format == VK_FORMAT_ETC2_R8G8B8A8_SRGB_BLOCK
            || (format >= VK_FORMAT_ASTC_4x4_UNORM_BLOCK && format <= VK_FORMAT_ASTC_12x12_SRGB_BLOCK && ((format - VK_FORMAT_ASTC_4x4_UNORM_BLOCK) & 1));
-  if (existing != g.textures.end()) { g.renderer->destroyTexture(existing->second->gpu); existing->second->gpu = t; *out = existing->second; return OK; }
-  auto* h = new remixapi_TextureHandle_T{ info->hash, t, t->linear };
+  std::vector<std::array<uint8_t, 2>> opacity = opacityOf(*info, format);
+  if (existing != g.textures.end()) { g.renderer->destroyTexture(existing->second->gpu); existing->second->gpu = t; existing->second->opacity = std::move(opacity); ++existing->second->version; *out = existing->second; return OK; }
+  auto* h = new remixapi_TextureHandle_T{ info->hash, t, t->linear, std::move(opacity) };
   g.textures[info->hash] = h; g.live.insert(h); *out = h;
   return OK;
 }
@@ -349,11 +380,8 @@ uint64_t meshName(const std::vector<Vertex>& vertices, const std::vector<uint32_
   return XXH3_64bits_withSeed(p.data(), p.size() * 4, XXH3_64bits(indices.data(), indices.size() * 4));
 }
 
-remixapi_ErrorCode REMIXAPI_CALL CreateMesh(const remixapi_MeshInfo* info, remixapi_MeshHandle* out) {
-  if (!info || !out || info->sType != REMIXAPI_STRUCT_TYPE_MESH_INFO || !info->hash || !info->surfaces_values || !info->surfaces_count) return BAD_ARGS;
-  Lock l(g.lock);
-  if (!g.renderer) return NOT_STARTED;
-  noteIgnored(REMIXAPI_FUNCTION_CREATE_MESH, info->pNext);
+// The lock is held.
+remixapi_ErrorCode createMesh(const remixapi_MeshInfo* info, remixapi_MeshHandle* out) {
   auto it = g.meshes.find(info->hash);
   if (it != g.meshes.end()) { *out = it->second; return OK; }
   std::vector<Vertex> vertices; std::vector<uint32_t> indices; std::vector<SurfaceRange> ranges; std::vector<remixapi_MaterialHandle> materials;
@@ -381,8 +409,20 @@ remixapi_ErrorCode REMIXAPI_CALL CreateMesh(const remixapi_MeshInfo* info, remix
   if (!gpu) return FAIL;
   auto* h = new remixapi_MeshHandle_T{ info->hash, gpu, std::move(materials), {}, {}, 0, meshName(vertices, indices) };
   std::vector<float> uv; uv.reserve(vertices.size() * 2); for (const Vertex& v : vertices) uv.insert(uv.end(), v.uv, v.uv + 2); h->posedName = XXH3_64bits_withSeed(uv.data(), uv.size() * 4, XXH3_64bits(indices.data(), indices.size() * 4));
+  for (size_t k = 0, triangles = indices.size() / 3; k < std::min<size_t>(triangles, 16); ++k) {
+    const size_t t = triangles * k / std::min<size_t>(triangles, 16) * 3; const float *a = vertices[indices[t]].pos, *b = vertices[indices[t + 1]].pos, *c = vertices[indices[t + 2]].pos; std::array<float, 6> spot; float e[3], f[3];
+    for (int i = 0; i < 3; ++i) { spot[size_t(i)] = (a[i] + b[i] + c[i]) / 3; e[i] = b[i] - a[i]; f[i] = c[i] - a[i]; }
+    float n[3] = { e[1] * f[2] - e[2] * f[1], e[2] * f[0] - e[0] * f[2], e[0] * f[1] - e[1] * f[0] }; normalize(n); for (int i = 0; i < 3; ++i) spot[size_t(3 + i)] = n[i]; h->spots.push_back(spot);
+  }
   g.meshes[info->hash] = h; g.live.insert(h); *out = h;
   return OK;
+}
+remixapi_ErrorCode REMIXAPI_CALL CreateMesh(const remixapi_MeshInfo* info, remixapi_MeshHandle* out) {
+  if (!info || !out || info->sType != REMIXAPI_STRUCT_TYPE_MESH_INFO || !info->hash || !info->surfaces_values || !info->surfaces_count) return BAD_ARGS;
+  Lock l(g.lock);
+  if (!g.renderer) return NOT_STARTED;
+  noteIgnored(REMIXAPI_FUNCTION_CREATE_MESH, info->pNext);
+  return createMesh(info, out);
 }
 // A character that the game's shader has posed. Its triangles move, so it is named without their places. A mod's mesh cannot follow the pose.
 void markPosed(remixapi_MeshHandle h) { Lock l(g.lock); if (alive(h)) { h->posed = true; h->name = h->posedName; } }
@@ -392,6 +432,8 @@ remixapi_ErrorCode REMIXAPI_CALL DestroyMesh(remixapi_MeshHandle h) {
   if (!g.renderer) return NOT_STARTED;
   if (!alive(h)) return BAD_ARGS;
   g.drawn.erase(std::remove_if(g.drawn.begin(), g.drawn.end(), [&](const DrawnInstance& d) { return d.mesh == h; }), g.drawn.end());
+  for (auto it = g.culled.begin(); it != g.culled.end();) if (it->second.instance.mesh == h) it = g.culled.erase(it); else ++it;
+  for (auto& [key, part] : h->parts) for (Mesh* m : { part.solid, part.rest }) if (m) g.renderer->destroyMesh(m);
   g.renderer->destroyMesh(h->gpu); g.meshes.erase(h->hash); g.live.erase(h); delete h;
   return OK;
 }
@@ -685,6 +727,93 @@ float detailSize(float scale) {
   return kSizes[g.detailStep];
 }
 
+// Divides a cutout for the texture that it shows. Returns null when that is not worth it, or not done yet.
+const CutoutParts* partsOf(remixapi_MeshHandle_T& mesh, const remixapi_MaterialHandle_T& m, uint32_t ref, int& budget) {
+  const auto t = g.textures.find(m.albedoTex); if (t == g.textures.end() || t->second->opacity.empty() || mesh.posed || mesh.materials.size() != 1 || mesh.gpu->triangles < 16 || mesh.gpu->triangles > 60000 || m.uvRotation != 0 || m.scrollRate != 0 || m.albedo[3] < 1) return nullptr;
+  const float what[5] = { m.uvScale[0], m.uvScale[1], m.uvOffset[0], m.uvOffset[1], float(ref) }; const uint64_t key = XXH3_64bits_withSeed(what, sizeof(what), m.albedoTex + t->second->version * 0x9e3779b97f4a7c15ull);
+  if (auto it = mesh.parts.find(key); it != mesh.parts.end()) return it->second.solid && it->second.solid->ready && (!it->second.rest || it->second.rest->ready) ? &it->second : nullptr;
+  if (budget <= 0 || mesh.parts.size() >= 4) return nullptr;
+  std::vector<Vertex> v; std::vector<uint32_t> order, solid, rest; if (!g.renderer->readMesh(*mesh.gpu, v, order)) return nullptr;
+  budget -= int(order.size() / 3); const auto& opacity = t->second->opacity;
+  for (size_t i = 0; i + 2 < order.size(); i += 3) {
+    float lo[2] = { 1e30f, 1e30f }, hi[2] = { -1e30f, -1e30f }; bool faint = false;
+    for (size_t k = 0; k < 3; ++k) { const Vertex& c = v[order[i + k]]; faint |= c.color >> 24 != 255; for (int a = 0; a < 2; ++a) { const float x = c.uv[a] * m.uvScale[a] + m.uvOffset[a]; lo[a] = std::min(lo[a], x); hi[a] = std::max(hi[a], x); } }
+    uint8_t least = 255, most = 0; bool inside = !faint; int from[2], to[2];
+    for (int a = 0; a < 2 && inside; ++a) { inside = std::fabs(lo[a]) < 1e5f && std::fabs(hi[a]) < 1e5f; if (!inside) break; from[a] = int(std::floor(lo[a] * kOpacityParts)); to[a] = std::min(int(std::floor(hi[a] * kOpacityParts)), from[a] + int(kOpacityParts) - 1); inside = (a ? m.wrapV : m.wrapU) == 1 || (lo[a] >= 0 && hi[a] <= 1); }
+    if (inside) for (int y = from[1]; y <= to[1]; ++y) for (int x = from[0]; x <= to[0]; ++x) { const int n = int(kOpacityParts); const auto& part = opacity[size_t(((y % n + n) % n) * n + (x % n + n) % n)]; least = std::min(least, part[0]); most = std::max(most, part[1]); }
+    if (inside && most < ref) continue;
+    auto& to_ = inside && least > ref ? solid : rest; to_.insert(to_.end(), &order[i], &order[i] + 3);
+  }
+  CutoutParts& out = mesh.parts[key]; if (solid.size() * 4 < order.size()) return nullptr;   // most of it needs the look anyway
+  auto make = [&](std::vector<uint32_t>& part) -> Mesh* { if (part.empty()) return nullptr; std::vector<uint32_t> place(v.size(), ~0u); std::vector<Vertex> own; for (uint32_t& i : part) { if (place[i] == ~0u) { place[i] = uint32_t(own.size()); own.push_back(v[i]); } i = place[i]; } return g.renderer->createMesh(own, part, { { 0, uint32_t(own.size()), 0, uint32_t(part.size()) } }); };
+  out.solid = make(solid); out.rest = make(rest); return nullptr;
+}
+
+const remixapi_MaterialHandle_T* firstMaterial(const DrawnInstance& d) { return d.overrideMaterial ? d.overrideMaterial : !d.mesh->materials.empty() && alive(d.mesh->materials[0]) ? d.mesh->materials[0] : nullptr; }
+
+// Whether the camera sees some of the box around an object. The box is taken a little smaller, because games are not exact either.
+bool isInView(const DrawnInstance& d, const float* viewProj) {
+  const Box& b = d.mesh->gpu->bounds; int beyond[5] = {};
+  for (int corner = 0; corner < 8; ++corner) {
+    float p[3], w[3], c[4]; for (int k = 0; k < 3; ++k) { const float middle = (b.lo[k] + b.hi[k]) / 2, half = (b.hi[k] - b.lo[k]) * 0.4f; p[k] = middle + (corner >> k & 1 ? half : -half); }
+    for (int r = 0; r < 3; ++r) w[r] = d.transform[r][0] * p[0] + d.transform[r][1] * p[1] + d.transform[r][2] * p[2] + d.transform[r][3];
+    for (int k = 0; k < 4; ++k) c[k] = w[0] * viewProj[k] + w[1] * viewProj[4 + k] + w[2] * viewProj[8 + k] + viewProj[12 + k];
+    beyond[0] += c[0] > c[3]; beyond[1] += c[0] < -c[3]; beyond[2] += c[1] > c[3]; beyond[3] += c[1] < -c[3]; beyond[4] += c[3] <= 0;
+  }
+  return std::none_of(std::begin(beyond), std::end(beyond), [](int n) { return n == 8; });
+}
+
+// Objects with a marked texture stay when the game leaves them out because they are not in view. They still cast shadows and show in mirrors.
+// One that is in view and not drawn is really gone.
+void keepCulled(const float* viewProj) {
+  const auto it = g.textureSets.find("rtx.antiCulling.antiCullingTextures"); if (it == g.textureSets.end() || it->second.empty()) { g.culled.clear(); return; }
+  if (g.cameraCut) g.culled.clear();
+  for (const DrawnInstance& d : g.drawn) {
+    const auto* m = firstMaterial(d); if (!m || !it->second.count(m->albedoTex) || d.mesh->posed) continue;
+    int32_t place[12]; for (int i = 0; i < 12; ++i) place[i] = int32_t(std::lround(std::clamp(double(d.transform[i / 4][i % 4]) * 64, -2e9, 2e9)));
+    const uint64_t name = XXH3_64bits_withSeed(place, sizeof(place), d.mesh->hash); if (g.culled.size() < 10000 || g.culled.count(name)) g.culled[name] = { d, g.frame };
+  }
+  for (auto kept = g.culled.begin(); kept != g.culled.end();) {
+    DrawnInstance& d = kept->second.instance; if (kept->second.seen == g.frame) { ++kept; continue; }
+    if (g.frame - kept->second.seen > 3600 || (d.overrideMaterial && !alive(d.overrideMaterial)) || isInView(d, viewProj)) { kept = g.culled.erase(kept); continue; }
+    std::memcpy(d.previous, d.transform, sizeof(d.previous)); g.drawn.push_back(d); ++kept;
+  }
+}
+
+// Particles that rise from the objects with a marked texture. They start at their full size and shrink to nothing, as in Remix's own preset.
+void emitParticles(const float* camToWorld, float seconds) {
+  const auto it = g.textureSets.find("rtx.particleEmitterTextures"); if (it == g.textureSets.end() || it->second.empty()) { g.emitters.clear(); return; }
+  constexpr size_t kMost = 400; const Options& o = g.opt; const float unit = o.sceneScale, life = std::clamp(o.particleLife, 0.05f, 30.0f); seconds = std::min(seconds, 0.1f);
+  auto random = [] { g.random = g.random * 1664525u + 1013904223u; return float(g.random >> 8) / 16777216.0f; };
+  if (!alive(g.particleMesh)) {
+    remixapi_HardcodedVertex v[4]{}; static const uint32_t quad[6] = { 0, 1, 2, 0, 2, 3 }; for (int i = 0; i < 4; ++i) { const float x = i == 1 || i == 2 ? 1.0f : 0.0f, y = i >= 2 ? 1.0f : 0.0f; v[i].position[0] = x - 0.5f; v[i].position[1] = y - 0.5f; v[i].texcoord[0] = x; v[i].texcoord[1] = 1 - y; v[i].color = 0xffffffff; }
+    remixapi_MeshInfoSurfaceTriangles part{}; part.vertices_values = v; part.vertices_count = 4; part.indices_values = quad; part.indices_count = 6; remixapi_MeshInfo info{}; info.sType = REMIXAPI_STRUCT_TYPE_MESH_INFO; info.hash = 0x7061727469636c65ull; info.surfaces_values = &part; info.surfaces_count = 1;
+    if (createMesh(&info, &g.particleMesh) != OK) { g.particleMesh = nullptr; return; }
+  }
+  std::unordered_map<const remixapi_MaterialHandle_T*, std::vector<const DrawnInstance*>> from;
+  for (const DrawnInstance& d : g.drawn) if (const auto* m = firstMaterial(d); m && it->second.count(m->albedoTex) && !d.mesh->spots.empty()) from[m].push_back(&d);
+  std::vector<DrawnInstance> all; const float down = -o.particleGravity * unit;
+  for (auto e = g.emitters.begin(); e != g.emitters.end();) if (!alive(e->first)) e = g.emitters.erase(e); else ++e;
+  for (auto& [m, objects] : from) {
+    auto& e = g.emitters[m]; e.owed = std::min(e.owed + std::max(o.particleRate, 0.0f) * seconds, float(kMost));
+    for (; e.owed >= 1 && e.particles.size() < kMost; e.owed -= 1) {
+      const DrawnInstance& d = *objects[size_t(random() * float(objects.size())) % objects.size()]; const auto& s = d.mesh->spots[size_t(random() * float(d.mesh->spots.size())) % d.mesh->spots.size()];
+      State::Particle p{}; float n[3]; for (int r = 0; r < 3; ++r) { p.place[r] = d.transform[r][0] * s[0] + d.transform[r][1] * s[1] + d.transform[r][2] * s[2] + d.transform[r][3]; n[r] = d.transform[r][0] * s[3] + d.transform[r][1] * s[4] + d.transform[r][2] * s[5]; }
+      normalize(n); for (int r = 0; r < 3; ++r) p.speed[r] = n[r] * o.particleSpeed * unit; p.life = life; e.particles.push_back(p);
+    }
+  }
+  for (auto& [m, e] : g.emitters) {
+    for (auto& p : e.particles) { p.age += seconds; p.speed[o.zUp ? 2 : 1] += down * seconds; for (int k = 0; k < 3; ++k) p.place[k] += p.speed[k] * seconds; }
+    e.particles.erase(std::remove_if(e.particles.begin(), e.particles.end(), [](const auto& p) { return p.age >= p.life; }), e.particles.end());
+    for (const auto& p : e.particles) {
+      DrawnInstance d{}; d.mesh = g.particleMesh; d.category = REMIXAPI_INSTANCE_CATEGORY_BIT_PARTICLE; d.doubleSided = true; d.overrideMaterial = const_cast<remixapi_MaterialHandle>(m); const float size = std::max(o.particleSize * unit * (1 - p.age / p.life), 1e-6f);
+      for (int r = 0; r < 3; ++r) { for (int k = 0; k < 3; ++k) d.transform[r][k] = camToWorld[k * 4 + r] * size; d.transform[r][3] = p.place[r]; }
+      std::memcpy(d.previous, d.transform, sizeof(d.previous)); all.push_back(d);
+    }
+  }
+  g.drawn.insert(g.drawn.end(), all.begin(), all.end());
+}
+
 remixapi_ErrorCode renderFrame() {
   ScopedCpuProfileZoneN("Trace the frame");
   const Options& o = g.opt;
@@ -722,6 +851,7 @@ remixapi_ErrorCode renderFrame() {
   auto four = [](float (&to)[4], float a, float b, float c, float d) { to[0] = a; to[1] = b; to[2] = c; to[3] = d; };
   four(f.lens, o.postFx && o.aberration ? std::max(o.aberrationAmount, 0.0f) : 0.0f, o.aberrationMiddle, o.postFx && o.vignette ? std::max(o.vignetteStrength, 0.0f) : 0.0f, o.vignetteRadius);
   four(f.glow, o.vignetteSoftness, o.bloom ? std::max(o.bloomStrength, 0.0f) : 0.0f, o.bloomThreshold, std::max(o.fireflies, 0.0f));
+  f.detail[3] = o.postFx && o.motionBlur ? uint32_t(std::clamp(o.exposureFraction, 0.0f, 1.0f) * 1e6f) : 0;
   four(f.surface, o.roughnessScale, o.roughnessBias, o.metallicScale, o.metallicBias); four(f.surface2, o.albedoScale, o.albedoBias, o.viewDistanceMode ? std::max(o.viewDistance, 1e-3f) : 0.0f, std::clamp(o.rouletteMax, 0.0f, 1.0f));
   f.modes[0] = (o.directLight ? kModeDirect : 0u) | (o.bounces ? kModeIndirect : 0u) | (o.roulette ? kModeRoulette : 0u) | (o.whiteMaterial ? kModeWhite : 0u);
   f.modes[1] = uint32_t(std::max(o.debugView, 0)); f.modes[2] = uint32_t(std::clamp(o.minBounces, 0, 15)); f.modes[3] = in.height / 4 * uint32_t(1u << std::clamp(o.bloomSteps, 1, 8)) / 64 / 4 + 2;
@@ -739,10 +869,20 @@ remixapi_ErrorCode renderFrame() {
       s.lights.push_back(b);
     }
   }
+  keepCulled(viewProj); emitParticles(f.camToWorld, elapsed);
   if (!g.havePrev || g.cameraCut) f.counts[3] |= kFlagReset;
   g.havePrev = true; g.cameraCut = false;
 
-  for (auto& [h, l] : g.lights) if (!l->distant) in.lights.push_back(l->light);
+  const auto& unwanted = g.textureSets["rtx.ignoreLights"];
+  for (auto& [h, l] : g.lights) if (!l->distant && !unwanted.count(h)) in.lights.push_back(l->light);
+  // A light of the game with a falloff shines from its place. At the distance where the game halves it, it is as bright as the same light from far away.
+  for (const State::GameLight& a : g.gameLights) if (a.place[3] != 0) {
+    GpuLight l{}; l.shapeDir[3] = -2; std::memcpy(l.posRadius, a.place, 12); const float c0 = std::max(a.falloff[0], 0.0f), c1 = std::max(a.falloff[1], 0.0f), c2 = std::max(a.falloff[2], 0.0f), room = std::max(2 - c0, 0.1f);
+    float d = 0; for (int k = 0; k < 3; ++k) d += (a.place[k] - f.camToWorld[12 + k]) * (a.place[k] - f.camToWorld[12 + k]); d = std::sqrt(d);
+    const float reach = c2 > 1e-12f ? (-c1 + std::sqrt(c1 * c1 + 4 * c2 * room)) / (2 * c2) : c1 > 1e-12f ? room / c1 : std::max(d, 1e-3f), size = std::max(reach * 0.02f, 1e-5f); l.posRadius[3] = size;
+    for (int k = 0; k < 3; ++k) l.radianceType[k] = std::max(a.color[k], 0.0f) * o.fallbackLightRadiance[k] * 0.5f * (reach / size) * (reach / size);
+    in.lights.push_back(l);
+  }
   size_t added = modLights.size(); in.lights.insert(in.lights.end(), modLights.begin(), modLights.end());
   if (const auto& marked = g.textureSets["rtx.lightConverter"]; !marked.empty() && o.effectLight > 0) { // the desktop's "Add Light to Textures": a small ball of light in the middle of the object
     for (const DrawnInstance& d : g.drawn) {
@@ -754,7 +894,10 @@ remixapi_ErrorCode renderFrame() {
     }
   }
   f.counts[0] = uint32_t(in.lights.size());
-  for (auto& [h, l] : g.lights) if (l->distant) in.lights.push_back(l->light);
+  for (auto& [h, l] : g.lights) if (l->distant && !unwanted.count(h)) in.lights.push_back(l->light);
+  for (const State::GameLight& a : g.gameLights) if (a.place[3] == 0) {
+    GpuLight l{}; for (int k = 0; k < 3; ++k) { l.dir[k] = -a.place[k]; l.radianceType[k] = std::max(a.color[k], 0.0f) * o.fallbackLightRadiance[k]; } normalize(l.dir); l.dir[3] = std::cos(o.fallbackLightAngle * 0.00872664626f); l.radianceType[3] = 3; in.lights.push_back(l);
+  }
   if (o.fallbackLightMode == 2 || (o.fallbackLightMode == 1 && in.lights.size() == added)) {
     GpuLight l{}; std::memcpy(l.dir, o.fallbackLightDirection, 12); normalize(l.dir); l.dir[3] = std::cos(o.fallbackLightAngle * 0.00872664626f);
     std::memcpy(l.radianceType, o.fallbackLightRadiance, 12); l.radianceType[3] = 3; if (o.fallbackLightMode == 1) in.fallbackLight = int(in.lights.size()); in.lights.push_back(l);
@@ -766,9 +909,11 @@ remixapi_ErrorCode renderFrame() {
   const float seconds = std::chrono::duration<float>(std::chrono::steady_clock::now() - epoch).count();
   std::map<std::tuple<const void*, uint32_t, uint32_t, bool>, uint32_t> materialIds;
   const uint32_t skip = REMIXAPI_INSTANCE_CATEGORY_BIT_IGNORE | REMIXAPI_INSTANCE_CATEGORY_BIT_HIDDEN;
+  int cutoutBudget = 20000;                                            // triangles that may be divided in one frame
+  uint32_t paint = 0;                                                  // layers of a terrain, in the order that the game drew them
   for (const DrawnInstance& d : g.drawn) {
     if ((d.category & skip) || !d.mesh->gpu->ready) continue;
-    const uint32_t first = uint32_t(in.surfaces.size()); bool opaque = true, additive = false, sky = d.category & REMIXAPI_INSTANCE_CATEGORY_BIT_SKY, drop = false;
+    const uint32_t first = uint32_t(in.surfaces.size()); bool opaque = true, additive = false, sky = d.category & REMIXAPI_INSTANCE_CATEGORY_BIT_SKY, drop = false; const CutoutParts* parts = nullptr; bool hair = d.category & REMIXAPI_INSTANCE_CATEGORY_BIT_HAIR_CARDS, terrain = false;
     // Particles, beams and decals cast no shadow. The player's own model shows in reflections and shadows, and not to the eye.
     bool eyeOnly = d.category & (REMIXAPI_INSTANCE_CATEGORY_BIT_PARTICLE | REMIXAPI_INSTANCE_CATEGORY_BIT_BEAM), player = d.category & (REMIXAPI_INSTANCE_CATEGORY_BIT_THIRD_PERSON_PLAYER_MODEL | REMIXAPI_INSTANCE_CATEGORY_BIT_THIRD_PERSON_PLAYER_BODY);
     bool decal = d.category & (REMIXAPI_INSTANCE_CATEGORY_BIT_DECAL_STATIC | REMIXAPI_INSTANCE_CATEGORY_BIT_DECAL_DYNAMIC | REMIXAPI_INSTANCE_CATEGORY_BIT_DECAL_SINGLE_OFFSET);
@@ -792,12 +937,19 @@ remixapi_ErrorCode renderFrame() {
       if (test == 0) { drop = true; break; }
       uint32_t mode = blend == 6 || blend == 1 ? kAlphaAdditive : blend >= 0 ? kAlphaBlend : (test == 4 || test == 6) ? kAlphaTest : kAlphaOpaque;
       if (mode == kAlphaBlend && (d.category & REMIXAPI_INSTANCE_CATEGORY_BIT_ALPHA_BLEND_TO_CUTOUT)) { mode = kAlphaTest; ref = 128; }
+      hair |= tagged("rtx.hairCardTextures", tex); if (hair && mode == kAlphaBlend) { mode = kAlphaTest; ref = 128; }   // strands with an edge, seen from both sides
       if ((d.category & REMIXAPI_INSTANCE_CATEGORY_BIT_IGNORE_ALPHA_CHANNEL) || tagged("rtx.ignoreAlphaOnTextures", m->albedoTex)) mode = kAlphaOpaque;
       if (hidden) { mode = kAlphaTest; ref = 1000; }
+      const bool painted = mode == kAlphaBlend && ((d.category & REMIXAPI_INSTANCE_CATEGORY_BIT_TERRAIN) || tagged("rtx.terrainTextures", tex)); terrain |= painted;
+      const uint32_t look = (painted ? uint32_t(kMatGround) : 0u) | ((d.category & REMIXAPI_INSTANCE_CATEGORY_BIT_HEX_TILING) || tagged("rtx.hexTilingTextures", tex) ? uint32_t(kMatHexTiling) : 0u)
+        | ((d.category & REMIXAPI_INSTANCE_CATEGORY_BIT_ANIMATED_WATER) || tagged("rtx.animatedWaterTextures", tex) ? uint32_t(kMatWater) : 0u);
+      const auto screen = tagged("rtx.raytracedRenderTargetTextures", tex) ? g.screens.find(tex) : g.screens.end(); const bool isScreen = screen != g.screens.end();
+      in.tagged |= look != 0 || isScreen;
+      if (isScreen) mode = kAlphaOpaque;
       opaque &= mode == kAlphaOpaque; additive |= mode == kAlphaAdditive;
       bool baked = o.ignoreBakedVertexColor || tagged("rtx.ignoreBakedLightingTextures", m->albedoTex) || (d.category & REMIXAPI_INSTANCE_CATEGORY_BIT_IGNORE_BAKED_LIGHTING) || (d.hasBlend && d.blend.isVertexColorBakedLighting);
       const bool premultiplied = o.premultipliedAlpha && mode == kAlphaBlend && !replaced && d.hasBlend && d.blend.srcColorBlendFactor == VK_BLEND_FACTOR_ONE;
-      auto [it, fresh] = materialIds.try_emplace({ m, mode | (premultiplied ? uint32_t(kMatPremultiplied) : 0u) | (unlit ? uint32_t(kMatUnlit) : 0u) | (tagged("rtx.glowTextures", tex) ? uint32_t(kMatGlow) : 0u), ref, baked }, uint32_t(in.materials.size()));
+      auto [it, fresh] = materialIds.try_emplace({ m, mode | look | (isScreen ? uint32_t(kMatScreen) : 0u) | ((d.category & REMIXAPI_INSTANCE_CATEGORY_BIT_IGNORE_MOTION_BLUR) || tagged("rtx.postfx.motionBlurMaskOutTextures", tex) ? uint32_t(kMatSharp) : 0u) | (premultiplied ? uint32_t(kMatPremultiplied) : 0u) | (unlit ? uint32_t(kMatUnlit) : 0u) | (tagged("rtx.glowTextures", tex) ? uint32_t(kMatGlow) : 0u), ref, baked }, uint32_t(in.materials.size()));
       if (fresh) {
         remixapi_MaterialHandle_T changed; if (replaced) { changed = *m; applyMod(changed, *replaced, textureBudget); m = &changed; }
         GpuMaterial gm{}; std::memcpy(gm.albedo, m->albedo, 16); std::memcpy(gm.tint, m->tint, 12); std::memcpy(gm.emissive, m->emissive, 12); gm.emissive[3] = m->emissiveIntensity;
@@ -808,22 +960,33 @@ remixapi_ErrorCode renderFrame() {
         const float r0[4] = { c * m->uvScale[0], -sn * m->uvScale[1], std::fmod(m->uvOffset[0] + scroll * std::cos(m->scrollAngle * deg), 1024.0f), 0 };
         const float r1[4] = { sn * m->uvScale[0], c * m->uvScale[1], std::fmod(m->uvOffset[1] + scroll * std::sin(m->scrollAngle * deg), 1024.0f), 0 };
         std::memcpy(gm.uvRow0, r0, 16); std::memcpy(gm.uvRow1, r1, 16);
+        if (isScreen) { std::memcpy(gm.albedo, &screen->second[0], 16); std::memcpy(gm.tint, &screen->second[4], 16); std::memcpy(gm.emissive, &screen->second[8], 16); gm.texAlbedo = gm.texEmissive = kNoTexture; }
+        gm.seconds = std::fmod(seconds, 3600.0f); gm.hexCells = 1 / std::clamp(o.hexCell, 0.02f, 50.0f);
         in.materials.push_back(gm);
       }
       const SurfaceRange& r = d.mesh->gpu->surfaces[s]; const Mesh& b = *d.mesh->gpu;
       uint64_t va = b.vertexBase + uint64_t(r.firstVertex) * b.vertexStep, ia = b.indexBase + uint64_t(r.firstIndex) * b.indexStep;
+      if (mode == kAlphaTest && !hidden && s == 0 && !(d.category & REMIXAPI_INSTANCE_CATEGORY_BIT_IGNORE_OPACITY_MICROMAP) && !tagged("rtx.opacityMicromapIgnoreTextures", tex)) parts = partsOf(*d.mesh, *m, ref, cutoutBudget);
       GpuSurface gs{}; gs.vertices[0] = uint32_t(va); gs.vertices[1] = uint32_t(va >> 32); gs.indices[0] = uint32_t(ia); gs.indices[1] = uint32_t(ia >> 32); gs.material = it->second;
       std::memcpy(gs.prev, d.previous, sizeof(gs.prev)); in.surfaces.push_back(gs);
     }
     if (drop) { in.surfaces.resize(first); continue; }
+    const size_t before = in.instances.size();
     InstanceInput i{}; i.mesh = d.mesh->gpu; i.firstSurface = first; std::memcpy(i.transform, d.transform, sizeof(i.transform));
-    i.mask = sky ? kMaskSky : additive ? kMaskAdditive : opaque ? kMaskWorld | kMaskNumos | kMaskEye : kMaskWorld | kMaskEye; i.opaque = opaque; i.doubleSided = d.doubleSided || sky || additive;
+    i.mask = sky ? kMaskSky : additive ? kMaskAdditive : opaque ? kMaskWorld | kMaskNumos | kMaskEye : kMaskWorld | kMaskEye; i.opaque = opaque; i.doubleSided = d.doubleSided || sky || additive || hair;
     if (!sky && !additive) {
-      if (eyeOnly || decal) i.mask = kMaskEye; else if (player) i.mask &= ~uint32_t(kMaskEye);
-      if (decal) for (int row = 0; row < 3; ++row) { for (int k = 0; k < 4; ++k) i.transform[row][k] *= 0.999f; i.transform[row][3] += 0.001f * f.camToWorld[12 + row]; } // a little closer to the eye, so that it wins over the wall it lies on
+      if (eyeOnly || decal || terrain) i.mask = kMaskEye; else if (player) i.mask &= ~uint32_t(kMaskEye);
+      if (decal || terrain) { const float nearer = 0.001f + (terrain ? 2e-5f * float(paint++ % 64) : 0.0f); for (int row = 0; row < 3; ++row) { for (int k = 0; k < 4; ++k) i.transform[row][k] *= 1 - nearer; i.transform[row][3] += nearer * f.camToWorld[12 + row]; } } // a little closer to the eye, so that it wins over the wall it lies on
     }
     if (sky) f.counts[3] |= kFlagHasSky; else if (additive) f.counts[3] |= kFlagHasAdditive;
     in.instances.push_back(i);
+    if (parts && !sky && !additive) {                                  // the solid part needs no look at the texture
+      in.instances.resize(before); const GpuSurface own = in.surfaces[first]; in.surfaces.resize(first);
+      for (Mesh* part : { parts->solid, parts->rest }) if (part) {
+        GpuSurface gs = own; const uint64_t va = part->vertexBase, ia = part->indexBase; gs.vertices[0] = uint32_t(va); gs.vertices[1] = uint32_t(va >> 32); gs.indices[0] = uint32_t(ia); gs.indices[1] = uint32_t(ia >> 32);
+        InstanceInput n = i; n.mesh = part; n.firstSurface = uint32_t(in.surfaces.size()); if (part == parts->solid) { n.opaque = true; if (n.mask & kMaskWorld) n.mask |= kMaskNumos; } in.surfaces.push_back(gs); in.instances.push_back(n);
+      }
+    }
   }
   g.stats.instances = uint32_t(in.instances.size()); g.stats.surfaces = uint32_t(in.surfaces.size());
   if (g.renderer->render(in)) return OK;
@@ -974,13 +1137,17 @@ std::string presentError() { Lock l(g.lock); return g.failure; }
 // The next Startup() asks less of the GPU: a smaller picture in smaller jobs, and the second time also the simple sky.
 void askLessOfGpu() { Lock l(g.lock); ++g.care; }
 // The next Startup() traces with a compute shader. That is another way through the driver, so what went wrong before counts less.
+// The lights that the game's shaders use in this frame. place[3] is 0 for a light from far away, and place then points at it.
+void setGameLights(const std::vector<std::array<float, 10>>& lights) { Lock l(g.lock); g.gameLights.clear(); for (const auto& a : lights) { State::GameLight n; std::memcpy(&n, a.data(), sizeof(n)); g.gameLights.push_back(n); } }
+// The camera behind a picture that the game draws and then shows on an object: its place, and the steps to the right, up and ahead.
+void setScreenCamera(uint64_t picture, const float* camera) { Lock l(g.lock); std::memcpy(g.screens[picture].data(), camera, 48); }
 void leaveRayHardware() { Lock l(g.lock); Renderer::leaveRayHardware(); g.care = std::min(g.care, 1u); }
 void markPosedMesh(remixapi_MeshHandle h) { markPosed(h); }
 // The number of the frame that Present() has just started, if its picture will need the details of the game's own. Otherwise 0.
 // A frame whose details the rays draw needs no such picture.
 uint64_t frameWithoutDetail() {
   Lock l(g.lock);
-  return g.renderer && g.opt.fullDetail && !g.opt.debugView && !g.renderer->submittedDetail() ? g.renderer->submittedFrame() : 0;
+  return g.renderer && g.opt.fullDetail && !g.opt.debugView && g.renderer->submittedDetail() < g.outWidth * 0.99f * std::min(1.0f, 1080.0f / float(std::max(std::min(g.outWidth, g.outHeight), 1u))) ? g.renderer->submittedFrame() : 0;
 }
 // The game's own picture cannot be used for the details.
 void detailWithoutPicture() { Lock l(g.lock); g.detailWithoutPicture = true; }

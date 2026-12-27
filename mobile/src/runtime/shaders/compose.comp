@@ -28,6 +28,7 @@ vec3 sceneColor(ivec2 p) {
   vec3 a = imageLoad(inAlbedo, p).rgb;
   return (FROM_PONG != 0 ? imageLoad(pong, p).rgb : imageLoad(ping, p).rgb) * a * a + base;
 }
+#define COLOR_AT sceneColor
 #include "finish.glsl"
 // Numbers as in Remix's debug view menu (debug_view_indices.h).
 bool debugView(ivec2 p, out vec3 c) {
@@ -59,6 +60,7 @@ void main() {
     if (surface) atomicAdd(pixels[at + 2u], uint(middle * 1024.0));
     atomicAdd(pixels[at + 3u], uint(middle * 1024.0));
   }
+  c = motionBlur(c, p, 1.0);
   vec2 middle = (vec2(p) + 0.5) / vec2(F.size.xy) * 2.0 - 1.0;
   if (F.lens.x > 0.0) { ivec2 last = ivec2(F.size.xy) - 1; vec4 bent = lensSpread(middle); c.r = sceneColor(clamp(ivec2(bent.xy), ivec2(0), last)).r; c.b = sceneColor(clamp(ivec2(bent.zw), ivec2(0), last)).b; }
   c = finish(c, middle, p);

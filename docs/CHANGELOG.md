@@ -30,6 +30,19 @@ Entry format:
 
 ## 2026-12-27
 
+### Remix Plus Mobile 0.8.7: every texture category of the desktop, and settings for each emulator core
+The Textures page now has all 27 categories of the desktop menu, and each does something on a phone. An emulator with cores shares one app between many games, so tags and switches of one core also reached the others.
+- New categories: Lightmap, Ignore Lights, World Space UI Background, Hair Cards, Hide Texture Repetition, Terrain, Water, Anti-Culling, Motion Blur Mask-Out, Opacity Micromap Ignore, Raytraced Render Target, Particle Emitters and Smooth Normals.
+- Motion blur, and the lights that a game gives its shaders, are new and off by default. Two of the categories need them.
+- Phones have no opacity micromaps. The solid parts of a cutout now go to the hardware as solid instead, and the tag leaves a texture out of that.
+- The code for the marked surfaces is in shader variants of its own, built when a game first needs them.
+- A change of the resolution, by the player or by the load control, no longer costs quality. It threw away the light of the frames before and hid the finished picture. The light is now carried over, and the picture stays until the next one is ready. In a test scene, 2512 instead of 18474 color values were visibly off in the first frame after a change.
+- The detail pass in half of the screen's size switched off the sharpening with the game's own picture, so it looked worse than no detail pass. Both work together now: 39.6 instead of 31.3 dB from the pass in full size in test scene `textures`, and 31.1 instead of 28.5 dB in `shapes`.
+- A core's tags and switches are saved to `remix_mobile.<core>.conf`, and apply while that core is loaded.
+- Checked with a test scene for each category, not in a game or on a phone yet.
+- Options (mobile): added `mobile.gameLights` (off), `rtx.postfx.enableMotionBlur` (off on mobile), `rtx.postfx.exposureFraction`, `rtx.hexTiling.cellSize`, and `rtx.particles.globalPreset.spawnRatePerSecond`, `.maxParticleLife`, `.maxSpawnSize`, `.initialVelocityFromNormal` and `.gravityForce`.
+- Docs: [TextureTags.md](../mobile/docs/TextureTags.md)
+
 ### Remix Plus Mobile 0.8.6: faster on phones with ray tracing hardware, fewer GPU resets, and more RetroArch cores
 A phone with an Adreno 750 needed 82 ms for a frame, reset its GPU four times in a PSP game, and ray tracing was then switched off. On hardware, nothing lowered the load: the resolution did not adapt, and a second pass traced the surfaces for the whole screen, up to 1080 lines, also after a reset. Not confirmed on that phone yet.
 - The resolution adapts to the GPU's speed with ray tracing hardware too. The detail pass starts off, grows while there is time, and goes first when there is none. While it is off, the game's own picture sharpens the traced one, as without hardware.
