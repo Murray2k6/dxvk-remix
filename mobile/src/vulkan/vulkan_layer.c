@@ -251,11 +251,13 @@ static VKAPI_ATTR VkResult VKAPI_CALL createDevice(VkPhysicalDevice gpu, const V
   const PFN_vkGetDeviceProcAddr next = link->u.pLayerInfo->pfnNextGetDeviceProcAddr;
   const PFN_vkCreateDevice create = (PFN_vkCreateDevice)nextInstance(instance, "vkCreateDevice");
   if (!create) {
+    LOG("no way to create a Vulkan device, instance %s", instance ? "known" : "unknown");
     return VK_ERROR_INITIALIZATION_FAILED;
   }
   link->u.pLayerInfo = link->u.pLayerInfo->pNext;
   const VkResult result = create(gpu, info, allocator, device);
   if (result != VK_SUCCESS) {
+    LOG("the driver did not create a Vulkan device (%d)", (int)result);
     return result;
   }
   int kept = 0;
