@@ -117,7 +117,7 @@ struct NumosSky::Instance {
   std::unique_ptr<Renderer> renderer;
   uint32_t passIndex[SkyPassCount] = {};
   GpuHandle environment = 0, shadow = 0, ping = 0, pong = 0, albedo = 0, base = 0, normal[2] = {}, depth = 0;
-  uint32_t width = 0, height = 0, frame = 0, lastCut = 1;
+  uint32_t width = 0, height = 0, frame = 0, lastCut = 1; uint64_t recording = 0; VkCommandBuffer cmd = VK_NULL_HANDLE;
   bool imported = false, hazeV3 = false;
   float prevView[16], prevProjection[16];
   Camera camera{};
@@ -128,7 +128,7 @@ struct NumosSky::Instance {
   Instance(VkPhysicalDevice phys, VkDevice dev, bool traced, const std::set<uint32_t>& wanted, const std::atomic<bool>& stop) : passes(wanted) {
     wantPasses(passes);
     vulkan::VulkanGpuCreateInfo ci;
-    ci.physicalDevice = phys; ci.device = dev; ci.framesInFlight = 1; ci.rayQuerySupported = traced;
+    ci.physicalDevice = phys; ci.device = dev; ci.framesInFlight = 2; ci.rayQuerySupported = traced;
     { std::lock_guard<std::mutex> l(g_cacheLock); if (!g_cachePath.empty()) { ci.pipelineCacheData = readFile(g_cachePath); } }
     const size_t oldSize = ci.pipelineCacheData.size();
     gpu = std::make_unique<vulkan::VulkanGpu>(ci); gate = std::make_unique<Gate>(*gpu, passes);
@@ -303,7 +303,8 @@ void NumosSky::giveUp(const char* why) { m_reason = why; logf("the Numos sky sto
 
 bool NumosSky::begin(VkCommandBuffer cmd, const SkyInput& input, const SkyImages& images, SkyOutput& output) try {
   Instance& i = *m_current;
-  i.gpu->beginFrame(cmd, ++i.frame);
+  ++i.frame; i.cmd = cmd;
+  i.gpu->beginFrame(cmd, ++i.recording);
   if (!i.imported || m_imagesChanged) {
     for (GpuHandle h : { i.environment, i.shadow, i.ping, i.pong, i.albedo, i.base, i.normal[0], i.normal[1] }) {
       if (h) {
@@ -404,9 +405,14 @@ bool NumosSky::begin(VkCommandBuffer cmd, const SkyInput& input, const SkyImages
   return false;
 }
 
-void NumosSky::finish(uint32_t normalIndex, bool lightInPong) try {
+void NumosSky::finish(VkCommandBuffer cmd, uint32_t normalIndex, bool lightInPong) try {
   Instance& i = *m_current;
   i.args.lightInPong = lightInPong;
+  // The backend keeps what it uses per frame, so the second command buffer counts as a frame of its own.
+  if (cmd != i.cmd) {
+    i.gpu->endFrame();
+    i.gpu->beginFrame(cmd, ++i.recording);
+  }
   std::array<Binding, kSlots> slots = i.bindings();
   slots[SKY_NORMAL].resource = i.normal[normalIndex];
   i.dispatch(sky_depth, i.width, i.height, slots);

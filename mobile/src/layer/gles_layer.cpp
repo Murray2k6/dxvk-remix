@@ -36,7 +36,7 @@
 #include <GLES2/gl2ext.h>
 
 constexpr const char* kWrapperVersion = "0.7.8";
-namespace rpm { void logf(const char* fmt, ...) __attribute__((format(printf, 1, 2))); void markPosedMesh(remixapi_MeshHandle mesh); bool canPresentWithin(uint32_t milliseconds); }
+namespace rpm { void logf(const char* fmt, ...) __attribute__((format(printf, 1, 2))); void markPosedMesh(remixapi_MeshHandle mesh); bool canPresentWithin(uint32_t milliseconds); std::string presentError(); void askLessOfGpu(); }
 namespace rpm { uint64_t frameWithoutDetail(); }
 using rpm::logf;
 
@@ -194,6 +194,7 @@ uint64_t g_gameFrames = 0, g_androidFrames = 0, g_tracedFrames = 0; std::string 
 struct SceneTarget { GLuint fbo = 0; GLint area[4] = {}; } g_target; size_t g_lastRecords = 0;
 uint64_t g_frame = 1; bool g_injected = false, g_configLoaded = false; EGLint g_surfaceW = 0, g_surfaceH = 0;
 Stats g_lastTotals, g_lastFrame; uint32_t g_traced = 0, g_tracedNow = 0; bool g_cutNext = false; std::string g_problem; bool g_havePicture = false, g_preparing = false;
+int g_gpuFailures = 0; std::string g_gpuFailure;                             // how often the GPU gave up in this run, and what it said last
 
 Context& ctx() {
   if (!t_ctx) { Lock l(g_lock); t_ctx = &g_contexts[GLR(eglGetCurrentContext) ? GLR(eglGetCurrentContext)() : EGL_NO_CONTEXT]; }
@@ -1047,6 +1048,21 @@ bool showPicture(Context& c) {
   return true;
 }
 
+// The GPU gave up on a frame. Its driver gives nothing back after that, so ray tracing starts again from nothing and asks less of the GPU.
+void restartAfterFailure() {
+  constexpr int kTries = 4;
+  remixapi_MobileStats s{}; s.structSize = sizeof(s); remixapi_mobile_GetStats(&s); remixapi_MobileCaps caps{}; caps.structSize = sizeof(caps); remixapi_mobile_GetCaps(&caps); char at[480];
+  std::snprintf(at, sizeof(at), " at %u x %u with %u objects, %.0f MB, %.0f ms, %s", s.tracedWidth, s.tracedHeight, s.instances, double(s.deviceMemoryBytes) / 1048576, double(s.gpuMilliseconds), caps.deviceName);
+  g_gpuFailure = rpm::presentError() + at; ++g_gpuFailures; logf("the GPU gave up, %d of %d: %s", g_gpuFailures, kTries, g_gpuFailure.c_str());
+  g_remix.Shutdown(); g_meshes.clear(); g_remixTextures.clear(); g_materials.clear(); g_wanted.clear(); g_havePicture = false; g_preparing = true; g_cutNext = true;
+  if (g_gpuFailures < kTries) {
+    rpm::askLessOfGpu(); remixapi_StartupInfo start{}; start.sType = REMIXAPI_STRUCT_TYPE_STARTUP_INFO;
+    if (g_remix.Startup(&start) == REMIXAPI_ERROR_CODE_SUCCESS) return;
+  }
+  g_problem = "The GPU gave up on ray tracing " + std::to_string(g_gpuFailures) + (g_gpuFailures == 1 ? " time" : " times") + ", so it is off until the game starts again. Copy the report in the Remix Plus app and send it, it says why.";
+  logf("ray tracing is off"); g_state = kOff; g_preparing = false;
+}
+
 void submitScene(Context& c) {
   ScopedCpuProfileZoneN("Hand over the scene");
   float view[16], proj[16], viewProj[16]; double inverse[16]; bool cut;
@@ -1120,7 +1136,7 @@ void submitScene(Context& c) {
   remixapi_mobile_SetOutputSize(uint32_t(g_surfaceW), uint32_t(g_surfaceH));
   auto e = g_remix.Present(nullptr);
   for (auto m : temporary) g_remix.DestroyMesh(m);
-  if (e != REMIXAPI_ERROR_CODE_SUCCESS) { g_problem = "The GPU stopped answering, so ray tracing is off. Restart the game to try again."; logf("Present failed (0x%X), ray tracing is off", unsigned(e)); g_remix.Shutdown(); g_meshes.clear(); g_remixTextures.clear(); g_materials.clear(); g_state = kOff; g_havePicture = g_preparing = false; return; }
+  if (e != REMIXAPI_ERROR_CODE_SUCCESS) { restartAfterFailure(); return; }
 
   keepDetail(c); g_havePicture = showPicture(c); if (g_havePicture) g_preparing = false;
 }
@@ -1309,7 +1325,8 @@ std::string reportText() {
   if (g_state == kOff) line("problem: %s", g_problem.empty() ? "switched off in the settings file" : g_problem.c_str());
   line("frames: %llu by the game, %llu by Android's windows, %llu traced", static_cast<unsigned long long>(g_gameFrames), static_cast<unsigned long long>(g_androidFrames), static_cast<unsigned long long>(g_tracedFrames));
   if (!g_glName.empty()) line("OpenGL: %s", g_glName.c_str());
-  if (g_fromVulkan) line("the game asked for Vulkan and was sent to OpenGL ES");
+  if (g_gpuFailures) line("the GPU gave up %d times, the last time: %s", g_gpuFailures, g_gpuFailure.c_str());
+  if (g_fromVulkan) line("%s", "the game asked for Vulkan and was sent to OpenGL ES");
   if (rpm::isTranslated()) line("runs through a translator, %d calls caught", g_caught);
   if (g_state == kRunning) {
     remixapi_MobileStats s{}; s.structSize = sizeof(s); remixapi_mobile_GetStats(&s); remixapi_MobileCaps caps{}; caps.structSize = sizeof(caps); remixapi_mobile_GetCaps(&caps);

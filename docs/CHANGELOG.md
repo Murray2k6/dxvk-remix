@@ -30,6 +30,12 @@ Entry format:
 
 ## 2026-12-27
 
+### Remix Plus Mobile 0.7.8: a GPU that gives up no longer ends ray tracing
+A player's phone showed "The GPU stopped answering" in a block world. The whole picture went to the GPU as one job, at a resolution that was only lowered after a frame had finished, and the first failure turned ray tracing off without a word about its reason. Now a slow or unknown GPU gets the picture in up to 64 jobs, GPUs without ray tracing hardware start with a small picture and grow from there, and after a failure ray tracing starts again with less to do, up to three times. The report says which call failed, at which size, and on which GPU.
+- Options: none. A frame that takes less than 60 ms still is one job, so no graphics preset changes it.
+- Not confirmed on that phone yet.
+- Commits: the commit that adds this entry.
+
 ### Remix Plus Mobile 0.7.8: games with both Vulkan and OpenGL ES use OpenGL ES
 Unity games pick Vulkan on newer phones, where the wrapper never loaded, so nothing changed in them. A small Vulkan layer now goes into the game as well and answers Unity and PPSSPP that there is no Vulkan. A game that has nothing else gets Vulkan back on its third start. Tracing games that draw only with Vulkan is not part of this.
 - Options: none. Not a quality setting, so no graphics preset changes it.
