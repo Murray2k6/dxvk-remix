@@ -12,7 +12,7 @@ def prepare(game, backend="0 (OPENGL)"):                                        
 def turn(sideways): sh(f'settings put system accelerometer_rotation 0; settings put system user_rotation {int(sideways)}'); time.sleep(2)
 def play(game, seconds):                                         # opens the PSP game, also in a PPSSPP that runs already
     print(sh(f'am start -n {game}/org.ppsspp.ppsspp.PpssppActivity --es org.ppsspp.ppsspp.Shortcuts /sdcard/Android/data/{game}/files/PSP/GAME/BEACH/EBOOT.PBP')); time.sleep(seconds)
-prepare(FIRST); turn(True); play(FIRST, 45); shot('before'); sh(f'am force-stop {FIRST}'); turn(False)
+prepare(FIRST, '3 (VULKAN)'); turn(True); play(FIRST, 45); shot('before'); print('WITHOUT REMIX', log('Vulkan|G3D|SYSTEM')[:3500]); sh(f'am force-stop {FIRST}'); turn(False)
 
 sh(f'am start -n {APP}/.MainActivity'); time.sleep(8); shot('app')
 w, h = map(int, sh('wm size').split()[-1].split('x'))
@@ -30,5 +30,5 @@ text = log('RemixMobile|AndroidRuntime|F/DEBUG|F/libc|ANR in'); k = text.find('F
 traced = re.findall(r'frame \d+: (\d+) traced', text); print('TRACED', traced)
 report = sh(f'cat /data/data/{APP}/shared_prefs/reports.xml'); [print('REPORT', l) for l in report.replace('&#10;', '\n').split('\n')]
 turn(False); sh(f'am start -n {APP}/.MainActivity'); time.sleep(8); find('PPSSPP Remix.*'); time.sleep(1); shot('app-report')
-print('GOT VULKAN', re.findall(r'asked for Vulkan.*', text), sh(f'ls -la /data/data/{COPY}/ | grep remix; settings get global gpu_debug_layers'))
+print('WITH REMIX', log('Vulkan|G3D')[:5000]); print('GOT VULKAN', re.findall(r'asked for Vulkan.*', text), sh(f'ls -la /data/data/{COPY}/ | grep remix; settings get global gpu_debug_layers'))
 sys.exit(k >= 0 or 'shaders are ready' not in text or 'reading the game through' not in text or not any(int(x) for x in traced))   # a crash, or no ray tracing
