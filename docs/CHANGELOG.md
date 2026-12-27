@@ -30,6 +30,11 @@ Entry format:
 
 ## 2026-12-27
 
+### Remix Plus Mobile 0.8.4: the traced picture of a Vulkan game stays when the GPU is slow
+A frame that the GPU has no time for keeps the last traced picture. For Vulkan games that picture was dropped in such frames, so a slow GPU switched between the traced and the plain picture, and mostly showed the plain one.
+- Options: none.
+- Commits: the commit that adds this entry.
+
 ### Remix Plus Mobile 0.8.3: Vulkan games that start quickly no longer stay black in PC emulators
 In a PC emulator, a small game could make its Vulkan instance before the wrapper had caught its calls. The wrapper then refused to create the device. Such a game is traced now, and one that even has its device already plays without ray tracing. Checked in LDPlayer 14 with Shell Beach on Vulkan and OpenGL ES, and with PPSSPP on Vulkan.
 - Options: none.
