@@ -45,6 +45,7 @@ layout(set = 0, binding = 0, std140) uniform Frame {
   uvec4 soft;        // the same for the upper tree: its first link, its nodes, and the table of textures
   uvec4 detail;      // width and height of the picture in full detail, and where it begins in the output (0: none); w: the motion blur, a share of the way between two frames, in 1/1000000
   uvec4 pick;        // the pixel whose material is asked for, and where the answer goes in the output (0: nothing is asked)
+  vec4 jitter;       // by how much each ray misses the middle of its pixel (for GSR 2), how much larger the pixels of the screen are, and the near plane that GSR 2 is told
   uvec4 before;      // width and height of the last frame, when it was traced in another size (0: it was not)
 } F;
 

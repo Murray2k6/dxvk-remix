@@ -29,10 +29,18 @@ The four main tags are World, UI (`rtx.uiTextures`), Sky (`rtx.skyBoxTextures`) 
 | Ignore Alpha Channel | `rtx.ignoreAlphaOnTextures` | Is solid. |
 | Ignore Baked Lighting | `rtx.ignoreBakedLightingTextures` | The colors of its vertices are ignored. |
 
+## One draw with many textures
+
+Some games put all blocks on one sheet and draw a whole piece of the world at once. With `mobile.blockTextures`, each picture of the sheet has a name of its own. A picture with a tag is cut out of that draw, and gets an object of its own. The tag then acts on it alone.
+
+## UI in the scene
+
+What is tagged as UI is left to the game when it comes after the scene, as a display does. The game's own drawing then lies on top. In the middle of the scene, the traced picture would cover it. So it is traced there with its own colors, like World Space UI.
+
 ## Opacity Micromap Ignore
 
 Phones have no opacity micromaps, which tell the hardware which parts of a cutout are solid. Instead, a cutout's triangles are divided by what its texture shows on them. Those that are solid all over go to the hardware as solid, and no ray has to look at the texture there. The picture is the same. A texture with this tag is left out of that, which helps if holes in it are missing.
 
 ## Pictures that the game draws
 
-A picture that a game draws itself has no content to make a name from. Its name comes from its number, size and format. It stays the same as long as the game creates its textures in the same order.
+A picture that a game draws itself has no content to make a name from. Its name comes from its number, size and format. It stays the same as long as the game creates its textures in the same order. One that the game has drawn once and then left alone for a second gets the name of its content, which is the same in every run.

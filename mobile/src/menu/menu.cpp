@@ -161,8 +161,16 @@ void qualityPage() {
   gap(6);
   if (slider("Resolution", format("%.0f%%", double(shownValue("Resolution", scale) * 100)), 0.1f, 1, 0.05f, scale, true)) set("rtx.resolutionScale", scale);
   if (const Stats s = g_host->stats(); scale < 0.99f && std::min(s.width, s.height) == 240) note("This game draws a small picture. It is traced with 240 lines while the GPU keeps up.");
-  if (toggle("Full detail at low resolution", flag("mobile.fullDetail"))) set("mobile.fullDetail", !flag("mobile.fullDetail"));
-  note(g_host->stats().hardware || !flag("mobile.skipRaster") ? "Only the light has the low resolution. Textures and edges stay sharp." : "Has no effect while the game's own 3D draw is skipped, because the details come from there."); gap(4);
+  const int upscaler = int(number("mobile.upscaler"));
+  if (!upscaler) {
+    if (toggle("Full detail at low resolution", flag("mobile.fullDetail"))) set("mobile.fullDetail", !flag("mobile.fullDetail"));
+    note(g_host->stats().hardware || !flag("mobile.skipRaster") ? "Only the light has the low resolution. Textures and edges stay sharp." : "Has no effect while the game's own 3D draw is skipped, because the details come from there."); gap(4);
+  }
+  static const char* const upscalers[3] = { "Automatic", "Snapdragon GSR 1", "Snapdragon GSR 2" };
+  if (int k = options("Upscaler", upscalers, 3, upscaler); k >= 0) set("mobile.upscaler", k);
+  static const char* const about[3] = { "Rays or the game's own picture give the details that a low resolution leaves out.", "Enlarges the traced picture and sharpens its edges. The cheapest one. Fine details need a higher resolution.",
+    "Collects details over several frames, and smooths edges. It needs a moment after a cut, and more memory." };
+  note(about[std::clamp(upscaler, 0, 2)]); gap(4);
   if (slider("Light bounces", format("%.0f", double(bounces)), 0, 4, 1, bounces)) set("rtx.pathMaxBounces", int(bounces));
   if (slider("Rays per pixel", format("%.0f", double(samples)), 1, 8, 1, samples)) set("mobile.samplesPerPixel", int(samples));
   if (slider("Noise filter", passes < 1 ? "Off" : format("%.0f", double(passes)), 0, 5, 1, passes)) set("mobile.denoisePasses", int(passes));

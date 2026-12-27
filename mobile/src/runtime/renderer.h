@@ -13,6 +13,7 @@
 #include <vulkan/vulkan.h>
 #include "bvh.h"
 #include "numos_sky.h"
+#include "upscaler.h"
 
 namespace rpm {
 
@@ -63,6 +64,7 @@ struct GpuFrame {
   uint32_t tables[4], soft[4];           // without ray tracing hardware: where things begin in the scene buffer
   uint32_t detail[4];                    // the picture in full detail: its size, and where it begins in the output
   uint32_t pick[4];                      // the pixel whose material is asked for, and where the answer goes
+  float jitter[4];                       // see common.glsl
   uint32_t before[4];                    // the traced size of the last frame, when it was another one
 };
 static_assert(sizeof(GpuSurface) == 80 && sizeof(GpuMaterial) == 128 && sizeof(GpuLight) == 96, "std430 layouts");
@@ -80,6 +82,7 @@ struct FrameInput {
   uint32_t width, height, denoisePasses;
   uint32_t detailWidth = 0, detailHeight = 0; // the size in which surfaces are drawn once more, with the light of the traced picture (0: not)
   bool sync;
+  bool upscale = false, still = false;   // Snapdragon GSR 2 makes the picture of the size detailWidth x detailHeight. still: the camera has not moved
   bool pick = false; uint32_t pickX = 0, pickY = 0;   // asks which material the eye sees at this pixel
   bool tagged = false;                   // some material needs the larger version of the shaders
   uint32_t care = 0;                     // how often this GPU gave up before: the more, the smaller the jobs it gets
@@ -137,6 +140,9 @@ public:
   // Returns whether the frame that asked for a pixel's material is done. The answer is the material's number in that frame plus one.
   // It is 0 when nothing is there.
   bool picked(uint64_t frame, uint32_t& material) const { material = m_picked; return m_pickedFrame == frame; }
+  // Whether Snapdragon GSR 2 can be used. The first call starts to build its shaders.
+  bool upscalerReady(bool wait);
+  bool upscalerSupported();
   bool buildingTagged() const { return m_taggedBuild != nullptr; }      // the shaders for marked surfaces are on their way
   uint32_t submittedDetail() const { return m_pending.detailWidth; }   // the width in which rays draw the surfaces of that frame once more, or 0
   void buildGently() { m_gentle = true; }                               // for a GPU that gave up: one tree after the other, and simple ones
@@ -201,6 +207,7 @@ private:
   bool m_gentle = false;
   bool m_soft = false, m_images = true; Arena m_scene, m_texels; uint32_t m_tablesAt = 0, m_tablesWords = 0; Buffer m_screen; std::vector<uint32_t> m_textureTable; bool m_full = false;
   uint32_t m_width = 0, m_height = 0; VkDeviceSize m_outputBytes[2] = {}; bool m_resized = false;
+  std::unique_ptr<Upscaler> m_upscaler; bool m_wasUpscaled = false;
   std::unique_ptr<NumosSky> m_sky; Image m_environment, m_cloudShadow; float m_radianceScale = 1, m_pendingScale = 1; Meter m_meter;
   Image m_light, m_albedo, m_base, m_normal[2], m_motion, m_history[2], m_ping, m_pong; bool m_imagesNew = false;
   Image m_oldNormal, m_oldHistory; Buffer m_oldScreen; uint32_t m_oldWidth = 0, m_oldHeight = 0;   // the light of the last frame, when that had another size

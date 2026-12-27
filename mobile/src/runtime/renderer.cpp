@@ -542,7 +542,7 @@ void Renderer::shutdown() {
     finishFrame();
     vkDeviceWaitIdle(m_dev);
     profile::endGpu();
-    m_build.reset(); m_taggedBuild.reset(); m_sky.reset(); destroyImage(m_environment); destroyImage(m_cloudShadow);
+    m_build.reset(); m_taggedBuild.reset(); m_upscaler.reset(); m_sky.reset(); destroyImage(m_environment); destroyImage(m_cloudShadow);
     for (Upload& u : m_uploads) destroyBuffer(u.staging);
     m_uploads.clear();
     for (Image* i : { &m_light, &m_albedo, &m_base, &m_normal[0], &m_normal[1], &m_motion, &m_history[0], &m_history[1], &m_ping, &m_pong }) destroyImage(*i);
@@ -1112,6 +1112,17 @@ bool Renderer::submitPiece(bool bindSet) {
   return true;
 }
 
+bool Renderer::upscalerSupported() {
+  if (!m_upscaler && m_images) {
+    m_upscaler = std::make_unique<Upscaler>(m_phys, m_dev, m_setLayout, m_soft);
+  }
+  return m_upscaler && m_upscaler->supported();
+}
+
+bool Renderer::upscalerReady(bool wait) {
+  return upscalerSupported() && m_upscaler->ready(wait);
+}
+
 // In how many jobs to trace the picture, so that none takes long. One, once the GPU has shown that it is fast enough.
 uint32_t Renderer::piecesFor(const FrameInput& in) const {
   // The screen is drawn by the same GPU, and it only gets a turn between two jobs.
@@ -1125,6 +1136,15 @@ uint32_t Renderer::piecesFor(const FrameInput& in) const {
 bool Renderer::render(FrameInput& in) {
   ScopedCpuProfileZoneN("Record the frame");
   if (!m_pipelinesReady || m_lost || !resize(in.width, in.height)) return false;
+  if (in.upscale) {
+    Upscaler::Frame u{ in.width, in.height, in.detailWidth, in.detailHeight };
+    if (!m_upscaler->resize(u)) {                                     // no memory for its images
+      in.upscale = false;
+      in.detailWidth = in.detailHeight = 0;
+      in.frame.jitter[0] = in.frame.jitter[1] = 0;
+      in.frame.jitter[2] = 1;
+    }
+  }
   // The light meter's sums follow the pixels, and then two pictures of a quarter of the size for the bloom, then the one in full detail,
   // and the answer to a pick. The other buffer holds the picture that is on the screen.
   const VkDeviceSize bytes = VkDeviceSize(in.width) * in.height * 4 + kMeterBytes + VkDeviceSize((in.width + 3) / 4) * ((in.height + 3) / 4) * 16 + VkDeviceSize(in.detailWidth) * in.detailHeight * 4 + 4;
@@ -1203,7 +1223,7 @@ bool Renderer::render(FrameInput& in) {
     barrier(C, VK_ACCESS_SHADER_WRITE_BIT, C, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
     return pieces == 1 || submitPiece();
   };
-  const bool tagged = in.tagged && readyTagged(detailAt != 0, in.sync);
+  const bool tagged = in.tagged && readyTagged(detailAt != 0 && !in.upscale, in.sync);
   if (!trace(tagged ? m_taggedTrace : m_trace, false, in.width, in.height)) return false;
   { ScopedGpuProfileZone(m_cmd, "Denoise over time"); dispatch(m_temporal); }
   uint32_t passes = std::min<uint32_t>(in.denoisePasses, uint32_t(m_atrous.size()));
@@ -1218,7 +1238,13 @@ bool Renderer::render(FrameInput& in) {
   vkCmdFillBuffer(m_cmd, m_output[m_next & 1].handle, VkDeviceSize(in.width) * in.height * 4, kMeterBytes, 0);
   barrier(VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, C, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
   { ScopedGpuProfileZone(m_cmd, "Compose"); dispatch(m_compose[passes & 1]); }
-  if (detailAt && !trace((tagged ? m_taggedDetail : m_detail)[passes & 1], true, in.detailWidth, in.detailHeight)) return false;
+  if (in.upscale && detailAt) {
+    ScopedGpuProfileZone(m_cmd, "Snapdragon GSR 2");
+    Upscaler::Frame u{ in.width, in.height, in.detailWidth, in.detailHeight, { in.frame.jitter[0], in.frame.jitter[1] }, std::fabs(1 / in.frame.projXY[0]), in.still, !m_wasUpscaled || (in.frame.counts[3] & kFlagReset) != 0, (passes & 1) != 0 };
+    m_upscaler->record(m_cmd, m_sets[m_next & 1], u);
+  }
+  m_wasUpscaled = in.upscale && detailAt;
+  if (detailAt && !in.upscale && !trace((tagged ? m_taggedDetail : m_detail)[passes & 1], true, in.detailWidth, in.detailHeight)) return false;
   barrier(C, VK_ACCESS_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_HOST_BIT, VK_ACCESS_HOST_READ_BIT);
   if (m_queries) vkCmdWriteTimestamp(m_cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, m_queries, 1);
   if (!check(vkEndCommandBuffer(m_cmd), "vkEndCommandBuffer")) return false;

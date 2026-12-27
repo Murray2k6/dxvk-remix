@@ -1,6 +1,7 @@
 // Small scenes for single texture categories. usage: category_demo lightmap|terrain|culled|ball|screen|light|cutout|moving|tiles FRAMES OUT.ppm
 // REMIX_DEMO_SET="FRAME KEY VALUE" changes a setting of the ray tracer before that frame.
 // REMIX_DEMO_PACE=MILLISECONDS waits after each frame but the last two.
+// REMIX_DEMO_SHEET=1 puts the ground and the objects on one sheet of 4 x 4 pictures and into one draw, as games with blocks do.
 #define _GNU_SOURCE
 #include <dlfcn.h>
 #include <remix_mobile.h>
@@ -124,6 +125,11 @@ int main(int argc, char** argv) {
     quad(p[0], p[1], p[2], p[3]);
   }
   if (!terrain && !culled && !ball && !screen && !cutout) { const float block[4][3] = { { -0.4f, 0, -5 }, { 0.4f, 0, -5 }, { 0.4f, 0.8f, -5 }, { -0.4f, 0.8f, -5 } }; quad(block[0], block[1], block[2], block[3]); }
+  const int sheet = getenv("REMIX_DEMO_SHEET") != 0;
+  for (int i = 0; sheet && i < count; ++i) {                                // picture 0 for the ground, 5 for the rest
+    vertices[i][3] = (vertices[i][3] + (i < first ? 0 : 1)) / 4;
+    vertices[i][4] = (vertices[i][4] + (i < first ? 0 : 1)) / 4;
+  }
   glGenBuffers(1, &unit);
   glBindBuffer(GL_ARRAY_BUFFER, unit);
   glBufferData(GL_ARRAY_BUFFER, count * (GLsizeiptr)sizeof(vertices[0]), vertices, GL_STATIC_DRAW);
@@ -132,6 +138,20 @@ int main(int argc, char** argv) {
     glVertexAttribPointer(i, i ? 2 : 3, GL_FLOAT, GL_FALSE, sizeof(vertices[0]), (void*)(size_t)(i ? 4 + i * 8 : 0));
   }
   const GLuint ground = makeTexture(!strcmp(argv[1], "tiles") ? 2 : 0, 170, 60, 50, 255), light = makeTexture(2, 0, 0, 0, 255), other = terrain ? makeTexture(1, 60, 170, 70, 0) : cutout ? makeTexture(3, 200, 180, 90, 0) : makeTexture(0, 200, 180, 90, 255);
+  GLuint both = 0;
+  if (sheet) {
+    static unsigned char pixels[64 * 64 * 4];
+    for (int i = 0; i < 64 * 64; ++i) {
+      const int gold = i % 64 >= 16 && i / 64 >= 16;
+      const unsigned char c[4] = { gold ? 200 : 170, gold ? 180 : 60, gold ? 90 : 50, 255 };
+      memcpy(pixels + i * 4, c, 4);
+    }
+    glGenTextures(1, &both);
+    glBindTexture(GL_TEXTURE_2D, both);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 64, 64, 0, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+  }
   glEnable(GL_DEPTH_TEST);
   glDepthFunc(GL_LEQUAL);
   GLuint picture = 0, target = 0, depth = 0;
@@ -173,12 +193,12 @@ int main(int argc, char** argv) {
       g_fromSide = 0;
     }
     glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
-    draw(0, first, ground, light);
+    draw(0, sheet ? count : first, sheet ? both : ground, light);
     if (terrain) {
       glEnable(GL_BLEND);
       glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
     }
-    if (!culled || i < frames / 2) draw(first, (screen ? last : count) - first, other, light);  // later, the game finds that the slab is out of view
+    if (!sheet && (!culled || i < frames / 2)) draw(first, (screen ? last : count) - first, other, light);  // later, the game finds that the slab is out of view
     if (screen) draw(last, count - last, picture, light);
     glDisable(GL_BLEND);
     if (i == frames - 1) {

@@ -32,6 +32,8 @@ code is under two licenses, and each file's header says which applies:
   `mobile/third_party/imgui/LICENSE.txt`), and a subset of the Roboto Medium font (Apache License 2.0,
   `mobile/third_party/Roboto-LICENSE.txt`). Both are in `ThirdPartyLicenses.txt`.
   Its shaders include Remix's `hex_tiling.h` by NVIDIA, unmodified (MIT).
+  Its upscalers are Snapdragon Game Super Resolution 1 and 2 by Qualcomm Innovation Center, unmodified (BSD 3-Clause,
+  `mobile/third_party/gsr/LICENSE`, in `ThirdPartyLicenses.txt`).
   It also builds in NUMOS with its night sky data and xxHash, both unmodified, bcdec by Sergii Kudlai
   (`mobile/third_party/bcdec/bcdec.h`, MIT) and stb_image by Sean Barrett (`include/stb/stb_image.h`, public domain), which read the textures
   of mods. The app shows all notices under "Licences".

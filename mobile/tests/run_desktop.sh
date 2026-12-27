@@ -6,6 +6,7 @@ build=$1 out=$2 frames=${3:-40}
 mkdir -p "$out"
 export EGL_PLATFORM=${EGL_PLATFORM:-surfaceless}
 printf 'rtx.resolutionScale = 1.0\nmobile.syncPresent = True\n%b' "$EXTRA_CONF" > "$out/remix_mobile.conf"
+rm -f "$out"/remix_last_run "$out"/*/remix_last_run   # a run after trouble with the GPU starts smaller
 [ -n "$SKIP_API" ] || "$build/api_test" "$out/api.ppm"
 # A second window in the same program, Android's own or a web view, must not change the picture. The demo checks that nothing leaks the other way.
 for name in RenderThread WebThread; do
@@ -28,7 +29,7 @@ if cmp -s "$out/paced.ppm" "$out/unity-raster.ppm"; then echo "nothing was trace
 # Every box has a texture that arrives in another way, or a shader that flips, turns or seems to cut it. Each must keep its hue, and the
 # bright and dark corners must stay where the game's own picture has them.
 # The GPU gives up twice: ray tracing comes back with nearly the same picture. When it never stops doing that, the game goes on without it.
-lost() { REMIX_MOBILE_LOSE_GPU=$1 REMIX_MOBILE_CONF="$out/remix_mobile.conf" LD_PRELOAD="$build/libRemixPlusMobilePreload.so" "$build/gles_demo" textures 40 "$2" > "$out/lost.log" 2>&1 || { cat "$out/lost.log"; exit 1; }; grep -c "the GPU gave up" "$out/lost.log" || true; }
+lost() { REMIX_MOBILE_LOSE_GPU=$1 REMIX_MOBILE_CONF="$out/remix_mobile.conf" LD_PRELOAD="$build/libRemixPlusMobilePreload.so" "$build/gles_demo" textures 40 "$2" > "$out/lost.log" 2>&1 || { cat "$out/lost.log"; exit 1; }; grep -c "the GPU gave up" "$out/lost.log" || true; rm -f "$out/remix_last_run"; }
 "$build/gles_demo" textures 40 "$out/lost-raster.ppm" > /dev/null 2>&1
 got="$(lost 0 "$out/lost-0.ppm") $(lost 10,8 "$out/lost-2.ppm") $(lost 5,5,5,5 "$out/lost-4.ppm")"; [ "$got" = "0 2 4" ] || { echo "lost GPU WRONG: gave up $got times"; exit 1; }
 python3 - "$out"/lost-0.ppm "$out"/lost-2.ppm "$out"/lost-4.ppm "$out"/lost-raster.ppm <<'PY'
@@ -53,7 +54,7 @@ echo "vulkan layer: games go to OpenGL ES, those without it get Vulkan back"
 cp "$build/libRemixPlusMobile.so" "$vk/"; printf 'rtx.resolutionScale = 1.0\nmobile.syncPresent = True\n%b' "$EXTRA_CONF" > "$vk/remix.conf"; sed 's/$/\nmobile.traceVulkan = True/' "$vk/remix.conf" > "$vk/keep.conf"
 vkgame() { VK_LAYER_PATH="$vk:/usr/share/vulkan/explicit_layer.d" VK_INSTANCE_LAYERS="$layers" REMIX_MOBILE_VULKAN_MARK="$vk/mark" REMIX_MOBILE_CONF="${conf:-$vk/remix.conf}" LD_PRELOAD="${preload:-}" "$build/vulkan_demo" 20 "$vk/$1.ppm" "$vk/$1-shown.ppm" > "$vk/$1.log" 2>&1 || { cat "$vk/$1.log"; exit 1; }; if grep -q VUID "$vk/$1.log"; then grep -m 5 VUID "$vk/$1.log"; exit 1; fi; }
 checker=$([ -n "$REMIX_MOBILE_VALIDATION" ] && echo :VK_LAYER_KHRONOS_validation || true)
-layers=${checker#:} vkgame plain; layers=VK_LAYER_remixplus_mobile$checker; vkgame traced; REMIX_DEMO_REVERSED=1 vkgame reversed; REMIX_DEMO_FLIPPED=1 vkgame flipped; REMIX_MOBILE_SOFT=1 vkgame soft; conf="$vk/keep.conf" REMIX_DEMO_ENGINE=Unity vkgame kept
+layers=${checker#:} vkgame plain; layers=VK_LAYER_remixplus_mobile$checker; vkgame traced; REMIX_DEMO_REVERSED=1 vkgame reversed; REMIX_DEMO_FLIPPED=1 vkgame flipped; REMIX_MOBILE_SOFT=1 vkgame soft; for up in 1 2; do { sed "s/resolutionScale = .*/resolutionScale = 0.5/" "$vk/remix.conf"; echo; echo "mobile.upscaler = $up"; } > "$vk/up.conf"; conf="$vk/up.conf" vkgame up$up; done; conf="$vk/keep.conf" REMIX_DEMO_ENGINE=Unity vkgame kept
 REMIX_DEMO_IMAGE=1 vkgame image; REMIX_DEMO_COMPUTE=1 vkgame bent; REMIX_DEMO_CHAIN=1 vkgame chain
 # As in a PC emulator that translates the game: no loader puts the layer in, the calls are caught in the game itself.
 (export REMIX_MOBILE_TRANSLATED=1 REMIX_TEST_VULKAN=1; preload="$build/libRemixPlusMobilePreload.so"; layers=${checker#:} vkgame caught
@@ -68,11 +69,11 @@ plain, traced = read('plain'), read('traced'); bad = []
 if far(part(plain, 0, 60, 640, 360), part(traced, 0, 60, 640, 360)) < 20: bad.append('nothing was traced')
 if (d := far(plain, read('missed'))) > 1: bad.append(f'the game that was too quick differs by {d:.1f} from itself')
 if far(part(plain, 20, 17, 200, 30), part(traced, 20, 17, 200, 30)) > 1: bad.append('the display is gone')
-for name in ('reversed', 'flipped', 'soft', 'kept', 'image', 'chain', 'caught', 'late'):
-    if (d := far(traced, read(name))) > 4: bad.append(f'{name} differs by {d:.1f}')
+for name in ('reversed', 'flipped', 'soft', 'up1', 'up2', 'kept', 'image', 'chain', 'caught', 'late'):
+    if (d := far(traced, read(name))) > (5 if name == 'up2' else 4): bad.append(f'{name} differs by {d:.1f}')   # GSR 2 is softer while the camera moves
 if far(part(traced, 140, 60, 310, 100), part(read('bent'), 140, 60, 310, 100)) < 8: bad.append('the box that a compute shader bends is not bent')
 if far(part(read('traced-shown'), 620, 100, 640, 260), part(traced, 620, 100, 640, 260)) < 5: bad.append('there is no menu button')
-print('Vulkan game: traced in 10 ways, with its display and the menu' if not bad else 'Vulkan game WRONG: ' + ', '.join(bad)); sys.exit(bool(bad))
+print('Vulkan game: traced in 12 ways, with its display and the menu' if not bad else 'Vulkan game WRONG: ' + ', '.join(bad)); sys.exit(bool(bad))
 PY
 rm -rf "$out/usd"; mkdir -p "$out/usd"; "$build/usd_test" "$(cd "$(dirname "$0")/usd" && pwd)" "$(cd "$out/usd" && pwd)"
 "$build/gles_demo" textures 24 "$out/textures-raster.ppm"
@@ -204,6 +205,17 @@ third, game = [open(f'{sys.argv[1]}/{n}.ppm', 'rb').read()[-640 * 360 * 3:] for 
 other = sum(abs(a - b) > 8 for a, b in zip(third, game)) / len(game)
 print(f'stuck GPU: the game goes on, and the third start shows it without ray tracing ({other:.1%} of the picture is other, the menu button)'); sys.exit(other > 0.02)
 PY
+# The upscalers at half of the resolution, against the full one: OpenGL ES with and without ray tracing hardware, and on a GPU that has too few storage images for GSR 2.
+upscaled() { { grep -v resolutionScale "$out/translated.conf"; echo "rtx.resolutionScale = $2"; echo "mobile.upscaler = $3"; } > "$out/up.conf"; REMIX_MOBILE_CONF="$out/up.conf" LD_PRELOAD="$build/libRemixPlusMobilePreload.so" "$build/gles_demo" shapes 40 "$out/up-$1.ppm" 2> "$out/up-$1.txt"; }
+upscaled full 1 0; upscaled gsr1 0.5 1; upscaled gsr2 0.5 2; export REMIX_MOBILE_SOFT=1; upscaled soft-full 1 0; upscaled soft-gsr2 0.5 2; export REMIX_MOBILE_SOFT=2; upscaled screen-gsr2 0.5 2; unset REMIX_MOBILE_SOFT
+grep -q "GSR 2 is ready" "$out/up-gsr2.txt"
+python3 - "$out" <<'PY'
+import math, sys
+def read(n): return open(f'{sys.argv[1]}/up-{n}.ppm', 'rb').read()[-640 * 360 * 3:]
+def close(a, b): a, b = read(a), read(b); return 10 * math.log10(65025 * len(a) / sum((x - y) ** 2 for x, y in zip(a, b)))
+found = [close('gsr1', 'full'), close('gsr2', 'full'), close('soft-gsr2', 'soft-full'), close('screen-gsr2', 'soft-full')]
+print('upscalers: GSR 1 %.1f dB, GSR 2 %.1f dB, GSR 2 without ray tracing hardware %.1f dB, GSR 1 in its place %.1f dB' % tuple(found)); sys.exit(not (found[0] > 27.5 and found[1] > 31 and found[2] > 31 and found[3] > 27))
+PY
 # A tap on the picture finds the texture there, also when the game shows its picture smaller and off the center: above the horizon, below it, and on the border.
 { sed 's/resolutionScale = 1/resolutionScale = 0.2/' "$out/core.conf"; echo "mobile.menuButton = right, 0.38"; } > "$out/pick.conf"
 { printf "2 touch 0 0.985 0.46\n3 touch 1 0.985 0.46\n40 touch 0 0.57 0.33\n41 touch 1 0.57 0.33\n"; for at in "52 0.18 0.5" "62 0.18 0.55" "72 0.03 0.95"; do set -- $at; printf "%d touch 0 %s %s\n%d touch 1 %s %s\n" $1 $2 $3 $(($1 + 1)) $2 $3; done; } > "$out/pick.script"
@@ -287,6 +299,31 @@ def read(n): return open(f'{sys.argv[1]}/change-{n}.ppm', 'rb').read()[-640 * 36
 def far(a, b): return sum(abs(p - q) > 8 for p, q in zip(a, b))
 worst = max(far(read(f'{s}-same'), read(f'{s}-{k}')) for s in range(3) for k in ('up', 'down')); shown, game = far(read('0-same'), read('waiting')), far(read('0-same'), read('game'))
 print(f'change of resolution: {worst} values differ in the first frame, {shown} while the next one is on its way, {game} without ray tracing'); sys.exit(worst > 6000 or shown > game / 10)
+PY
+# Tags on one picture of a sheet, which shares its draw with the ground: each acts on that picture, and leaves the ground alone.
+gold5=0x8EC1AB9DC2B66F17
+sheet() { REMIX_DEMO_SHEET=1 category "$@" "mobile.blockTextures = 4"; }
+sheet sheet-none ball
+for tag in uiTextures skyBoxTextures ignoreTextures worldSpaceUiTextures particleTextures decalTextures glowTextures lightConverter playerModelTextures smoothNormalsTextures; do sheet sheet-$tag ball "rtx.$tag = $gold5"; done
+category middle light "rtx.uiTextures = 0x8CFFAB42C5B72798"; category drawn-off screen; category drawn-on screen "rtx.worldSpaceUiTextures = $picture"
+python3 - "$out" <<'PY'
+import sys
+W = 640; bad = []
+def read(n): return open(f'{sys.argv[1]}/category-{n}.ppm', 'rb').read()[-W * 360 * 3:]
+def box(d, x0, y0, x1, y1): return [sum(d[(y * W + x) * 3 + k] for y in range(y0, y1) for x in range(x0, x1)) / ((x1 - x0) * (y1 - y0)) for k in range(3)]
+def need(ok, what): bad.append(what) if not ok else None
+ball, shade, ground = (270, 170, 370, 230), (240, 300, 340, 330), (420, 300, 580, 350); none = read('sheet-none')
+def gold(c): return c[0] > 60 and c[1] > 0.6 * c[0] and c[2] < 0.8 * c[1]
+def lit(d): return box(d, *shade)[0] > 0.75 * box(d, *ground)[0]
+need(gold(box(none, 270, 130, 370, 160)) and not lit(none), 'the scene')
+for tag, there, shadow in (('uiTextures', 1, 1), ('skyBoxTextures', 1, 0), ('ignoreTextures', 0, 0), ('worldSpaceUiTextures', 1, 1), ('particleTextures', 1, 0), ('decalTextures', 1, 0), ('glowTextures', 1, 1), ('playerModelTextures', 0, 1), ('smoothNormalsTextures', 1, 1)):
+    d = read('sheet-' + tag); g = box(d, *ground)
+    need(g[0] > 1.5 * g[1] and g[0] < 1.3 * box(none, *ground)[0], tag + ' reaches the ground'); need(gold(box(d, 270, 130, 370, 160)) == bool(there), tag); need(lit(d) != bool(shadow), 'the shadow with ' + tag)
+def flat(d): return max(abs(p - q) for p, q in zip(box(d, 300, 150, 340, 164), box(d, 300, 172, 340, 186)))   # over an edge between two faces
+need(flat(read('sheet-smoothNormalsTextures')) < 0.6 * flat(none), 'smoothNormalsTextures'); need(not lit(none) and lit(read('sheet-lightConverter')), 'lightConverter')
+c = box(read('middle'), 420, 300, 580, 350); need(c[0] > 100 and c[0] > 2 * c[1], 'UI in the middle of the scene')
+a, b = box(read('drawn-off'), 340, 130, 470, 200), box(read('drawn-on'), 340, 130, 470, 200); need(b[2] > 1.4 * a[2], 'a picture that the game draws')
+print('tags on a sheet: ' + ('each acts on its own picture' if not bad else 'WRONG: ' + ', '.join(bad))); sys.exit(bool(bad))
 PY
 # A quarter of the size, with and without the surfaces in full detail. Both are compared with the full size.
 for sky in 0 1 soft; do

@@ -583,8 +583,8 @@ void main() {
   if (any(greaterThanEqual(p, ivec2(F.size.xy)))) return;
   seedRng(uvec2(p), F.counts.z);
 
-  vec3 viewDir = viewRay((vec2(p) + 0.5) / vec2(F.size.xy)), o = F.camToWorld[3].xyz, d = normalize(mat3(F.camToWorld) * viewDir);
-  float viewLen = length(viewDir), cone = 2.0 * F.camera.y;
+  vec3 viewDir = viewRay((vec2(p) + 0.5 - F.jitter.xy) / vec2(F.size.xy)), o = F.camToWorld[3].xyz, d = normalize(mat3(F.camToWorld) * viewDir);
+  float viewLen = length(viewDir), cone = 2.0 * F.camera.y * F.jitter.z;
   Hit h; vec3 base; float through;
   bool hit = look(o, d, cone, h, base, through);
   answerPick(p, hit, h);
@@ -625,7 +625,7 @@ void main() {
 
   vec4 prevClip = F.prevViewProj * vec4(h.prevPos, 1.0);
   vec2 motion = vec2(1e4);
-  if (prevClip.w > 0.0) motion = (prevClip.xy / prevClip.w * vec2(0.5, -0.5) + 0.5) * vec2(F.size.xy) - (vec2(p) + 0.5);
+  if (prevClip.w > 0.0) motion = (prevClip.xy / prevClip.w * vec2(0.5, -0.5) + 0.5) * vec2(F.size.xy) - (vec2(p) + 0.5 - F.jitter.xy);
   imageStore(outLight, p, vec4(min(total / demod, vec3(1000.0)), 1.0));
   imageStore(outAlbedo, p, vec4(sqrt(demod * through), 1.0));
   imageStore(outBase, p, vec4(min(base, vec3(1000.0)), 1.0));

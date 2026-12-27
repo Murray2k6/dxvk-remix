@@ -40,6 +40,7 @@ namespace {
 struct Options {
   bool enableRaytracing = true, zUp = false, ignoreBakedVertexColor = false, syncPresent = false, profiler = false, fullDetail = true, premultipliedAlpha = false;
   int pathMaxBounces = 1, fallbackLightMode = 1, samplesPerPixel = 1, denoisePasses = 4, maxHistory = 32, blasTriangles = 250000;
+  int upscaler = 0;                                     // 0 automatic, 1 Snapdragon GSR 1, 2 Snapdragon GSR 2
   int autoResolution = 2; float autoResolutionMs = 50;   // 0 never, 1 on GPUs without ray tracing hardware, 2 always
   float resolutionScale = 0, fallbackLightAngle = 5, skyBrightness = 1, emissiveIntensity = 1, exposureBias = 0, exposure = 0.5f, vertexColorStrength = 0.6f;
   float fallbackLightDirection[3] = { -0.2f, -1, 0.4f }, fallbackLightRadiance[3] = { 1.6f, 1.8f, 2 };
@@ -81,6 +82,7 @@ struct State {
   std::vector<GameLight> gameLights; std::unordered_map<uint64_t, std::array<float, 12>> screens;   // what the wrapper found in the game's shaders and its other pictures
   std::unordered_map<uint64_t, Culled> culled;                         // with rtx.antiCulling.antiCullingTextures
   struct { int stage = 0; float x = 0, y = 0; uint64_t frame = 0, name = 0; std::vector<uint64_t> names; std::chrono::steady_clock::time_point since; } pick;   // stage: 1 asked for, 2 on the GPU, 3 answered
+  uint32_t jitterStep = 0;
   struct Particle { float place[3], speed[3], age, life; };
   struct Emitter { std::vector<Particle> particles; float owed = 0; };
   std::unordered_map<const remixapi_MaterialHandle_T*, Emitter> emitters; remixapi_MeshHandle particleMesh = nullptr; uint32_t random = 1;
@@ -183,6 +185,7 @@ template <typename F> bool withOption(const std::string& key, F&& fn) {
   RPM_OPT("rtx.fallbackLightMode", fallbackLightMode) RPM_OPT("rtx.fallbackLightAngle", fallbackLightAngle) RPM_OPT("rtx.fallbackLightDirection", fallbackLightDirection)
   RPM_OPT("rtx.fallbackLightRadiance", fallbackLightRadiance) RPM_OPT("rtx.skyBrightness", skyBrightness) RPM_OPT("rtx.emissiveIntensity", emissiveIntensity)
   RPM_OPT("rtx.tonemap.exposureBias", exposureBias) RPM_OPT("mobile.samplesPerPixel", samplesPerPixel) RPM_OPT("mobile.denoisePasses", denoisePasses)
+  RPM_OPT("mobile.upscaler", upscaler)
   RPM_OPT("mobile.autoResolution", autoResolution) RPM_OPT("mobile.autoResolutionMs", autoResolutionMs)
   RPM_OPT("mobile.maxHistory", maxHistory) RPM_OPT("mobile.blasTrianglesPerFrame", blasTriangles) RPM_OPT("mobile.syncPresent", syncPresent)
   RPM_OPT("mobile.profiler", profiler) RPM_OPT("mobile.fullDetail", fullDetail) RPM_OPT("mobile.premultipliedAlpha", premultipliedAlpha)
@@ -855,7 +858,27 @@ remixapi_ErrorCode renderFrame() {
   const float scale = adaptResolution(resolutionScale()); g.stats.tracedWidth = uint32_t(std::lround(g.outWidth * scale)); g.stats.tracedHeight = uint32_t(std::lround(g.outHeight * scale));
   in.width = std::max(16u, uint32_t(std::lround(g.outWidth * scale))); in.height = std::max(16u, uint32_t(std::lround(g.outHeight * scale)));
   // The game's surfaces in the size of the screen. A picture larger than 1080 lines gains little from more rays, and has to be copied.
-  if (const float share = o.fullDetail && scale < 0.99f && !o.debugView ? detailSize(scale) : 0.0f; share > 0) {
+  const float largest = std::min(1.0f, 1080.0f / float(std::max(std::min(g.outWidth, g.outHeight), 1u)));
+  f.jitter[2] = 1;
+  if (o.upscaler == 2 && !o.debugView && g.renderer->upscalerReady(o.syncPresent)) {
+    in.upscale = true;
+    in.detailWidth = std::max(uint32_t(std::lround(g.outWidth * largest)), in.width);
+    in.detailHeight = std::max(uint32_t(std::lround(g.outHeight * largest)), in.height);
+    // Halton's sequence, longer the more pixels of the screen one traced pixel has to fill.
+    const float larger = float(in.detailWidth) / float(in.width);
+    const uint32_t steps = std::clamp(uint32_t(std::lround(8 * larger * larger)), 8u, 64u);
+    const uint32_t step = g.jitterStep++ % steps + 1;
+    for (uint32_t k = 0; k < 2; ++k) {
+      float part = 1, sum = 0;
+      for (uint32_t i = step, base = k + 2; i; i /= base) {
+        part /= float(base);
+        sum += part * float(i % base);
+      }
+      f.jitter[k] = sum - 0.5f;
+    }
+    f.jitter[2] = 1 / larger;
+    f.jitter[3] = 0.05f;
+  } else if (const float share = o.upscaler == 0 && o.fullDetail && scale < 0.99f && !o.debugView ? detailSize(scale) : 0.0f; share > 0) {
     const float most = share * std::min(1.0f, 1080.0f / float(std::max(std::min(g.outWidth, g.outHeight), 1u))); const uint32_t w = uint32_t(std::lround(g.outWidth * most)), h = uint32_t(std::lround(g.outHeight * most));
     if (w > in.width && h > in.height) { in.detailWidth = w; in.detailHeight = h; }
   }
@@ -863,6 +886,7 @@ remixapi_ErrorCode renderFrame() {
   if (!invertAffine(&g.view[0][0], f.camToWorld)) return BAD_ARGS;
   float viewProj[16]; mul(&g.view[0][0], &g.proj[0][0], viewProj);
   std::memcpy(f.prevViewProj, g.havePrev ? g.prevViewProj : viewProj, sizeof(viewProj));
+  in.still = g.havePrev && !std::memcmp(g.prevViewProj, viewProj, sizeof(viewProj));
   std::memcpy(g.prevViewProj, viewProj, sizeof(viewProj));
   f.projXY[0] = g.proj[0][0]; f.projXY[1] = g.proj[1][1]; f.projXY[2] = g.proj[2][0]; f.projXY[3] = g.proj[2][1];
   f.camera[0] = g.proj[2][3] > 0 ? 1.0f : -1.0f; f.camera[1] = std::fabs(1.0f / g.proj[1][1]) / float(in.height);
@@ -948,7 +972,7 @@ remixapi_ErrorCode renderFrame() {
     for (size_t s = 0; s < d.mesh->materials.size() && !drop; ++s) {
       const remixapi_MaterialHandle_T* m = d.overrideMaterial ? d.overrideMaterial : alive(d.mesh->materials[s]) ? d.mesh->materials[s] : &kDefault;
       // A mesh with several surfaces keeps the others.
-      const bool hidden = tagged("rtx.ignoreTextures", m->albedoTex) || tagged("rtx.hideInstanceTextures", m->albedoTex) || tagged("rtx.uiTextures", m->albedoTex);
+      const bool hidden = tagged("rtx.ignoreTextures", m->albedoTex) || tagged("rtx.hideInstanceTextures", m->albedoTex) || (tagged("rtx.uiTextures", m->albedoTex) && !(d.category & REMIXAPI_INSTANCE_CATEGORY_BIT_WORLD_UI));
       if (hidden && d.mesh->materials.size() == 1) { drop = true; break; }
       const uint64_t tex = m->albedoTex; sky |= tagged("rtx.skyBoxTextures", tex); decal |= tagged("rtx.decalTextures", tex);
       eyeOnly |= tagged("rtx.particleTextures", tex) || tagged("rtx.beamTextures", tex) || tagged("rtx.lightConverter", tex); player |= tagged("rtx.playerModelTextures", tex) || tagged("rtx.playerModelBodyTextures", tex);
@@ -1190,7 +1214,7 @@ void markPosedMesh(remixapi_MeshHandle h) { markPosed(h); }
 // A frame whose details the rays draw needs no such picture.
 uint64_t frameWithoutDetail() {
   Lock l(g.lock);
-  return g.renderer && g.opt.fullDetail && !g.opt.debugView && g.renderer->submittedDetail() < g.outWidth * 0.99f * std::min(1.0f, 1080.0f / float(std::max(std::min(g.outWidth, g.outHeight), 1u))) ? g.renderer->submittedFrame() : 0;
+  return g.renderer && g.opt.fullDetail && g.opt.upscaler == 0 && !g.opt.debugView && g.renderer->submittedDetail() < g.outWidth * 0.99f * std::min(1.0f, 1080.0f / float(std::max(std::min(g.outWidth, g.outHeight), 1u))) ? g.renderer->submittedFrame() : 0;
 }
 // Asks what the picture shows at a place, from 0 to 1 and from the top left.
 void pickAt(float x, float y) { Lock l(g.lock); g.pick.stage = 1; g.pick.x = std::clamp(x, 0.0f, 1.0f); g.pick.y = std::clamp(y, 0.0f, 1.0f); }
@@ -1207,6 +1231,11 @@ bool picked(uint64_t& name) {
   g.pick.name = name;
   g.pick.since = std::chrono::steady_clock::now();
   return true;
+}
+// Which upscaler the wrapper has to use for the picture itself. Without what GSR 2 needs, GSR 1 stands in for it.
+int upscalerOfPicture() {
+  Lock l(g.lock);
+  return !g.renderer || g.opt.debugView ? 0 : g.opt.upscaler == 1 || (g.opt.upscaler == 2 && !g.renderer->submittedDetail()) ? 1 : 0;
 }
 // Whether the shaders for marked surfaces are being built, so that a mark does not show yet.
 bool buildingTagged() { Lock l(g.lock); return g.renderer && g.renderer->buildingTagged(); }

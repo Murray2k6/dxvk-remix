@@ -39,9 +39,9 @@
 #include <GLES3/gl32.h>
 #include <GLES2/gl2ext.h>
 
-constexpr const char* kWrapperVersion = "0.8.9";
+constexpr const char* kWrapperVersion = "0.9.0";
 namespace rpm { void logf(const char* fmt, ...) __attribute__((format(printf, 1, 2))); void markPosedMesh(remixapi_MeshHandle mesh); void setGameLights(const std::vector<std::array<float, 10>>& lights); void setScreenCamera(uint64_t picture, const float* camera); void leaveRayHardware(); bool canPresentWithin(uint32_t milliseconds); std::string presentError(); void askLessOfGpu(); bool gpuStuck(); void detailWithoutPicture(); }
-namespace rpm { uint64_t frameWithoutDetail(); bool buildingTagged(); void pickAt(float x, float y); bool picked(uint64_t& name); }
+namespace rpm { uint64_t frameWithoutDetail(); bool buildingTagged(); int upscalerOfPicture(); void pickAt(float x, float y); bool picked(uint64_t& name); }
 using rpm::logf;
 
 namespace {
@@ -122,11 +122,16 @@ struct Bytes {
 struct BufferObj { Bytes data; uint32_t version = 0; void* mapped = nullptr; size_t mapOffset = 0, mapSize = 0; GLbitfield access = 0; };
 struct Sampling { bool nearest = false, clampU = false, clampV = false; };
 // A texture that holds one small picture for each kind of block. Every picture gets a name of its own, which stays the same when it changes.
-struct Sheet { int across = 0, width = 0, height = 0; uint64_t version = 0; std::vector<uint8_t> pixels; std::unordered_map<int, uint64_t> sent; };   // sent: the content that Remix has
+// Every texture name with a tag, whatever the tag is. The version changes with them.
+std::map<std::string, std::vector<uint64_t>> g_tagsBySet;
+std::unordered_set<uint64_t> g_tagged;
+uint64_t g_tagVersion = 1;
+
+struct Sheet { std::vector<int> marked; uint64_t markedAt = 0, signature = 0; int across = 0, width = 0, height = 0; uint64_t version = 0; std::vector<uint8_t> pixels; std::unordered_map<int, uint64_t> sent; };   // sent: the content that Remix has. marked: the pictures with a tag
 struct TextureObj {
   std::shared_ptr<Sheet> sheet;                                       // with mobile.blockTextures
   Sampling sampling;
-  struct Layer { uint64_t hash = 0, sent = 0; bool failed = false; }; // what the game uploaded last, and what Remix has
+  struct Layer { uint64_t hash = 0, sent = 0, drawn = 0, content = 0; bool failed = false; }; // what the game uploaded last, and what Remix has. Of a picture that the game draws itself: when it was read last, and the name of its content then
   std::vector<Layer> layers = std::vector<Layer>(1); uint32_t width = 0, height = 0; GLenum internal = 0, target = 0; uint64_t renderedFrame = 0; bool keyed = false; uint8_t key[3] = {};   // keyed: this color stands for nothing
   uint64_t usedFrame = 0, sceneFrame = 0, shownHash = 0, shownSince = 0;              // for the menu, while its list of textures is open. sceneFrame: used by the game itself and not only by an emulator around it
 };
@@ -168,6 +173,7 @@ struct Context {
   std::unordered_map<GLuint, Fbo> fbos; bool blend = false, depthTest = false, depthMask = true, cull = false, colorMask = true; GLenum src = GL_ONE, dst = GL_ZERO, cullFace = GL_BACK, frontFace = GL_CCW;
   GLint viewport[4] = {};
   GLuint overlayProgram = 0, copyProgram = 0, overlayTexture = 0, copyFbo = 0, copyTexture = 0; GLint copySrgb = -1; GLuint copyArrayProgram = 0, copySampler = 0; GLint copyArraySrgb = -1, copyArrayLayer = -1; int overlayW = 0, overlayH = 0, copySize = 0;
+  GLuint gsrProgram = 0; GLint gsrSize = -1; bool noGsr = false;
   GLuint detailProgram = 0, detailTexture[2] = {}; GLint detailSize = -1, detailLevel = -1; int detailW[2] = {}, detailH[2] = {}; uint64_t detailFrame[2] = {}; bool noDetail = false;   // the game's own picture of a frame that is being traced
   GLuint menuProgram = 0, menuFont = 0; GLint menuScale = -1; unsigned menuFontVersion = 0;
   bool front = false; GLuint clearedFbo = 0;                          // the depth was cleared after 3D draws: a hand or weapon follows
@@ -180,7 +186,7 @@ struct SceneMesh { remixapi_MeshHandle handle = nullptr; uint64_t used = 0, born
 struct Capture { bool projected = false, placed = false; uint64_t name = 0, look = 0; GLuint buffer; uint32_t count; std::vector<remixapi_HardcodedVertex> vertices; std::vector<uint32_t> indices; };
 struct Record {
   uint64_t mesh = 0; float clip[16], world[16], viewProj[16], view[16], proj[16], modelView[16]; bool hasWorld = false, hasViewProj = false, hasViewAndProj = false, hasModelView = false;
-  uint64_t mark = 0; uint32_t triangles = 0, layer = 0; GLuint texture = 0, program = 0; Sampling sampling; float tint[4], uv[6], alphaRef = 0.5f; bool additive = false, blend = false, cutout = false, doubleSided = false, sky = false, front = false; GLenum src = GL_ONE, dst = GL_ZERO; int capture = -1; GLuint fbo = 0;
+  uint64_t mark = 0; uint32_t triangles = 0, layer = 0; GLuint texture = 0, program = 0; Sampling sampling; float tint[4], uv[6], alphaRef = 0.5f; bool additive = false, blend = false, cutout = false, doubleSided = false, sky = false, front = false, worldUi = false; GLenum src = GL_ONE, dst = GL_ZERO; int capture = -1; GLuint fbo = 0;
 };
 
 struct Config {
@@ -212,7 +218,7 @@ uint64_t g_gameFrames = 0, g_androidFrames = 0, g_tracedFrames = 0; std::string 
 // the game's display in the last frame.
 // A tap on the picture that asks for the texture there. The game may show the scene's image in any place and size, so it waits for that draw.
 struct { bool waits = false, shown = false, missed = false; float x = 0, y = 0; uint64_t since = 0; } g_pick;
-struct SceneTarget { GLuint fbo = 0; GLint area[4] = {}; } g_target; size_t g_lastRecords = 0;
+struct SceneTarget { GLuint fbo = 0; GLint area[4] = {}; } g_target; size_t g_lastRecords = 0, g_lateDraws = 0;   // g_lateDraws: 3D draws after the scene was handed over, counted while a texture is tagged as UI
 uint64_t g_frame = 1, g_listOpen = 0; bool g_injected = false, g_configLoaded = false; EGLint g_surfaceW = 0, g_surfaceH = 0;
 Stats g_lastTotals, g_lastFrame; uint32_t g_traced = 0, g_tracedNow = 0; bool g_kept = false, g_keptNow = false; bool g_cutNext = false; std::string g_problem; bool g_havePicture = false, g_preparing = false;
 bool g_heldBack = false;                                               // the last runs ended with a stuck GPU, so ray tracing starts switched off
@@ -271,12 +277,30 @@ constexpr GameSettings kGameSettings[] = {
   { "", "" }
 };
 
+void noteTags(const std::string& key, const std::string& names) {
+  const bool list = key == "rtx.ignoreLights" || key == "rtx.lightConverter" || (key.size() > 8 && !key.compare(key.size() - 8, 8, "Textures"));
+  if (!list) {
+    return;
+  }
+  auto& own = g_tagsBySet[key];
+  own.clear();
+  for (const std::string& name : split(names)) {
+    own.push_back(std::strtoull(name.c_str(), nullptr, 16));
+  }
+  g_tagged.clear();
+  for (const auto& [set, tags] : g_tagsBySet) {
+    g_tagged.insert(tags.begin(), tags.end());
+  }
+  ++g_tagVersion;
+}
+
 void readSetting(std::string s) {
   s = trim(s.substr(0, s.find('#'))); const size_t eq = s.find('=');
   if (eq == std::string::npos) return;
   const std::string k = trim(s.substr(0, eq)), v = trim(s.substr(eq + 1));
   static const std::pair<const char*, Role> roles[] = { { "mobile.matrix.world", kWorld }, { "mobile.matrix.view", kView }, { "mobile.matrix.projection", kProj }, { "mobile.matrix.modelView", kModelView }, { "mobile.matrix.viewProjection", kViewProj }, { "mobile.matrix.modelViewProjection", kMvp } };
   bool mine = setOwn(k, v);
+  noteTags(k, v);
   if (k == "mobile.albedoSamplers") { g_config.albedoSamplers = split(v); mine = true; }
   if (k == "mobile.matrix.viewport") { g_config.viewport = split(v); mine = true; }
   if (k == "mobile.materialColorNames") { g_config.materialColorNames = split(v); mine = true; }
@@ -884,18 +908,93 @@ void addMesh(SceneMesh& m, uint64_t key, const std::vector<remixapi_HardcodedVer
   m.handle = createMesh(key, vertices, indices); m.triangles = uint32_t(indices.size() / 3); for (auto& v : vertices) for (float x : v.position) m.radius = std::max(m.radius, std::fabs(x));
 }
 remixapi_MaterialHandle tileMaterial(const Record& r, const TextureObj& t, int tile);
+uint64_t tileName(const TextureObj& t, int tile);
 // One mesh for each layer that the triangles use. The first vertex of a triangle decides.
-void addLayers(uint64_t key, const std::vector<remixapi_HardcodedVertex>& vertices, const std::vector<uint32_t>& indices, const std::vector<uint32_t>& layers) {
+void addLayers(uint64_t key, const std::vector<remixapi_HardcodedVertex>& vertices, const std::vector<uint32_t>& indices, const std::vector<uint32_t>& layers, const TextureObj* t) {
   std::map<uint32_t, std::vector<uint32_t>> byLayer; for (size_t i = 0; i + 2 < indices.size(); i += 3) { auto& l = byLayer[layers[indices[i]]]; l.insert(l.end(), &indices[i], &indices[i] + 3); }
   std::vector<uint64_t> parts; std::vector<uint32_t> place(vertices.size());
   for (auto& [layer, list] : byLayer) {
     std::fill(place.begin(), place.end(), ~0u); std::vector<remixapi_HardcodedVertex> used; for (uint32_t& i : list) { if (place[i] == ~0u) { place[i] = uint32_t(used.size()); used.push_back(vertices[i]); } i = place[i]; }
-    const uint64_t part = hashValue(layer, hashValue(key, 0x6c61796572ull)); SceneMesh& m = g_meshes[part]; m.layer = layer; m.used = g_frame; if (!m.handle) addMesh(m, part, used, list); parts.push_back(part);
+    const uint64_t part = hashValue(layer, hashValue(key, 0x6c61796572ull)); if (t && g_config.smoothTextures.count(t->layers[std::min<size_t>(layer, t->layers.size() - 1)].hash)) smoothNormals(used, list);
+    SceneMesh& m = g_meshes[part]; m.layer = layer; m.used = g_frame; if (!m.handle) addMesh(m, part, used, list); parts.push_back(part);
   }
   g_meshes[key].parts = std::move(parts);
 }
 
-// One mesh with a surface and a material for each picture of the sheet that its triangles show. Triangles that show more than one keep the whole sheet.
+// One mesh with a surface and a material for each picture of the sheet in the lists. The lists are used up.
+void addTileMesh(SceneMesh& m, uint64_t key, const std::vector<remixapi_HardcodedVertex>& vertices, std::map<int, std::vector<uint32_t>>& byTile, const Record& r, const TextureObj& t) {
+  const float across = float(t.sheet->across);
+  std::vector<std::vector<remixapi_HardcodedVertex>> own;
+  own.reserve(byTile.size());
+  std::vector<remixapi_MeshInfoSurfaceTriangles> surfaces;
+  std::vector<uint32_t> place(vertices.size());
+  size_t triangles = 0;
+  m.tiles.clear();
+  for (auto& [tile, list] : byTile) {
+    std::fill(place.begin(), place.end(), ~0u);
+    auto& used = own.emplace_back();
+    for (uint32_t& i : list) {
+      if (place[i] == ~0u) {
+        place[i] = uint32_t(used.size());
+        used.push_back(vertices[i]);
+      }
+      i = place[i];
+    }
+    if (tile >= 0) {
+      for (auto& v : used) {
+        v.texcoord[0] = v.texcoord[0] * across - float(tile % t.sheet->across);
+        v.texcoord[1] = v.texcoord[1] * across - float(tile / t.sheet->across);
+      }
+    }
+    if (g_config.smoothTextures.count(tileName(t, tile))) {
+      smoothNormals(used, list);
+    }
+    remixapi_MeshInfoSurfaceTriangles s{};
+    s.vertices_values = used.data();
+    s.vertices_count = used.size();
+    s.indices_values = list.data();
+    s.indices_count = list.size();
+    s.material = tileMaterial(r, t, tile);
+    surfaces.push_back(s);
+    m.tiles.push_back(tile);
+    triangles += list.size() / 3;
+    for (auto& v : used) {
+      for (float x : v.position) {
+        m.radius = std::max(m.radius, std::fabs(x));
+      }
+    }
+  }
+  remixapi_MeshInfo i{};
+  i.sType = REMIXAPI_STRUCT_TYPE_MESH_INFO;
+  i.hash = key;
+  i.surfaces_values = surfaces.data();
+  i.surfaces_count = uint32_t(surfaces.size());
+  if (surfaces.empty() || g_remix.CreateMesh(&i, &m.handle) != REMIXAPI_ERROR_CODE_SUCCESS) {
+    m.handle = nullptr;
+    return;
+  }
+  m.triangles = uint32_t(triangles);
+}
+
+// Finds out which pictures of a sheet have a tag, when that has changed.
+void findMarked(const TextureObj& t) {
+  Sheet& s = *t.sheet;
+  if (s.markedAt == g_tagVersion) {
+    return;
+  }
+  s.markedAt = g_tagVersion;
+  s.marked.clear();
+  s.signature = 0;
+  for (int tile = -1; !g_tagged.empty() && tile < s.across * s.across; ++tile) {
+    if (const uint64_t name = tileName(t, tile); g_tagged.count(name)) {
+      s.marked.push_back(tile);
+      s.signature = hashValue(tile * 2 + int(g_config.smoothTextures.count(name)), s.signature);
+    }
+  }
+}
+
+// Divides a draw by the pictures of the sheet that its triangles show. Triangles that show more than one keep the whole sheet.
+// A picture with a tag gets a mesh of its own, because many tags are for whole objects. The others share one.
 void addTiles(SceneMesh& m, uint64_t key, const std::vector<remixapi_HardcodedVertex>& vertices, const std::vector<uint32_t>& indices, const Record& r, const TextureObj& t) {
   const float across = float(t.sheet->across); std::map<int, std::vector<uint32_t>> byTile;
   for (size_t i = 0; i + 2 < indices.size(); i += 3) {
@@ -903,15 +1002,32 @@ void addTiles(SceneMesh& m, uint64_t key, const std::vector<remixapi_HardcodedVe
     for (int k = 0; k < 2; ++k) { at[k] = 0; for (size_t j = 0; j < 3; ++j) at[k] += vertices[indices[i + j]].texcoord[k] * across / 3; tile[k] = int(std::floor(at[k])); for (size_t j = 0; j < 3; ++j) fits &= std::fabs(vertices[indices[i + j]].texcoord[k] * across - float(tile[k]) - 0.5f) < 0.52f; }
     auto& list = byTile[fits && tile[0] >= 0 && tile[1] >= 0 && tile[0] < t.sheet->across && tile[1] < t.sheet->across ? tile[1] * t.sheet->across + tile[0] : -1]; list.insert(list.end(), &indices[i], &indices[i] + 3);
   }
-  std::vector<std::vector<remixapi_HardcodedVertex>> own; own.reserve(byTile.size()); std::vector<remixapi_MeshInfoSurfaceTriangles> surfaces; std::vector<uint32_t> place(vertices.size());
-  for (auto& [tile, list] : byTile) {
-    std::fill(place.begin(), place.end(), ~0u); auto& used = own.emplace_back(); for (uint32_t& i : list) { if (place[i] == ~0u) { place[i] = uint32_t(used.size()); used.push_back(vertices[i]); } i = place[i]; }
-    if (tile >= 0) for (auto& v : used) { v.texcoord[0] = v.texcoord[0] * across - float(tile % t.sheet->across); v.texcoord[1] = v.texcoord[1] * across - float(tile / t.sheet->across); }
-    remixapi_MeshInfoSurfaceTriangles s{}; s.vertices_values = used.data(); s.vertices_count = used.size(); s.indices_values = list.data(); s.indices_count = list.size(); s.material = tileMaterial(r, t, tile); surfaces.push_back(s); m.tiles.push_back(tile);
+  std::vector<uint64_t> parts;
+  auto part = [&](int tile, std::map<int, std::vector<uint32_t>>& lists) {
+    const uint64_t name = hashValue(tile, hashValue(key, 0x6d61726b6564ull));
+    SceneMesh& own = g_meshes[name];
+    own.used = g_frame;
+    if (!own.handle) {
+      own.born = g_frame;
+      addTileMesh(own, name, vertices, lists, r, t);
+    }
+    parts.push_back(name);
+  };
+  for (int tile : t.sheet->marked) {
+    if (auto list = byTile.extract(tile)) {
+      std::map<int, std::vector<uint32_t>> one;
+      one.insert(std::move(list));
+      part(tile, one);
+    }
   }
-  remixapi_MeshInfo i{}; i.sType = REMIXAPI_STRUCT_TYPE_MESH_INFO; i.hash = key; i.surfaces_values = surfaces.data(); i.surfaces_count = uint32_t(surfaces.size());
-  if (surfaces.empty() || g_remix.CreateMesh(&i, &m.handle) != REMIXAPI_ERROR_CODE_SUCCESS) { m.handle = nullptr; return; }
-  m.triangles = uint32_t(indices.size() / 3); for (auto& v : vertices) for (float x : v.position) m.radius = std::max(m.radius, std::fabs(x));
+  if (parts.empty()) {
+    addTileMesh(m, key, vertices, byTile, r, t);
+    return;
+  }
+  if (!byTile.empty()) {
+    part(-2, byTile);
+  }
+  m.parts = std::move(parts);
 }
 
 // A skinned shader poses its vertices on the GPU. Running it once more as points with transform feedback returns the pose.
@@ -953,6 +1069,12 @@ const char* const kDetailFs = "#version 300 es\nprecision highp float; in highp 
   "  float w = (mix(1.0 - f.x, f.x, float(s.x)) * mix(1.0 - f.y, f.y, float(s.y)) + 0.02) * (exp(-dot(d, d) * 40.0) + 1e-4);\n"
   "  sum += w * traced * traced * clamp((here * here + 0.02) / (there_ * there_ + 0.02), 0.25, 4.0); total += w; }\n"
   " o = vec4(sqrt(sum / total), 1.0); }";
+
+// Snapdragon GSR 1 (third_party/gsr), a pass that enlarges the traced picture and sharpens its edges.
+const char* const kGsrVs = "#version 310 es\nin vec2 p; layout(location = 0) out highp vec4 at; void main() { at = vec4(p.x * 0.5 + 0.5, 0.5 - p.y * 0.5, 0.0, 1.0); gl_Position = vec4(p, 0.0, 1.0); }";
+const char* const kGsrFs =
+#include "gsr1_gles.inc"
+;
 
 GLuint buildProgram(const char* fs, const char* vs = kQuadVs) {
   GLuint p = GLR(glCreateProgram)();
@@ -1054,7 +1176,14 @@ bool readTexture(Context& c, const StateGuard& guard, const TextureObj& t, GLuin
 size_t sendTexture(Context& c, const StateGuard& guard, TextureObj& t, GLuint id, uint32_t layer) {
   TextureObj::Layer& l = t.layers[layer]; auto fail = [&] { l.failed = true; ++g_texturesFailed; return size_t(0); };
   std::vector<uint8_t> pixels; int w = 0, h = 0; if (!readTexture(c, guard, t, id, layer, pixels, w, h)) return fail();
-  remixapi_TextureInfo info{}; info.sType = REMIXAPI_STRUCT_TYPE_TEXTURE_INFO; info.hash = l.hash; info.width = uint32_t(w); info.height = uint32_t(h); info.depth = info.mipLevels = 1; info.format = REMIXAPI_FORMAT_R8G8B8A8_UNORM; info.data = pixels.data(); info.dataSize = pixels.size();
+  if (t.renderedFrame) {
+    l.drawn = t.renderedFrame / 30 + 1;
+    l.content = hashBytes(pixels.data(), pixels.size(), 0x636f6e74656e74ull) | 1;
+  }
+  remixapi_TextureInfoHostImportEXT again{};
+  again.sType = REMIXAPI_STRUCT_TYPE_TEXTURE_INFO_HOST_IMPORT_EXT;
+  again.flags = REMIXAPI_TEXTURE_HOST_IMPORT_FLAG_REPLACE;
+  remixapi_TextureInfo info{}; info.sType = REMIXAPI_STRUCT_TYPE_TEXTURE_INFO; if (t.renderedFrame) info.pNext = &again; info.hash = l.hash; info.width = uint32_t(w); info.height = uint32_t(h); info.depth = info.mipLevels = 1; info.format = REMIXAPI_FORMAT_R8G8B8A8_UNORM; info.data = pixels.data(); info.dataSize = pixels.size();
   remixapi_TextureHandle handle = nullptr;
   if (g_remix.CreateTexture(&info, &handle) != REMIXAPI_ERROR_CODE_SUCCESS) return fail();
   g_remixTextures[l.hash] = { handle, g_frame }; l.sent = l.hash; keepThumbnail(l.hash, t.width, t.height, pixels, w, h);
@@ -1074,9 +1203,23 @@ uint64_t textureFor(GLuint id, uint32_t layer) {
   ScopedCpuProfileZoneN("Look up texture");
   auto found = allTextures().find(id); if (!id || found == allTextures().end() || !found->second.width) return 0;
   TextureObj& t = found->second; TextureObj::Layer& l = t.layers[std::min<size_t>(layer, t.layers.size() - 1)]; layer = uint32_t(&l - t.layers.data());
-  if (t.renderedFrame && !g_config.screenTextures.empty()) if (const uint64_t name = pictureName(id, t); g_config.screenTextures.count(name)) return name;
-  // The game drew this one itself, so no upload names its content. While the game keeps drawing it, it is read again twice a second.
-  if (t.renderedFrame) if (const uint64_t drawn = hashValue(id, hashValue(t.renderedFrame / 30, 0x647261776eull)); drawn != l.hash) { l.hash = drawn; l.failed = false; }
+  if (t.renderedFrame) {
+    // The game drew this one itself, so no upload names its content. While the game keeps drawing it, it is read again twice a second.
+    // Its name stays, or a tag would be lost with the next reading. One that is drawn only once gets the name of its content, which is the same in every run.
+    const uint64_t version = t.renderedFrame / 30 + 1;
+    const bool settled = l.content && l.drawn > t.renderedFrame / 30 && t.renderedFrame + 60 < g_frame;
+    const uint64_t name = settled ? l.content : pictureName(id, t);
+    if (name != l.hash) {
+      l.hash = name;
+      l.failed = false;
+    }
+    if (g_config.screenTextures.count(name)) {
+      return name;
+    }
+    if (l.drawn != version && !l.failed) {
+      g_wanted.insert(id | uint64_t(layer) << 32);
+    }
+  }
   if (!l.hash) return 0;
   if (auto s = g_remixTextures.find(l.hash); s != g_remixTextures.end()) { s->second.second = g_frame; return l.hash; }
   if (!l.failed) g_wanted.insert(id | uint64_t(layer) << 32);
@@ -1252,6 +1395,22 @@ bool showPicture(Context& c) {
     for (auto [k, v] : { std::pair{ GL_TEXTURE_MIN_FILTER, GL_LINEAR }, { GL_TEXTURE_MAG_FILTER, GL_LINEAR }, { GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE }, { GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE } }) GLR(glTexParameteri)(GL_TEXTURE_2D, GLenum(k), v);
   } else next_glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, GLsizei(f.width), GLsizei(f.height), GL_RGBA, GL_UNSIGNED_BYTE, f.pixels);
   next_glBindFramebuffer(GL_FRAMEBUFFER, g_target.fbo); next_glViewport(g_target.area[0], g_target.area[1], g_surfaceW, g_surfaceH);
+  if (rpm::upscalerOfPicture() == 1 && int(f.width) < g_surfaceW && !c.noGsr) {
+    if (!c.gsrProgram) {
+      c.gsrProgram = buildProgram(kGsrFs, kGsrVs);
+      GLint linked = 0;
+      GLR(glGetProgramiv)(c.gsrProgram, GL_LINK_STATUS, &linked);
+      c.noGsr = !linked;                                              // OpenGL ES 3.0
+      next_glUniform1i(GLR(glGetUniformLocation)(c.gsrProgram, "ps0"), 0);
+      c.gsrSize = GLR(glGetUniformLocation)(c.gsrProgram, "ViewportInfo[0]");
+    }
+    if (!c.noGsr) {
+      next_glUseProgram(c.gsrProgram);
+      GLR(glUniform4f)(c.gsrSize, 1 / float(f.width), 1 / float(f.height), float(f.width), float(f.height));
+      guard.quad();
+      return true;
+    }
+  }
   const int slot = int(f.frameIndex & 1);
   if (!c.detailTexture[slot] || c.detailFrame[slot] != f.frameIndex || c.detailW[slot] <= int(f.width)) { next_glUseProgram(c.overlayProgram); guard.quad(); return true; }
   if (!c.detailProgram) { c.detailProgram = buildProgram(kDetailFs, kDetailVs); next_glUniform1i(GLR(glGetUniformLocation)(c.detailProgram, "game"), 1); c.detailSize = GLR(glGetUniformLocation)(c.detailProgram, "size"); c.detailLevel = GLR(glGetUniformLocation)(c.detailProgram, "level"); }
@@ -1393,6 +1552,7 @@ void submitScene(Context& c) {
     remixapi_InstanceInfoBlendEXT blend{}; blend.sType = REMIXAPI_STRUCT_TYPE_INSTANCE_INFO_BLEND_EXT; blend.pNext = tiled ? nullptr : &material; blend.alphaTestEnabled = r.cutout && !r.blend; blend.alphaTestReferenceValue = uint32_t(std::clamp(std::lround(r.alphaRef * 255), 1l, 255l)); blend.alphaTestCompareOp = 6;
     blend.alphaBlendEnabled = r.blend; blend.srcColorBlendFactor = vkBlendFactor(r.src); blend.dstColorBlendFactor = vkBlendFactor(r.dst);
     remixapi_InstanceInfo inst{}; inst.sType = REMIXAPI_STRUCT_TYPE_INSTANCE_INFO; inst.pNext = &blend; inst.mesh = mesh; inst.doubleSided = r.doubleSided; inst.categoryFlags = r.sky ? REMIXAPI_INSTANCE_CATEGORY_BIT_SKY : 0;
+    if (r.worldUi || (tiled && tiled->tiles.size() == 1 && g_config.uiTextures.count(texture))) inst.categoryFlags |= REMIXAPI_INSTANCE_CATEGORY_BIT_WORLD_UI;
     for (int row = 0; row < 3; ++row) for (int col = 0; col < 4; ++col) inst.transform.matrix[row][col] = world[col * 4 + row];
     if (g_remix.DrawInstance(&inst) == REMIXAPI_ERROR_CODE_SUCCESS) { ++g_stats.recorded; ++g_tracedNow; became(r, kTraced); }
   }
@@ -1403,7 +1563,7 @@ void submitScene(Context& c) {
     size_t budget = size_t(g_config.texturesPerFrame) * 256 * 256, read = 0; int sent = 0; // small ones are cheap, so many of them fit in a frame
     for (auto it = g_wanted.begin(); it != g_wanted.end() && read < budget && sent < g_config.texturesPerFrame * 8; it = g_wanted.erase(it)) {
       auto t = allTextures().find(GLuint(*it)); const uint32_t layer = uint32_t(*it >> 32); if (t == allTextures().end() || layer >= t->second.layers.size()) continue;
-      const auto& l = t->second.layers[layer]; if (l.hash && !l.failed && !g_remixTextures.count(l.hash)) { read += sendTexture(c, guard, t->second, t->first, layer); ++sent; }
+      const auto& l = t->second.layers[layer]; if (l.hash && !l.failed && (!g_remixTextures.count(l.hash) || (t->second.renderedFrame && l.drawn != t->second.renderedFrame / 30 + 1))) { read += sendTexture(c, guard, t->second, t->first, layer); ++sent; }
     }
   }
   remixapi_mobile_SetOutputSize(uint32_t(g_surfaceW), uint32_t(g_surfaceH));
@@ -1444,6 +1604,7 @@ struct MenuHost final : rpm_menu::Host {
       if (k == "mobile.readClipDistances") for (auto& c : g_contexts) if (c.second.objects) for (auto& [id, p] : c.second.objects->programs) { p.opened = false; p.reader.reset(); p.facts = {}; p.factsKey = 0; p.readBefore.clear(); }
       return;
     }
+    noteTags(k, v);
     remixapi_Interface& r = g_remix; if (r.SetConfigVariable) r.SetConfigVariable(k.c_str(), v.c_str());
     if (k == "rtx.enableRaytracing") { g_config.rayTracing = isOn(v); g_cutNext = true; }
     if (auto* set = ownSet(k)) {
@@ -1577,7 +1738,7 @@ struct MenuHost final : rpm_menu::Host {
     // The rest of what the game draws with. A texture with new content all the time, such as a video, has no name that stays.
     g_listOpen = g_frame;
     for (auto& [id, t] : allTextures()) {
-      const uint64_t hash = t.renderedFrame ? pictureName(id, t) : t.layers[0].hash; if (t.target != GL_TEXTURE_2D || !t.width || !hash || t.sheet) continue;
+      const uint64_t hash = t.renderedFrame && !t.layers[0].hash ? pictureName(id, t) : t.layers[0].hash; if (t.target != GL_TEXTURE_2D || !t.width || !hash || t.sheet) continue;
       if (t.shownHash != hash) { t.shownHash = hash; t.shownSince = g_frame; }
       if (t.usedFrame + 120 > g_frame && t.shownSince + 15 < g_frame && seen.insert(hash).second) { auto tag = tags.find(hash); out.push_back({ hash, id, t.width, t.height, tag == tags.end() ? rpm_menu::kWorld : tag->second, 0, t.sceneFrame + 120 < g_frame || !t.sceneFrame }); }
     }
@@ -1731,7 +1892,8 @@ void endFrame() {
     logf("frame %llu: %u traced per frame, gpu %.1f ms, wait %.1f ms, %.0f MB, %u meshes, %u textures; per 300 frames: %u other camera, %u instanced, %u no position, %u not triangles, %u no vertex data, %u no camera", static_cast<unsigned long long>(g_frame), g_stats.recorded / 300, s.gpuMilliseconds, s.cpuMilliseconds, double(s.deviceMemoryBytes) / 1048576, s.meshes, s.textures, g_stats.otherCamera, g_stats.instanced, g_stats.noPosition, g_stats.notTriangles, g_stats.noShadow, g_stats.unresolved);
     g_stats = {}; g_lastTotals = {};
   }
-  g_lastRecords = g_records.size();
+  g_lastRecords = g_records.size() + g_lateDraws;
+  g_lateDraws = 0;
   // A mesh of a streaming game that was there for one frame only is a pose, and does not come back.
   if (g_state == kRunning && (g_config.streamedMeshes || g_mirror.on)) for (auto it = g_meshes.begin(); it != g_meshes.end();) {
     if (it->second.used == it->second.born && it->second.born && it->second.used + 2 < g_frame) { if (it->second.handle) g_remix.DestroyMesh(it->second.handle); it = g_meshes.erase(it); } else ++it;
@@ -1947,6 +2109,12 @@ bool onDraw(const DrawCall& d) {
   if (c.drawFbo) if (auto f = c.fbos.find(c.drawFbo); f != c.fbos.end() && f->second.texture) allTextures()[f->second.texture].renderedFrame = g_frame;
   if (g_listOpen + 2 > g_frame) noteTextures(c);
   if (g_pick.waits && !c.drawFbo && !g_mirror.on && c.version >= 3 && d.count > 0 && d.instances) placePick(c, d);
+  if (g_injected && c.objects == g_scene && !g_config.uiTextures.empty() && c.depthTest && c.colorMask && d.count > 0) {
+    if (const auto late = programs().find(c.program); late != programs().end() && late->second.linked) {
+      Record q;
+      g_lateDraws += readMatrices(late->second, q);
+    }
+  }
   if ((g_injected && c.objects == g_scene) || d.count <= 0 || d.instances == 0 || !c.program || !startRuntime() || !g_config.rayTracing) return true;
   auto found = programs().find(c.program); if (found == programs().end() || !found->second.linked) return true;
   Program& p = found->second;
@@ -1960,7 +2128,13 @@ bool onDraw(const DrawCall& d) {
   }
   const bool uiTagged = tex != allTextures().end() ? tex->second.layers[0].hash && g_config.uiTextures.count(tex->second.layers[0].hash) : g_config.uiTextures.count(p.mark) != 0;
   if (findsMatrices()) learnMatrices(c.program, p);
-  bool perspective = !uiTagged && readMatrices(p, r) && !(!c.depthTest && c.blend);
+  bool perspective = readMatrices(p, r) && !(!c.depthTest && c.blend);
+  if (uiTagged && perspective) {
+    // The game's display comes after its scene, and stays on top. What is tagged as UI in the middle of the scene would vanish behind the traced
+    // picture, so it is traced with its own colors.
+    r.worldUi = c.depthTest && g_records.size() * 10 < g_lastRecords * 9;
+    perspective = r.worldUi;
+  }
   const bool projected = !perspective && !uiTagged && g_config.projectedVertices && p.capture && c.depthTest && r.texture != 0 && seemsProjected(c, p, r);   // what shows the picture has no depth test
   if (projected) { assumedCamera(c, r); perspective = true; }
   g_mirror.seen = perspective ? rpm::mirror::Seen::kScene : rpm::mirror::Seen::kFlat;
@@ -2038,6 +2212,8 @@ bool onDraw(const DrawCall& d) {
     TextureObj& t = allTextures()[r.texture]; if (t.width < uint32_t(n) * 4 || t.width % uint32_t(n) || t.height % uint32_t(n)) return nullptr;
     if (!t.sheet) { t.sheet = std::make_shared<Sheet>(); t.sheet->across = n; } return &t;
   }();
+  if (sheet) findMarked(*sheet);
+  if (sheet && sheet->sheet->signature) key = hashValue(sheet->sheet->signature, key);
   if (sheet) key = hashValue(sheet->sheet->across, hashValue(r.sampling.nearest, hashBytes(r.tint, sizeof(r.tint), key)));
   const bool layered = !listed && p.arraySampler && r.texture; const int partAt = listed ? p.matrixIndex : layered ? p.layer : -1; const int meaning[6] = { p.uvAt[0], p.uvAt[1], p.facts.vertexColor, p.facts.vertexAlpha, p.facts.bakedLight, g_config.shaderOpacity ? int(p.facts.opacity[0] * 100) << 8 | int(p.facts.opacity[1] * 100) : 0 }; key = hashBytes(meaning, sizeof(meaning), key);
   for (int loc : { p.position, p.normal, p.texcoord, p.color, partAt }) {
@@ -2051,20 +2227,28 @@ bool onDraw(const DrawCall& d) {
     if (!readGeometry(c, p, d, flip, vertices, indices, first, wantLayers, listed ? partAt : -1)) { ++g_stats.noShadow; left(kNoData); return true; }
     key = hashBytes(indices.data(), indices.size() * 4, hashBytes(vertices.data(), vertices.size() * sizeof(vertices[0]), hashBytes(layers.data(), layers.size() * 4, key)));
   }
-  const uint64_t shown = r.texture ? allTextures()[r.texture].layers[0].hash : p.mark; const bool smooth = g_config.smoothTextures.count(shown) != 0; if (smooth) key = hashValue(0x736d6f6f7468ull, key);
+  const uint64_t shown = r.texture ? allTextures()[r.texture].layers[0].hash : p.mark; const bool smooth = !sheet && !layered && g_config.smoothTextures.count(shown) != 0; if (layered && !g_config.smoothTextures.empty()) key = hashValue(g_tagVersion, key); if (smooth) key = hashValue(0x736d6f6f7468ull, key);
   auto [it, fresh] = g_meshes.try_emplace(key);
   if (fresh) {
     it->second.born = g_frame;
     if (!client && !readGeometry(c, p, d, flip, vertices, indices, first, wantLayers, listed ? partAt : -1)) { ++g_stats.noShadow; left(kNoData); }
     else if (smooth && !indices.empty()) { smoothNormals(vertices, indices); addMesh(it->second, key, vertices, indices); }
-    else if ((layered || listed) && !indices.empty()) addLayers(key, vertices, indices, layers);
+    else if ((layered || listed) && !indices.empty()) addLayers(key, vertices, indices, layers, layered ? &allTextures()[r.texture] : nullptr);
     else if (sheet && !indices.empty()) addTiles(it->second, key, vertices, indices, r, *sheet);
     else addMesh(it->second, key, vertices, indices);
   }
   if (g_config.pictureInScene) aimAtPicture(c);
   SceneMesh& mesh = g_meshes[key]; mesh.used = g_frame; mesh.kept = g_config.keptTextures.count(shown) != 0; auto record = [&](uint64_t k, const SceneMesh& m) { if (!m.handle || (listed && !pickMatrix(c.program, p, m.layer, r))) return; r.mesh = k; r.triangles = m.triangles; r.layer = listed ? 0 : m.layer; g_records.push_back(r); };
   if (mesh.parts.empty()) { if (!mesh.handle) return true; record(key, mesh); }
-  for (uint64_t part : mesh.parts) if (auto m = g_meshes.find(part); m != g_meshes.end()) { m->second.used = g_frame; record(part, m->second); }
+  for (uint64_t part : mesh.parts) if (auto m = g_meshes.find(part); m != g_meshes.end()) {
+    SceneMesh& own = m->second;
+    own.used = g_frame;
+    if (!g_config.keptTextures.empty() && r.texture) {
+      const TextureObj& t = allTextures()[r.texture];
+      own.kept = g_config.keptTextures.count(sheet ? own.tiles.size() == 1 ? tileName(t, own.tiles[0]) : 0 : t.layers[std::min<size_t>(own.layer, t.layers.size() - 1)].hash) != 0;
+    }
+    record(part, own);
+  }
   return !g_config.skipRaster || !g_havePicture;
 }
 

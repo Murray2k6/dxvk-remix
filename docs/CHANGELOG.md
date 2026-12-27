@@ -30,6 +30,18 @@ Entry format:
 
 ## 2026-12-27
 
+### Remix Plus Mobile 0.9.0: Snapdragon GSR 1 and 2 as upscalers
+The Quality page has a choice of upscalers. Automatic is what there was before. Qualcomm's Snapdragon Game Super Resolution comes in both versions: 1 enlarges and sharpens in one pass, and 2 collects details over several frames.
+- They work in OpenGL ES and Vulkan games, with and without ray tracing hardware, and with the Numos sky. GSR 1 stands in where a GPU cannot run GSR 2.
+- Options (mobile): added `mobile.upscaler` (0 automatic, the default; 1 Snapdragon GSR 1; 2 Snapdragon GSR 2). The presets leave it alone, because which one is best depends on the game.
+- Measured against the picture in full resolution, test scene `shapes` at 35%: 30.4 dB with GSR 2, 27.0 dB with GSR 1. At 50%, the automatic way reaches 39.6 dB, because it adds rays. The cost on a phone is not measured yet.
+- Docs: [Upscalers.md](../mobile/docs/Upscalers.md)
+
+### Remix Plus Mobile 0.9.0: tags that did not apply, or applied to too much
+- Blocks on one sheet share a draw. Smooth Normals, Anti-Culling and Add Light did not see the block's own name, UI made it vanish, and Sky, Decal, Particle, Beam, Player Model, Hair Cards and Terrain took the whole piece of the world along. A block with a tag is an object of its own now.
+- A texture that the game draws itself had a new name twice a second, so a tag on it was lost at once. Its name stays now.
+- UI in the middle of the scene ended the scene there, and what the game drew after it was not traced. It is traced with its own colors now, and the scene goes on.
+
 ### Remix Plus Mobile 0.8.9: a GPU that stops answering no longer freezes the game
 A PSP game on a phone with an Adreno 750 showed up and then stood still, and no report came out. One cause is certain from the code: after a frame took too long, the wrapper waited for the GPU without a limit, with the lock that the game, the menu and the report need. Why that GPU stalls is not known yet, so the next run now tells.
 - No wait is without a limit. A stuck GPU costs ray tracing for this run, and the game goes on. The limits are 20 s for the first frames and 5 s later (60 s and 6 s before).

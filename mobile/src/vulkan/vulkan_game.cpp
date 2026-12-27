@@ -30,7 +30,7 @@
 #define XXH_INLINE_ALL
 #include "../../../src/util/xxHash/xxhash.h"
 
-namespace rpm { void logf(const char* fmt, ...) __attribute__((format(printf, 1, 2))); }
+namespace rpm { void logf(const char* fmt, ...) __attribute__((format(printf, 1, 2))); int upscalerOfPicture(); }
 
 namespace {
 
@@ -489,7 +489,7 @@ void uploadPicture(Device& d, VkQueue queue) {
   }
   Slot& s = d.uploads[d.nextUpload++ % d.uploads.size()]; if (!ownCommands(d, family->second, s)) return;
   if (!reserve(d, s.staging, most, true)) { d.n.EndCommandBuffer(s.commands); return; }
-  const Header h = { { have ? int32_t(f.width) : 0, have ? int32_t(f.height) : 0 }, { 0, 0 }, { int32_t(f.width), int32_t(f.height) }, 0, 0 }; std::memcpy(s.staging.map, &h, sizeof(h)); if (have) std::memcpy(s.staging.map + sizeof(h), f.pixels, size_t(bytes));
+  const Header h = { { have ? int32_t(f.width) : 0, have ? int32_t(f.height) : 0 }, { 0, 0 }, { int32_t(f.width), int32_t(f.height) }, 0, rpm::upscalerOfPicture() }; std::memcpy(s.staging.map, &h, sizeof(h)); if (have) std::memcpy(s.staging.map + sizeof(h), f.pixels, size_t(bytes));
   VkBufferMemoryBarrier b{ VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER, nullptr, VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED, d.picture.handle, 0, VK_WHOLE_SIZE }; const VkBufferCopy r{ 0, 0, sizeof(h) + bytes };
   d.n.CmdPipelineBarrier(s.commands, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 1, &b, 0, nullptr); d.n.CmdCopyBuffer(s.commands, s.staging.handle, d.picture.handle, 1, &r); std::swap(b.srcAccessMask, b.dstAccessMask);
   d.n.CmdPipelineBarrier(s.commands, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0, nullptr, 1, &b, 0, nullptr); d.n.EndCommandBuffer(s.commands);
