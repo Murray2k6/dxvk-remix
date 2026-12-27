@@ -77,6 +77,14 @@ public class PatcherTest {
       check(vulkan.length > 1000 && vulkan.length < 100000 && new String(vulkan, "ISO-8859-1").contains("VK_LAYER_remixplus_mobile") && z.getEntry("lib/arm64-v8a/libVkLayer_RemixPlus.so").getMethod() == ZipEntry.STORED, "the Vulkan layer is next to it, stored as Android needs it");
     }
     Patcher.patch(Arrays.asList(new File(dir, "copy.apk"), new File(dir, "split.apk")), new File(dir, "out4"), library, key, cert, new AppRenamer("com.sample.game.remixplus", "Sample Remix"), p -> { });
+    File pc = new File(dir, "pc.apk");
+    try (ZipFile from = new ZipFile(new File(dir, "plain.apk")); ZipOutputStream to = new ZipOutputStream(new FileOutputStream(pc))) {
+      for (Enumeration<? extends ZipEntry> e = from.entries(); e.hasMoreElements();) { ZipEntry x = e.nextElement(); to.putNextEntry(new ZipEntry(x.getName())); to.write(from.getInputStream(x).readAllBytes()); }
+      for (String n : new String[] { "lib/x86/libgame.so", "lib/x86_64/libgame.so", "assets/lib/x86/keep.so" }) { to.putNextEntry(new ZipEntry(n)); to.write(1); }
+    }
+    try (ZipFile z = new ZipFile(Patcher.patch(Collections.singletonList(pc), new File(dir, "out5"), library, key, cert, p -> { }).get(0))) {
+      check(z.stream().noneMatch(e -> e.getName().startsWith("lib/x86")) && z.getEntry("assets/lib/x86/keep.so") != null && z.getEntry("lib/arm64-v8a/libRemixPlusMobile.so") != null, "without the PC version, an emulator runs the ARM version with the wrapper");
+    }
     threw = false;
     try { Patcher.patch(one, new File(dir, "out3"), library, key, cert, p -> { }); } catch (IOException e) { threw = true; }
     check(threw, "patching twice is refused");

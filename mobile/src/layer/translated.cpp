@@ -9,6 +9,9 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#ifdef __ANDROID__
+#include <android/dlext.h>
+#endif
 #include <dlfcn.h>
 #include <link.h>
 #include <mutex>
@@ -58,6 +61,27 @@ void* caughtDlsym(void* handle, const char* name) {
   return ours ? reinterpret_cast<void*>(ours) : found;
 }
 
+// What a game loads may draw right away, before the end of the frame. An emulator's core does.
+void catchNewLibrary();
+
+void* caughtDlopen(const char* name, int flags) {
+  void* const handle = dlopen(name, flags);
+  if (handle) {
+    catchNewLibrary();
+  }
+  return handle;
+}
+
+#ifdef __ANDROID__
+void* caughtDlopenExt(const char* name, int flags, const android_dlextinfo* info) {
+  void* const handle = android_dlopen_ext(name, flags, info);
+  if (handle) {
+    catchNewLibrary();
+  }
+  return handle;
+}
+#endif
+
 std::vector<std::pair<const char*, void*>> g_functions;
 
 __eglMustCastToProperFunctionPointerType caughtEglGetProcAddress(const char* name) {
@@ -99,7 +123,9 @@ bool belongsToGame(const dl_phdr_info& i) {
 #ifdef __ANDROID__
   return i.dlpi_name && std::strstr(i.dlpi_name, "/data/") && !std::strstr(i.dlpi_name, "RemixPlus") && !isOwn(i);
 #else
-  return i.dlpi_name && !*i.dlpi_name && !isOwn(i);
+  // A test can name a library that the game loads while it runs.
+  static const char* const late = std::getenv("REMIX_MOBILE_LATE_LIBRARY");
+  return i.dlpi_name && (!*i.dlpi_name || (late && std::strstr(i.dlpi_name, late))) && !isOwn(i);
 #endif
 }
 
@@ -163,6 +189,20 @@ int search(const Swaps& swaps) {
     dl_iterate_phdr(searchLibrary, &s);
   }
   return s.count;
+}
+
+void catchNewLibrary() {
+  Swaps gl;
+  Swaps vulkan;
+  {
+    const std::lock_guard<std::mutex> lock(g_lock);
+    gl = g_swaps;
+    vulkan = g_vulkanSwaps;
+  }
+  const int count = search(gl) + search(vulkan);
+  if (count) {
+    rpm::logf("running through a translator: %d calls caught in a library that the game has just loaded", count);
+  }
 }
 
 unsigned long long libraryChanges() {
@@ -286,6 +326,10 @@ int catchCalls(const std::vector<std::pair<const char*, void*>>& functions) {
     add(swaps, translatedFunction("eglGetProcAddress"), reinterpret_cast<void*>(caughtEglGetProcAddress));
     add(swaps, dlsym(RTLD_DEFAULT, "eglGetProcAddress"), reinterpret_cast<void*>(caughtEglGetProcAddress));
     add(swaps, reinterpret_cast<void*>(&dlsym), reinterpret_cast<void*>(caughtDlsym));
+    add(swaps, reinterpret_cast<void*>(&dlopen), reinterpret_cast<void*>(caughtDlopen));
+#ifdef __ANDROID__
+    add(swaps, reinterpret_cast<void*>(&android_dlopen_ext), reinterpret_cast<void*>(caughtDlopenExt));
+#endif
     inOrder(swaps);
     const std::lock_guard<std::mutex> lock(g_lock);
     g_swaps = std::move(swaps);

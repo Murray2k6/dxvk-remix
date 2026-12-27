@@ -94,6 +94,14 @@ final class ZipEditor implements Closeable {
     return n.equals("META-INF/MANIFEST.MF") || n.endsWith(".SF") || n.endsWith(".RSA") || n.endsWith(".DSA") || n.endsWith(".EC");
   }
 
+  /**
+   * A library for PC processors. A PC emulator prefers these when a game has them, and then runs the game without the wrapper, which is ARM code.
+   * Without them it translates the ARM version. Phones never use them.
+   */
+  private static boolean isForPc(String name) {
+    return name.startsWith("lib/x86/") || name.startsWith("lib/x86_64/");
+  }
+
   /** A new or replaced file. Libraries are stored unpacked, which works whether or not the game has Android extract them. */
   void write(File target, Map<String, byte[]> files) throws IOException {
     try (OutputStream out = new BufferedOutputStream(new FileOutputStream(target), 1 << 18)) {
@@ -103,7 +111,7 @@ final class ZipEditor implements Closeable {
       byte[] copy = new byte[1 << 18];
       for (Entry e : entries) {
         String name = name(e);
-        if (files.containsKey(name) || isSignature(name) || name.equals("stamp-cert-sha256")) {
+        if (files.containsKey(name) || isSignature(name) || name.equals("stamp-cert-sha256") || isForPc(name)) {
           continue;
         }
         at += header(out, central, e, at, name);

@@ -311,6 +311,8 @@ void readingSection() {
     onOff("mobile.pictureInScene", "Display drawn into the scene", "Turn this on if the picture is stretched, or the game's own display is gone.");
     onOff("mobile.streamedMeshes", "New geometry every frame", "Turn this on if the number of meshes above keeps growing, or objects flicker.");
     onOff("mobile.matrix.transposed", "Matrices in rows", "Turn this on if objects are scattered or bent.");
+    onOff("mobile.matrix.find", "Find the matrices", "Turn this on if nothing is traced. The shaders are run to see which value is the camera, whatever it is called.");
+    onOff("mobile.skyFirst", "Sky drawn first", "Turn this on if everything is black. The game then draws a sky dome around the camera before the world.");
     onOff("mobile.movingOrigin", "World around the player", "Turn this on if the ground is missing or far away, and other objects are where they belong.");
     onOff("mobile.matrix.perVertex", "Matrices in a list", "Turn this on if the parts of an object are all in the same place.");
     onOff("mobile.premultipliedAlpha", "Colors times alpha", "Turn this on if water or glass is too dark.");

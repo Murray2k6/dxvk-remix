@@ -877,9 +877,12 @@ ShaderFacts ShaderReader::read(const Uniforms& uniforms, const std::string& pref
         Move move{ &g, c, { uv->v[0] - origin->v[0], uv->v[1] - origin->v[1] } }; if (std::fabs(move.d[0]) + std::fabs(move.d[1]) > 1e-9) moves.push_back(move);
       }
     }
+    // One number for one of the two coordinates. The other coordinate is the same everywhere, such as the time of day in a picture of the sky.
+    if (!other && moves.size() == 1) moves.insert(std::fabs(moves[0].d[0]) < std::fabs(moves[0].d[1]) ? moves.begin() : moves.end(), Move{ moves[0].g, moves[0].component, { 0, 0 } });
     if (!other && moves.size() == 2 && moves[0].g == moves[1].g) {
-      const Impl::Run two = m->run(uniforms, names, moves[0].g->name, moves[0].component, 2, nullptr); const Value* uv = uvOf(two);   // twice as far, or it is no plain mapping
-      if (uv && std::fabs(uv->v[0] - origin->v[0] - 2 * moves[0].d[0]) + std::fabs(uv->v[1] - origin->v[1] - 2 * moves[0].d[1]) < 1e-4 * (1 + std::fabs(moves[0].d[0]) + std::fabs(moves[0].d[1]))) {
+      const Move& far = moves[0].d[0] == 0 && moves[0].d[1] == 0 ? moves[1] : moves[0];
+      const Impl::Run two = m->run(uniforms, names, far.g->name, far.component, 2, nullptr); const Value* uv = uvOf(two);   // twice as far, or it is no plain mapping
+      if (uv && std::fabs(uv->v[0] - origin->v[0] - 2 * far.d[0]) + std::fabs(uv->v[1] - origin->v[1] - 2 * far.d[1]) < 1e-4 * (1 + std::fabs(far.d[0]) + std::fabs(far.d[1]))) {
         out.mapped = true; out.attribute = moves[0].g->name; out.component[0] = moves[0].component; out.component[1] = moves[1].component;
         const double m6[6] = { moves[0].d[0], moves[1].d[0], origin->v[0], moves[0].d[1], moves[1].d[1], origin->v[1] }; for (int i = 0; i < 6; ++i) out.uv[i] = float(m6[i]);
       }
@@ -893,6 +896,11 @@ ShaderFacts ShaderReader::read(const Uniforms& uniforms, const std::string& pref
     const bool none = dropped(0), full = dropped(1);
     out.cutoutKnown = sure; out.cutout = none && !full;
     if (out.cutout) { double lo = 0, hi = 1; for (int i = 0; i < 9; ++i) { const double mid = (lo + hi) / 2; (dropped(mid) ? lo : hi) = mid; } out.alphaRef = float((lo + hi) / 2); }
+    // Some games mark what is not there with a color.
+    else if (sure && !none && !full) for (const std::array<double, 4>& key : { std::array<double, 4>{ 1, 0, 1, 1 }, { 0, 1, 0, 1 }, { 0, 0, 0, 1 } }) {
+      Sampled t; t.color[out.sampler] = key; const Impl::Run r = m->run(uniforms, names, "", 0, 0, &t);
+      if (r.discarded && !r.maybe) { out.keyed = out.cutout = true; for (int i = 0; i < 3; ++i) out.key[i] = uint8_t(key[size_t(i)] * 255); break; }
+    }
   }
   // Vertex colors carry light, wind or anything else as often as color, and their alpha is seldom opacity.
   if (!color.empty()) {

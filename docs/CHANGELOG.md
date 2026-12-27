@@ -30,6 +30,16 @@ Entry format:
 
 ## 2026-12-27
 
+### Remix Plus Mobile 0.8.5: RetroArch with cores that draw 3D by matrices
+RetroArch is traced, on phones and in PC emulators, with every core whose shaders place the vertices with a matrix. Checked with the Craft core. Cores that project the vertices on the CPU, such as those for the N64, Dreamcast and PS1, are not traced yet.
+- In a PC emulator, a game that also has PC libraries ran those, and the wrapper was never loaded. Copies leave them out now. A core that was downloaded by the earlier copy is a PC file and has to be downloaded again.
+- Calls are also caught in a library right after a game has loaded it. A core makes its shaders and textures before the frame ends.
+- The matrices of an OpenGL shader can be found by running it, as for Vulkan games. The name does not matter then.
+- A sky dome that is drawn before the depth is cleared counts as sky.
+- Holes that a shader cuts at a marker color, such as magenta, are cut out. A texture with one fixed coordinate is mapped. Texture coordinates are kept when the last vertex ends behind its buffer.
+- Options: added `mobile.matrix.find` and `mobile.skyFirst` (both default off, on in RetroArch's own settings file, and in the menu under Stats). They are independent of the graphics presets, because they only say how a game draws.
+- Commits: the commit that adds this entry.
+
 ### Remix Plus Mobile 0.8.4: the traced picture of a Vulkan game stays when the GPU is slow
 A frame that the GPU has no time for keeps the last traced picture. For Vulkan games that picture was dropped in such frames, so a slow GPU switched between the traced and the plain picture, and mostly showed the plain one.
 - Options: none.

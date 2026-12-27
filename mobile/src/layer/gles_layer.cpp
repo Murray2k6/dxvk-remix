@@ -36,7 +36,7 @@
 #include <GLES3/gl32.h>
 #include <GLES2/gl2ext.h>
 
-constexpr const char* kWrapperVersion = "0.8.4";
+constexpr const char* kWrapperVersion = "0.8.5";
 namespace rpm { void logf(const char* fmt, ...) __attribute__((format(printf, 1, 2))); void markPosedMesh(remixapi_MeshHandle mesh); bool canPresentWithin(uint32_t milliseconds); std::string presentError(); void askLessOfGpu(); void detailWithoutPicture(); }
 namespace rpm { uint64_t frameWithoutDetail(); }
 using rpm::logf;
@@ -124,7 +124,7 @@ struct TextureObj {
   std::shared_ptr<Sheet> sheet;                                       // with mobile.blockTextures
   Sampling sampling;
   struct Layer { uint64_t hash = 0, sent = 0; bool failed = false; }; // what the game uploaded last, and what Remix has
-  std::vector<Layer> layers = std::vector<Layer>(1); uint32_t width = 0, height = 0; GLenum internal = 0, target = 0; uint64_t renderedFrame = 0;
+  std::vector<Layer> layers = std::vector<Layer>(1); uint32_t width = 0, height = 0; GLenum internal = 0, target = 0; uint64_t renderedFrame = 0; bool keyed = false; uint8_t key[3] = {};   // keyed: this color stands for nothing
 };
 struct Attrib { bool on = false, norm = false, integer = false; GLuint buffer = 0, divisor = 0; GLint size = 4; GLenum type = GL_FLOAT; GLsizei stride = 0; const void* ptr = nullptr; GLuint binding = 0, relative = 0; };
 constexpr GLuint kAttribs = 16; constexpr GLuint kUnits = 32;
@@ -180,7 +180,7 @@ struct Record {
 struct Config {
   bool enable = true, menu = true, rayTracing = true, skipRaster = false, logDraws = false, dumpTextures = false, captureSkinned = true, autoSky = true, vertexColors = true;
   // For single games. games/ turns them on, so that no other game changes.
-  bool streamedMeshes = false, pictureInScene = false, readClipDistances = false, transposed = false, materialColors = false, movingOrigin = false, perVertex = false, shaderOpacity = false, premultipliedAlpha = false, traceVulkan = false;
+  bool streamedMeshes = false, pictureInScene = false, readClipDistances = false, transposed = false, materialColors = false, movingOrigin = false, perVertex = false, shaderOpacity = false, premultipliedAlpha = false, traceVulkan = false, findMatrices = false, skyFirst = false;
   int blockTextures = 0, textureSize = 512, texturesPerFrame = 8, evictFrames = 240, skinnedVertexLimit = 65536;
   std::vector<std::string> names[kRoles], albedoSamplers, materialColorNames, viewport; std::unordered_set<uint64_t> uiTextures;
   std::vector<std::pair<std::string, std::string>> runtime; std::string path, folder, menuButton = "right, 0.38";
@@ -190,6 +190,7 @@ struct Stats { uint32_t recorded = 0, instanced = 0, unresolved = 0, otherCamera
 std::recursive_mutex g_lock; using Lock = std::lock_guard<std::recursive_mutex>;
 std::unordered_map<EGLContext, Context> g_contexts; thread_local Context* t_ctx = nullptr;
 std::unordered_map<uint64_t, SceneMesh> g_meshes; std::unordered_map<uint64_t, std::pair<remixapi_TextureHandle, uint64_t>> g_remixTextures; std::unordered_map<uint64_t, std::pair<remixapi_MaterialHandle, uint64_t>> g_materials;
+size_t g_beforeClear = 0;                                             // the 3D draws of this frame before the game cleared the depth again
 std::vector<Record> g_records; std::vector<Capture> g_captures; std::unordered_set<uint64_t> g_wanted; // texture | layer << 32
 std::set<std::pair<GLuint, int>> g_wantedTiles;   // pictures of a sheet, -1 for all of it
 struct Thumbnail { GLuint texture = 0; uint32_t width = 0, height = 0; }; std::unordered_map<uint64_t, Thumbnail> g_thumbnails;
@@ -233,7 +234,7 @@ std::vector<std::string> split(const std::string& s) { std::vector<std::string> 
 bool* boolSetting(const std::string& k) {
   Config& c = g_config; static const std::unordered_map<std::string, bool*> t = { { "mobile.enable", &c.enable }, { "mobile.menu", &c.menu }, { "mobile.skipRaster", &c.skipRaster }, { "mobile.logDraws", &c.logDraws }, { "mobile.dumpTextures", &c.dumpTextures },
     { "mobile.captureSkinned", &c.captureSkinned }, { "mobile.autoSky", &c.autoSky }, { "mobile.vertexColors", &c.vertexColors },
-    { "mobile.streamedMeshes", &c.streamedMeshes }, { "mobile.pictureInScene", &c.pictureInScene }, { "mobile.readClipDistances", &c.readClipDistances }, { "mobile.matrix.transposed", &c.transposed }, { "mobile.materialColors", &c.materialColors }, { "mobile.movingOrigin", &c.movingOrigin }, { "mobile.matrix.perVertex", &c.perVertex }, { "mobile.shaderOpacity", &c.shaderOpacity }, { "mobile.traceVulkan", &c.traceVulkan } };
+    { "mobile.streamedMeshes", &c.streamedMeshes }, { "mobile.pictureInScene", &c.pictureInScene }, { "mobile.readClipDistances", &c.readClipDistances }, { "mobile.matrix.transposed", &c.transposed }, { "mobile.materialColors", &c.materialColors }, { "mobile.movingOrigin", &c.movingOrigin }, { "mobile.matrix.perVertex", &c.perVertex }, { "mobile.shaderOpacity", &c.shaderOpacity }, { "mobile.traceVulkan", &c.traceVulkan }, { "mobile.matrix.find", &c.findMatrices }, { "mobile.skyFirst", &c.skyFirst } };
   auto it = t.find(k); return it == t.end() ? nullptr : it->second;
 }
 struct IntSetting { int* value; int low, high; };
@@ -573,6 +574,9 @@ void toOpenGl(float* m, bool depth = true) {
   }
 }
 
+// Whether the matrices of a shader are found by running it. OpenGL games usually name them.
+bool findsMatrices() { return g_mirror.on || g_config.findMatrices; }
+
 bool isMatrix(const Uniform& u) { return u.size == 1 && (u.type == GL_FLOAT_MAT4 || u.type == GL_FLOAT_MAT3x4 || u.type == GL_FLOAT_MAT4x3) ? true : u.type == GL_FLOAT_VEC4 && (u.size == 4 || u.size == 3); }
 
 // A matrix of any of these kinds, filled up to 4 by 4 and turned so that p' = p * M. The kinds with 12 numbers leave out what never changes.
@@ -623,14 +627,16 @@ void learnMatrices(GLuint id, Program& p) {
   for (size_t i = 0; i < p.uniforms.size(); ++i) if (const Uniform& u = p.uniforms[i]; isMatrix(u) && (u.type == GL_FLOAT_MAT3x4 || u.type == GL_FLOAT_MAT4x3)) if (const Role r = roleOf(u.name); r != kNone && p.role[r] < 0) p.role[r] = int(i);
   // A block of uniforms lists all of its members, also those that this shader leaves alone.
   for (int& role : p.role) if (role >= 0 && p.uniforms[size_t(role)].block >= 0 && !usesMember(p.vertexSource, p.uniforms[size_t(role)].name)) role = -1;
-  if (p.role[kMvp] >= 0 || p.role[kViewProj] >= 0 || (p.role[kProj] >= 0 && (p.role[kModelView] >= 0 || p.role[kView] >= 0))) {
+  if (g_mirror.on && (p.role[kMvp] >= 0 || p.role[kViewProj] >= 0 || (p.role[kProj] >= 0 && (p.role[kModelView] >= 0 || p.role[kView] >= 0)))) {
     // Such a shader can also throw away what is outside of the screen, so running it would not help. Its own formula is known.
     float probe[16] = {}; p.ownViewport = g_config.viewport.size() == 4 && p.role[kProj] >= 0 && placedByShader(id, p, probe); p.learned = kFound; return;
   }
   if (!p.opened) { p.opened = true; p.reader = rpm::ShaderReader::open(p.vertexSource, p.fragmentSource, &p.readProblem, true); if (!p.reader && g_config.logDraws) logf("program %u: its shader was not read: %s", id, p.readProblem.c_str()); }
   p.learnAt = g_frame + (++p.tries < 5 ? 1 : 120);
+  // An OpenGL shader that cannot be run keeps the matrices that its names tell.
+  const int cannotRun = g_mirror.on || std::none_of(std::begin(p.role), std::end(p.role), [](int r) { return r >= 0; }) ? kFlatOnly : kFound;
   float clip[16]; double inverse[16];
-  try { if (!p.reader || !runForClip(id, p, clip)) { p.learned = kFlatOnly; return; } } catch (const std::exception& e) { p.readProblem = e.what(); if (g_config.logDraws) logf("program %u: its shader was not run: %s", id, e.what()); p.reader.reset(); p.learned = kFlatOnly; return; }
+  try { if (!p.reader || !runForClip(id, p, clip)) { p.learned = cannotRun; return; } } catch (const std::exception& e) { p.readProblem = e.what(); if (g_config.logDraws) logf("program %u: its shader was not run: %s", id, e.what()); p.reader.reset(); p.learned = cannotRun; return; }
   if (!isPerspective(clip)) { p.learned = kFlatOnly; return; }
   auto close = [&](const float* a, const float* b, bool depth) { float d = 0, n = 1e-6f; for (int i = 0; i < 16; ++i) if (depth || i % 4 != 2) { d = std::max(d, std::fabs(a[i] - b[i])); n = std::max(n, std::fabs(b[i])); } return d < 1e-4f * n; };
   auto same = [&](const float* a, const float* b) { return close(a, b, true); };
@@ -679,19 +685,20 @@ void learnTint(GLuint id, Program& p) {
 
 // Fills the record's matrices. Returns false when the draw is not a perspective 3D draw.
 bool readMatrices(const Program& p, Record& r) {
-  if (g_mirror.on && p.byRun) {
+  if (findsMatrices() && p.byRun) {
     try { if (!runForClip(ctx().program, const_cast<Program&>(p), r.clip) || !isPerspective(r.clip)) return false; } catch (const std::exception&) { return false; }
-    toOpenGl(r.clip); return true;
+    if (g_mirror.on) toOpenGl(r.clip);
+    return true;
   }
-  if (g_mirror.on && p.learned != 1) return false;                        // drawn flat, or not understood
+  if (findsMatrices() && p.learned != 1) return false;                        // drawn flat, or not understood
   float m[kRoles][16]; bool got[kRoles];
-  for (int i = 0; i < kRoles; ++i) got[i] = p.role[i] >= 0 && (g_mirror.on ? readMatrix(ctx().program, p, p.role[i], m[i]) : readFloats(p, p.role[i], 16, m[i]) != nullptr);
+  for (int i = 0; i < kRoles; ++i) got[i] = p.role[i] >= 0 && (findsMatrices() ? readMatrix(ctx().program, p, p.role[i], m[i]) : readFloats(p, p.role[i], 16, m[i]) != nullptr);
   for (int role = 0; role < kRoles; ++role) if (p.turned >> role & 1 && got[role]) for (int i = 0; i < 4; ++i) for (int j = 0; j < i; ++j) std::swap(m[role][i * 4 + j], m[role][j * 4 + i]);
-  if (g_mirror.on && p.ownViewport && got[kProj]) placedByShader(ctx().program, p, m[kProj]);
+  if (findsMatrices() && p.ownViewport && got[kProj]) placedByShader(ctx().program, p, m[kProj]);
   if (g_mirror.on) for (Role role : { kProj, kViewProj, kMvp }) if (got[role]) toOpenGl(m[role], !p.ownViewport);
   // The shader multiplies these from the other side.
-  if (g_config.transposed && !g_mirror.on) for (Role role : { kWorld, kView, kModelView }) if (got[role]) for (int i = 0; i < 4; ++i) for (int j = 0; j < i; ++j) std::swap(m[role][i * 4 + j], m[role][j * 4 + i]);
-  if (g_config.viewport.size() == 4 && got[kProj] && !g_mirror.on) placedByShader(ctx().program, p, m[kProj]);
+  if (g_config.transposed && !findsMatrices()) for (Role role : { kWorld, kView, kModelView }) if (got[role]) for (int i = 0; i < 4; ++i) for (int j = 0; j < i; ++j) std::swap(m[role][i * 4 + j], m[role][j * 4 + i]);
+  if (g_config.viewport.size() == 4 && got[kProj] && !findsMatrices()) placedByShader(ctx().program, p, m[kProj]);
   if (!std::any_of(got, got + kRoles, [](bool b) { return b; })) // no known names: judge by the values
     for (int index : p.mat4s) { float v[16]; if (!readFloats(p, index, 16, v)) continue; Role role = isProjection(v) ? kProj : isPerspective(v) ? kMvp : isAffine(v) && std::fabs(v[15] - 1) < 1e-4f ? kModelView : kNone; if (role != kNone && !got[role]) { got[role] = true; std::memcpy(m[role], v, 64); } }
   if (got[kViewProj]) { std::memcpy(r.viewProj, m[kViewProj], 64); r.hasViewProj = true; }
@@ -796,13 +803,15 @@ bool readGeometry(const Context& c, const Program& p, const DrawCall& d, bool fl
   if (!readIndices(d, vao, indices)) return false;
   auto [lo, hi] = std::minmax_element(indices.begin(), indices.end()); lowest = *lo; const size_t count = size_t(*hi) - lowest + 1;
   if (count > 4000000) return false;
-  struct Source { const uint8_t* data; size_t stride; const Attrib* a; } src[5]; const int locs[5] = { p.position, p.normal, p.texcoord, g_config.vertexColors ? p.color : -1, layers ? layerAt >= 0 ? layerAt : p.layer : -1 };
+  struct Source { const uint8_t* data; size_t stride; const Attrib* a; } src[5]; std::vector<uint8_t> padded[5]; const int locs[5] = { p.position, p.normal, p.texcoord, g_config.vertexColors ? p.color : -1, layers ? layerAt >= 0 ? layerAt : p.layer : -1 };
   for (int k = 0; k < 5; ++k) {
     src[k] = { nullptr, 0, nullptr }; if (locs[k] < 0) continue;
     const Attrib& a = vao.a[locs[k]];
     if (!a.on || a.divisor) { if (k == 0) return false; continue; }
     const size_t bytes = attribBytes(a), stride = a.stride ? size_t(a.stride) : bytes; const uint8_t* base = static_cast<const uint8_t*>(a.ptr);
-    if (a.buffer) { auto b = buffers().find(a.buffer); size_t at = reinterpret_cast<size_t>(a.ptr); if (b == buffers().end() || at + stride * *hi + bytes > b->second.data.size()) { if (k == 0) return false; continue; } base = b->second.data.data() + at; }
+    if (a.buffer) { auto b = buffers().find(a.buffer); size_t at = reinterpret_cast<size_t>(a.ptr); const size_t size = b == buffers().end() ? 0 : b->second.data.size(), end = at + stride * *hi + bytes; if (at + stride * *hi + bytes / size_t(std::max(a.size, 1)) > size) { if (k == 0) return false; continue; } base = b->second.data.data() + at;
+      // The last vertex can end behind the buffer. OpenGL reads zeros there.
+      if (end > size) { padded[k].assign(base, base + (size - at)); padded[k].resize(end - at); base = padded[k].data(); } }
     if (!base) { if (k == 0) return false; continue; }
     src[k] = { base, stride, &a };
   }
@@ -966,6 +975,14 @@ void keepThumbnail(uint64_t hash, uint32_t width, uint32_t height, const std::ve
 }
 
 // Lets the driver decode the texture (ASTC, ETC2 and all others) by drawing it, reads it back once and hands it to Remix. Returns the pixels it read.
+// Makes the pixels of a color see-through. They get the color of a pixel beside them, so that nothing shines through at the edges.
+void cutKey(std::vector<uint8_t>& pixels, const uint8_t* key) {
+  auto isKey = [&](size_t i) { for (size_t k = 0; k < 3; ++k) if (std::abs(int(pixels[i + k]) - int(key[k])) > 4) return false; return true; };
+  uint8_t last[3] = {}; bool known = false;
+  for (size_t i = 0; i + 3 < pixels.size() && !known; i += 4) if (!isKey(i)) { std::memcpy(last, &pixels[i], 3); known = true; }
+  for (size_t i = 0; i + 3 < pixels.size(); i += 4) if (isKey(i)) { std::memcpy(&pixels[i], last, 3); pixels[i + 3] = 0; } else std::memcpy(last, &pixels[i], 3);
+}
+
 bool readTexture(Context& c, const StateGuard& guard, const TextureObj& t, GLuint id, uint32_t layer, std::vector<uint8_t>& pixels, int& w, int& h) {
   const bool array = t.target == GL_TEXTURE_2D_ARRAY; const int limit = g_config.textureSize; float scale = std::min(1.0f, float(limit) / float(std::max(t.width, t.height)));
   w = std::max(1, int(std::lround(float(t.width) * scale))); h = std::max(1, int(std::lround(float(t.height) * scale)));
@@ -986,6 +1003,7 @@ bool readTexture(Context& c, const StateGuard& guard, const TextureObj& t, GLuin
   next_glViewport(0, 0, w, h); guard.quad();
   if (c.version >= 3) next_glBindSampler(0, 0); else for (int i = 0; i < 3; ++i) next_glTexParameteri(target, names[i], own[i]);
   pixels.resize(size_t(w) * size_t(h) * 4); GLR(glReadPixels)(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, pixels.data());
+  if (t.keyed) cutKey(pixels, t.key);
   return true;
 }
 
@@ -1201,10 +1219,19 @@ void restartAfterFailure() {
   logf("ray tracing is off"); g_state = kOff; g_preparing = false;
 }
 
+// Some games draw their sky as a small dome around the camera, and clear the depth before the world. It would lie in front of everything.
+void markFirstDrawsAsSky() {
+  const auto world = g_records.begin() + long(std::min(g_beforeClear, g_records.size())); uint64_t before = 0, after = 0;
+  for (auto r = g_records.begin(); r != world; ++r) before += r->triangles;
+  for (auto r = world; r != g_records.end(); ++r) after += r->triangles;
+  if (before * 10 < after) for (auto r = g_records.begin(); r != world; ++r) r->sky = r->capture < 0;
+}
+
 void submitScene(Context& c) {
   ScopedCpuProfileZoneN("Hand over the scene");
   float view[16], proj[16], viewProj[16]; double inverse[16]; bool cut;
   g_tracedNow = 0; g_keptNow = false;
+  if (g_config.skyFirst) markFirstDrawsAsSky();
   // The game runs on this thread, and Android closes one that does not react to a touch for five seconds.
   // So a frame that the GPU is slow with, such as the first one, is left to finish, and the last picture stays.
   if (!rpm::canPresentWithin(g_havePicture ? 250 : 15)) { g_preparing = !g_havePicture; if (g_havePicture) showPicture(c); g_keptNow = g_havePicture; return; }
@@ -1451,7 +1478,7 @@ void endFrame() {
   }
   ProfilerPlotValueI64("Draws traced", g_traced); ProfilerPlotValueI64("Draws left out", g_lastFrame.instanced + g_lastFrame.otherCamera + g_lastFrame.noShadow + g_lastFrame.noPosition + g_lastFrame.notTriangles + g_lastFrame.unresolved);
   ProfilerPlotValueI64("Meshes", g_meshes.size()); ProfilerPlotValueI64("Textures", g_remixTextures.size());
-  g_records.clear(); g_captures.clear(); c.captureUsed = 0; c.front = false;
+  g_records.clear(); g_captures.clear(); g_beforeClear = 0; c.captureUsed = 0; c.front = false;
   g_injected = false; ++g_frame;
   ProfilerFrame();
 }
@@ -1523,7 +1550,7 @@ bool onDraw(const DrawCall& d) {
     if (g_config.logDraws) logf("program %u: its objects without a texture are 0x%016llX", c.program, static_cast<unsigned long long>(p.mark));
   }
   const bool uiTagged = tex != allTextures().end() ? tex->second.layers[0].hash && g_config.uiTextures.count(tex->second.layers[0].hash) : g_config.uiTextures.count(p.mark) != 0;
-  if (g_mirror.on) learnMatrices(c.program, p);
+  if (findsMatrices()) learnMatrices(c.program, p);
   const bool perspective = !uiTagged && readMatrices(p, r) && !(!c.depthTest && c.blend);
   g_mirror.seen = perspective ? rpm::mirror::Seen::kScene : rpm::mirror::Seen::kFlat;
   if (!perspective) {
@@ -1557,6 +1584,7 @@ bool onDraw(const DrawCall& d) {
   float st[4] = { 1, 1, 0, 0 }; if (p.st >= 0) readFloats(p, p.st, 4, st);
   const float named[6] = { st[0], 0, st[2], 0, st[1], st[3] }; std::memcpy(r.uv, p.facts.mapped ? p.facts.uv : named, sizeof(r.uv));
   if (p.color >= 0 && g_config.vertexColors && !vaoColorOn(c, p)) { const float* k = c.current[p.color]; if (k[0] + k[1] + k[2] > 0) for (int i = 0; i < 4; ++i) if (i < 3 ? p.facts.vertexColor : p.facts.vertexAlpha) r.tint[i] *= k[i]; } // a constant color attribute is a tint
+  if (r.texture && p.facts.keyed) { TextureObj& t = allTextures()[r.texture]; t.keyed = true; std::memcpy(t.key, p.facts.key, 3); }
   if (r.texture) { // a sampler object overrules the texture's own settings
     r.sampling = allTextures()[r.texture].sampling; const GLint unit = p.units[p.sampler];
     if (const GLuint s = unit >= 0 && unit < GLint(kUnits) ? c.sampler[unit] : 0) if (auto o = c.objects->samplers.find(s); o != c.objects->samplers.end()) r.sampling = o->second;
@@ -1807,7 +1835,7 @@ void hook_glDeleteFramebuffers(GLsizei n, const GLuint* f) { next_glDeleteFrameb
 void attach(GLenum t, GLenum a, bool on, GLuint texture) { Lock l(g_lock); Context& c = ctx(); if (a == GL_COLOR_ATTACHMENT0) c.fbos[t == GL_READ_FRAMEBUFFER ? c.readFbo : c.drawFbo] = { on, texture }; }
 void hook_glFramebufferTexture2D(GLenum t, GLenum a, GLenum tt, GLuint x, GLint lv) { next_glFramebufferTexture2D(t, a, tt, x, lv); attach(t, a, x != 0, tt == GL_TEXTURE_2D ? x : 0); }
 void hook_glFramebufferRenderbuffer(GLenum t, GLenum a, GLenum rt, GLuint r) { next_glFramebufferRenderbuffer(t, a, rt, r); attach(t, a, r != 0, 0); }
-void hook_glClear(GLbitfield m) { next_glClear(m); Lock l(g_lock); Context& c = ctx(); if ((m & GL_COLOR_BUFFER_BIT) && c.drawFbo) if (auto f = c.fbos.find(c.drawFbo); f != c.fbos.end()) filledOnGpu(f->second.texture); if ((m & GL_DEPTH_BUFFER_BIT) && !(m & GL_COLOR_BUFFER_BIT) && c.objects == g_scene && !g_records.empty()) { c.front = true; c.clearedFbo = c.drawFbo; } }
+void hook_glClear(GLbitfield m) { next_glClear(m); Lock l(g_lock); Context& c = ctx(); if ((m & GL_COLOR_BUFFER_BIT) && c.drawFbo) if (auto f = c.fbos.find(c.drawFbo); f != c.fbos.end()) filledOnGpu(f->second.texture); if ((m & GL_DEPTH_BUFFER_BIT) && !(m & GL_COLOR_BUFFER_BIT) && c.objects == g_scene && !g_records.empty()) { if (!c.front) g_beforeClear = g_records.size(); c.front = true; c.clearedFbo = c.drawFbo; } }
 void hook_glViewport(GLint x, GLint y, GLsizei w, GLsizei h) { next_glViewport(x, y, w, h); Lock l(g_lock); Context& c = ctx(); c.viewport[0] = x; c.viewport[1] = y; c.viewport[2] = w; c.viewport[3] = h; }
 void setCap(GLenum cap, bool on) { Lock l(g_lock); Context& c = ctx(); if (cap == GL_BLEND) c.blend = on; else if (cap == GL_DEPTH_TEST) c.depthTest = on; else if (cap == GL_CULL_FACE) c.cull = on; }
 void hook_glEnable(GLenum c) { next_glEnable(c); setCap(c, true); }
@@ -1890,7 +1918,7 @@ void deleteTexture(uint32_t id) { hook_glDeleteTextures(1, &id); }
 
 void setBuffer(uint32_t id, const uint8_t* bytes, size_t size, uint32_t version) { Lock l(g_lock); BufferObj& b = buffers()[id]; b.data.look(bytes, size); b.version = version; }
 void deleteBuffer(uint32_t id) { Lock l(g_lock); buffers().erase(id); }
-void depthCleared(uint32_t target) { Lock l(g_lock); Context& c = ctx(); if (!g_records.empty() && !g_injected) { c.front = true; c.clearedFbo = target; } }
+void depthCleared(uint32_t target) { Lock l(g_lock); Context& c = ctx(); if (!g_records.empty() && !g_injected) { if (!c.front) g_beforeClear = g_records.size(); c.front = true; c.clearedFbo = target; } }
 void size(int width, int height) { Lock l(g_lock); g_mirror.width = width; g_mirror.height = height; }
 bool pictureInScene() { Lock l(g_lock); return g_config.pictureInScene; }
 bool wantsPicture() { Lock l(g_lock); return g_state == kRunning && g_havePicture && g_config.rayTracing && (g_traced || g_kept); }

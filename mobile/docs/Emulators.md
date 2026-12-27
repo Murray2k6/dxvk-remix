@@ -21,7 +21,7 @@ Functions of EGL still arrive through Android, because the Java part of a game c
 ## Limits
 
 - A game that keeps the addresses of OpenGL functions in memory that it allocated itself, and looked them up before it had an OpenGL context, is not caught. The report from the menu says how many calls were caught.
-- Games that a phone maker or an emulator runs without a translator, because they contain a version for PC processors, need a wrapper for PC processors. The app does not have one.
+- An emulator prefers a version of the game for PC processors when there is one, and the wrapper is ARM code only. The app leaves that version out of the copy, so the emulator translates the ARM version. A game that has nothing but a version for PC processors cannot be used.
 
 ## Testing
 

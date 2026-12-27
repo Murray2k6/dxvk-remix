@@ -169,6 +169,20 @@ a, b = (open(f, 'rb').read()[-640 * 360 * 3:] for f in sys.argv[2:])
 off = max(abs(x - y) for x, y in zip(a, b)); print(f'{sys.argv[1]} through a translator: the largest difference is {off} of 255'); sys.exit(off > 6)
 PY
 done
+# An emulator's core: loaded late, drawn into an image, with a matrix whose name says nothing, a sky dome before the world, and holes marked by a color.
+{ sed 's/ *#.*//' games/com.retroarch*.conf; cat "$out/translated.conf"; } > "$out/core.conf"
+core() { REMIX_MOBILE_LATE_LIBRARY=late_scene REMIX_MOBILE_CONF="$out/core.conf" LD_PRELOAD="$2" "$build/late_core" "$build/liblate_scene.so" 24 "$out/core-$1.ppm"; }
+core game ""; core phone "$build/libRemixPlusMobilePreload.so"; REMIX_MOBILE_TRANSLATED=1 core emulator "$build/libRemixPlusMobilePreload.so" 2> "$out/core.txt"; grep "just loaded" "$out/core.txt"
+python3 - "$out" <<'PY'
+import sys
+game, phone, emulator = (open(f'{sys.argv[1]}/core-{n}.ppm', 'rb').read()[-640 * 360 * 3:] for n in ('game', 'phone', 'emulator'))
+def at(d, x, y): return d[(y * 640 + x) * 3:(y * 640 + x) * 3 + 3]
+# The exposure can differ, so only the shade of the sky counts.
+same = max(abs(a - b) for a, b in zip(phone, emulator)); pink = sum(p[0] > 1.6 * p[1] and p[2] > 1.6 * p[1] for p in (phone[i:i + 3] for i in range(0, len(phone), 3)))
+sky = max(abs(at(game, 40, y)[k] / at(game, 40, y)[2] - at(phone, 40, y)[k] / max(at(phone, 40, y)[2], 1)) for y in (10, 60, 110) for k in (0, 1)); floor = sum(abs(a - b) for a, b in zip(game[640 * 250 * 3:], phone[640 * 250 * 3:])) / (640 * 110 * 3)
+print(f'core loaded late: {same} of 255 between phone and emulator, the color of the sky off by {sky:.0%}, {pink} pixels of the marker color, floor changed by {floor:.0f}')
+sys.exit(same > 6 or sky > 0.08 or pink > 50 or floor < 5)
+PY
 # A quarter of the size, with and without the surfaces in full detail. Both are compared with the full size.
 for sky in 0 1 soft; do
 if [ $sky = soft ]; then export REMIX_MOBILE_SOFT=1; fi
