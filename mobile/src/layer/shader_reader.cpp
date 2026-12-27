@@ -801,6 +801,45 @@ bool ShaderReader::moved(const Uniforms& uniforms, const std::string& position, 
   return true;
 }
 
+bool ShaderReader::tints(const Uniforms& uniforms, const std::string& name, const std::string& sampler, bool& alpha) const {
+  std::vector<std::string> names; Sampled lit; lit.color[sampler] = { 0.5, 0.5, 0.5, 1 }; Value seen[5];
+  for (int c = 0; c < 5; ++c) {
+    const Uniforms own = [&](const std::string& n, float* out, int count) {
+      if (n != name) return uniforms(n, out, count);
+      for (int k = 0; k < count; ++k) out[k] = k == c ? 0.3f : 0.6f;
+      return true;
+    };
+    seen[c] = m->run(own, names, "", 0, 0, &lit).color;                         // the last one has nothing changed
+  }
+  const Value& all = seen[4]; if (all.count() < 3 || all.lost & 7u) return false;
+  for (int c = 0; c < 3; ++c) for (int k = 0; k < 3; ++k) {
+    if (seen[c].lost >> k & 1 || std::fabs(all.v[k]) < 1e-4 || std::fabs(seen[c].v[k] / all.v[k] - (k == c ? 0.5 : 1)) > 0.02) return false;
+  }
+  alpha = all.count() > 3 && !((all.lost | seen[3].lost) >> 3 & 1) && std::fabs(all.v[3]) > 1e-4 && std::fabs(seen[3].v[3] / all.v[3] - 0.5) < 0.02;
+  return true;
+}
+
+bool ShaderReader::clip(const Uniforms& uniforms, const std::string& position, double out[16], std::vector<std::string>& names) const {
+  static constexpr double kAt[5][3] = { { 0, 0, 0 }, { 1, 0, 0 }, { 0, 1, 0 }, { 0, 0, 1 }, { 3, -2, 5 } }; double seen[5][4];
+  for (int i = 0; i < 5; ++i) {
+    Machine v(m->vertex, uniforms, names); bool found = false;
+    for (const Global& g : m->vertex.globals) if (g.role == Global::In) {
+      Value a = v.zero(g.type); if (g.name == position) { found = true; for (int k = 0; k < std::min(g.type.rows, 3); ++k) a.v[k] = kAt[i][k]; if (g.type.rows == 4) a.v[3] = 1; }
+      v.globals[g.name] = a;
+    }
+    if (!found) return false;
+    v.run(); const auto p = v.globals.find("gl_Position");
+    if (p == v.globals.end() || p->second.count() != 4 || !p->second.known()) return false;
+    for (int k = 0; k < 4; ++k) seen[i][k] = p->second.v[k];
+  }
+  double size = 1e-6; for (auto& row : seen) for (double x : row) { if (!std::isfinite(x)) return false; size = std::max(size, std::fabs(x)); }
+  for (int k = 0; k < 4; ++k) {
+    double sum = seen[0][k]; for (int i = 0; i < 3; ++i) { out[i * 4 + k] = seen[i + 1][k] - seen[0][k]; sum += out[i * 4 + k] * kAt[4][i]; } out[12 + k] = seen[0][k];
+    if (std::fabs(sum - seen[4][k]) > 1e-5 * size) return false;                // bent by wind, or skinned
+  }
+  return true;
+}
+
 ShaderFacts ShaderReader::read(const Uniforms& uniforms, const std::string& preferred, const std::string& color, const std::function<int(const std::string&)>& nameScore) const {
   ShaderFacts out; std::vector<std::string> names; uint64_t deps = 0;
   const Impl::Run base = m->run(uniforms, names, "", 0, 0, nullptr);

@@ -3,6 +3,7 @@
 #define XXH_INLINE_ALL
 #include "../../../src/util/xxHash/xxhash.h"
 #include "gles_layer.h"
+#include "mirror.h"
 #include "../runtime/profile.h"
 #include "remix_mobile.h"
 #include "shader_reader.h"
@@ -35,7 +36,7 @@
 #include <GLES3/gl32.h>
 #include <GLES2/gl2ext.h>
 
-constexpr const char* kWrapperVersion = "0.7.8";
+constexpr const char* kWrapperVersion = "0.8.0";
 namespace rpm { void logf(const char* fmt, ...) __attribute__((format(printf, 1, 2))); void markPosedMesh(remixapi_MeshHandle mesh); bool canPresentWithin(uint32_t milliseconds); std::string presentError(); void askLessOfGpu(); }
 namespace rpm { uint64_t frameWithoutDetail(); }
 using rpm::logf;
@@ -106,7 +107,16 @@ template <typename T> uint64_t hashValue(const T& v, uint64_t seed) { return has
 
 // ---------------------------------------------------------------- shadow state
 
-struct BufferObj { std::vector<uint8_t> data; uint32_t version = 0; void* mapped = nullptr; size_t mapOffset = 0, mapSize = 0; GLbitfield access = 0; };
+// A buffer's content: a copy of our own, or a look at memory that belongs to somebody else.
+struct Bytes {
+  std::vector<uint8_t> own; const uint8_t* seen = nullptr; size_t seenSize = 0;
+  size_t size() const { return seen ? seenSize : own.size(); }
+  uint8_t* data() { return seen ? const_cast<uint8_t*>(seen) : own.data(); }
+  const uint8_t* data() const { return seen ? seen : own.data(); }
+  template <typename A, typename B> void assign(A a, B b) { seen = nullptr; own.assign(a, b); }
+  void look(const uint8_t* p, size_t n) { own.clear(); seen = p; seenSize = n; }
+};
+struct BufferObj { Bytes data; uint32_t version = 0; void* mapped = nullptr; size_t mapOffset = 0, mapSize = 0; GLbitfield access = 0; };
 struct Sampling { bool nearest = false, clampU = false, clampV = false; };
 // A texture that holds one small picture for each kind of block. Every picture gets a name of its own, which stays the same when it changes.
 struct Sheet { int across = 0, width = 0, height = 0; uint64_t version = 0; std::vector<uint8_t> pixels; std::unordered_map<int, uint64_t> sent; };   // sent: the content that Remix has
@@ -139,6 +149,7 @@ struct Program {
   uint64_t mark = 0;                                                  // names the program in the texture lists, for draws without a texture
   rpm::ShaderFacts facts; uint64_t factsKey = 0; std::map<uint64_t, rpm::ShaderFacts> readBefore; std::map<std::string, int> attributes; std::unordered_map<std::string, int> uniformByName; int uvAt[2] = { 0, 1 }; uint64_t askAgain = 0; int asked = 0;
   bool moves = false; double movedBy[3] = {}; uint64_t movedKey = 0; std::vector<std::string> movedUniforms;   // with mobile.movingOrigin
+  int learned = 0, tries = 0, tintTries = 0; bool tintAlpha = true; uint32_t turned = 0; bool byRun = false; std::vector<std::string> clipUniforms; uint64_t clipKey = 0, learnAt = 0; float clipNow[16] = {};   // for shaders without names, see learnMatrices()
   int matrixIndex = -1; std::string matrixIndexName; std::map<uint32_t, int> elements;   // the attribute that picks a matrix, with mobile.matrix.perVertex
   Program() { std::fill(std::begin(role), std::end(role), -1); }
 };
@@ -169,7 +180,7 @@ struct Record {
 struct Config {
   bool enable = true, menu = true, rayTracing = true, skipRaster = false, logDraws = false, dumpTextures = false, captureSkinned = true, autoSky = true, vertexColors = true;
   // For single games. games/ turns them on, so that no other game changes.
-  bool streamedMeshes = false, pictureInScene = false, readClipDistances = false, transposed = false, materialColors = false, movingOrigin = false, perVertex = false, shaderOpacity = false, premultipliedAlpha = false;
+  bool streamedMeshes = false, pictureInScene = false, readClipDistances = false, transposed = false, materialColors = false, movingOrigin = false, perVertex = false, shaderOpacity = false, premultipliedAlpha = false, traceVulkan = false;
   int blockTextures = 0, textureSize = 512, texturesPerFrame = 8, evictFrames = 240, skinnedVertexLimit = 65536;
   std::vector<std::string> names[kRoles], albedoSamplers, materialColorNames, viewport; std::unordered_set<uint64_t> uiTextures;
   std::vector<std::pair<std::string, std::string>> runtime; std::string path, folder, menuButton = "right, 0.38";
@@ -196,6 +207,9 @@ uint64_t g_frame = 1; bool g_injected = false, g_configLoaded = false; EGLint g_
 Stats g_lastTotals, g_lastFrame; uint32_t g_traced = 0, g_tracedNow = 0; bool g_cutNext = false; std::string g_problem; bool g_havePicture = false, g_preparing = false;
 int g_gpuFailures = 0; std::string g_gpuFailure;                             // how often the GPU gave up in this run, and what it said last
 
+// A Vulkan game, see mirror.h.
+struct Mirror { bool on = false; int width = 0, height = 0; bool flipped = true, reversedDepth = false; rpm::mirror::Seen seen = rpm::mirror::Seen::kUnknown; GLuint fbo = 0, texture = 0; int fboW = 0, fboH = 0; int box[4] = {}; } g_mirror;
+
 Context& ctx() {
   if (!t_ctx) { Lock l(g_lock); t_ctx = &g_contexts[GLR(eglGetCurrentContext) ? GLR(eglGetCurrentContext)() : EGL_NO_CONTEXT]; }
   if (!t_ctx->version) {
@@ -219,7 +233,7 @@ std::vector<std::string> split(const std::string& s) { std::vector<std::string> 
 bool* boolSetting(const std::string& k) {
   Config& c = g_config; static const std::unordered_map<std::string, bool*> t = { { "mobile.enable", &c.enable }, { "mobile.menu", &c.menu }, { "mobile.skipRaster", &c.skipRaster }, { "mobile.logDraws", &c.logDraws }, { "mobile.dumpTextures", &c.dumpTextures },
     { "mobile.captureSkinned", &c.captureSkinned }, { "mobile.autoSky", &c.autoSky }, { "mobile.vertexColors", &c.vertexColors },
-    { "mobile.streamedMeshes", &c.streamedMeshes }, { "mobile.pictureInScene", &c.pictureInScene }, { "mobile.readClipDistances", &c.readClipDistances }, { "mobile.matrix.transposed", &c.transposed }, { "mobile.materialColors", &c.materialColors }, { "mobile.movingOrigin", &c.movingOrigin }, { "mobile.matrix.perVertex", &c.perVertex }, { "mobile.shaderOpacity", &c.shaderOpacity } };
+    { "mobile.streamedMeshes", &c.streamedMeshes }, { "mobile.pictureInScene", &c.pictureInScene }, { "mobile.readClipDistances", &c.readClipDistances }, { "mobile.matrix.transposed", &c.transposed }, { "mobile.materialColors", &c.materialColors }, { "mobile.movingOrigin", &c.movingOrigin }, { "mobile.matrix.perVertex", &c.perVertex }, { "mobile.shaderOpacity", &c.shaderOpacity }, { "mobile.traceVulkan", &c.traceVulkan } };
   auto it = t.find(k); return it == t.end() ? nullptr : it->second;
 }
 struct IntSetting { int* value; int low, high; };
@@ -376,9 +390,12 @@ std::string simplify(const std::string& name) {
 bool has(const std::string& s, std::initializer_list<const char*> words) { for (const char* w : words) if (s.find(w) != std::string::npos) return true; return false; }
 bool ends(const std::string& s, const char* e) { size_t n = std::strlen(e); return s.size() >= n && !s.compare(s.size() - n, n, e); }
 
+// A name from a settings file, which is without the block that a Vulkan shader keeps the uniform in.
+bool sameName(const std::string& uniform, const std::string& wanted) { return uniform == wanted || (uniform.size() > wanted.size() + 1 && ends(uniform, wanted.c_str()) && uniform[uniform.size() - wanted.size() - 1] == '.'); }
+
 Role roleOf(const std::string& raw) {
   std::string plain = raw.substr(0, raw.find('['));
-  for (int r = 0; r < kRoles; ++r) for (auto& n : g_config.names[r]) if (n == plain) return Role(r);
+  for (int r = 0; r < kRoles; ++r) for (auto& n : g_config.names[r]) if (sameName(plain, n)) return Role(r);
   std::string s = simplify(raw);
   if (has(s, { "inv", "prev", "last", "shadow", "light", "normal", "texture", "texmat", "nonjitter", "bone", "joint", "worldtoobject", "worldtolocal" })) return kNone;
   if (has(s, { "modelviewproj", "worldviewproj", "mvp", "wvp", "objecttoclip", "localtoclip", "modeltoclip" })) return kMvp;
@@ -454,7 +471,7 @@ void reflect(GLuint id, Program& p) {
   }
   if (bestSampler < -1) p.sampler = -1;
   // The color of an object without vertex colors. The first name that the program has counts.
-  if (p.color < 0) for (auto& want : g_config.materialColorNames) for (size_t i = 0; i < p.uniforms.size() && p.materialColor < 0; ++i) if (p.uniforms[i].name == want) p.materialColor = int(i);
+  if (p.color < 0) for (auto& want : g_config.materialColorNames) for (size_t i = 0; i < p.uniforms.size() && p.materialColor < 0; ++i) if (sameName(p.uniforms[i].name, want)) p.materialColor = int(i);
   p.arraySampler = p.sampler >= 0 && p.uniforms[p.sampler].type == GL_SAMPLER_2D_ARRAY;
   if (p.sampler >= 0) p.about += "; texture " + p.uniforms[p.sampler].name + (p.arraySampler ? " (array)" : "") + (p.texcoord < 0 ? ", no texture coordinates found" : "");
   if (p.sampler >= 0) { std::string want = p.uniforms[p.sampler].name.substr(0, p.uniforms[p.sampler].name.find('[')) + "_ST"; for (size_t i = 0; i < p.uniforms.size(); ++i) if (p.uniforms[i].type == GL_FLOAT_VEC4 && p.uniforms[i].name.substr(0, p.uniforms[i].name.find('[')) == want) p.st = int(i); }
@@ -481,6 +498,7 @@ const float* readFloats(const Program& p, int index, int floats, float* out) {
 bool uniformValue(GLuint id, const Program& p, const std::string& path, float* out, int count) {
   auto it = p.uniformByName.find(path); int element = 0;
   if (it == p.uniformByName.end() && !path.empty() && path.back() == ']') { const size_t b = path.rfind('['); element = std::atoi(path.c_str() + b + 1); it = p.uniformByName.find(path.substr(0, b) + "[0]"); if (it == p.uniformByName.end()) it = p.uniformByName.find(path.substr(0, b)); }
+  if (it == p.uniformByName.end() && g_mirror.on && path.find('.') == std::string::npos) it = std::find_if(p.uniformByName.begin(), p.uniformByName.end(), [&](const auto& u) { return sameName(u.first, path); });
   if (it == p.uniformByName.end()) return false;                      // the driver removed it, so nothing that is visible needs it
   const Uniform& u = p.uniforms[size_t(it->second)];
   if (u.block < 0) {
@@ -544,10 +562,80 @@ void understand(GLuint id, Program& p) {
   p.readBefore[key] = p.facts; p.factsKey = key;
 }
 
+// Vulkan turns the picture upside down and has depths from 0 to 1, or from 1 to 0. This makes the matrix one for OpenGL.
+void toOpenGl(float* m) {
+  for (int i = 0; i < 4; ++i) {
+    if (g_mirror.flipped) m[i * 4 + 1] = -m[i * 4 + 1];
+    m[i * 4 + 2] = g_mirror.reversedDepth ? m[i * 4 + 3] - 2 * m[i * 4 + 2] : 2 * m[i * 4 + 2] - m[i * 4 + 3];
+  }
+}
+
+// What the shader does to a position, by running it. Returns false when that is no matrix.
+bool runForClip(GLuint id, Program& p, float* out) {
+  uint64_t key = 0x636c6970ull; for (const std::string& u : p.clipUniforms) { float v[16] = {}; uniformValue(id, p, u, v, 16); key = hashBytes(v, sizeof(v), key); }
+  if (p.clipKey == key && !p.clipUniforms.empty()) { std::memcpy(out, p.clipNow, 64); return true; }
+  std::string position; for (auto& [name, loc] : p.attributes) if (loc == p.position) position = name;
+  double m[16]; std::vector<std::string> names;
+  if (!p.reader->clip([&](const std::string& n, float* v, int count) { return uniformValue(id, p, n, v, count); }, position, m, names)) return false;
+  for (int i = 0; i < 16; ++i) out[i] = p.clipNow[i] = float(m[i]);
+  p.clipUniforms = std::move(names); p.clipKey = 0x636c6970ull; for (const std::string& u : p.clipUniforms) { float v[16] = {}; uniformValue(id, p, u, v, 16); p.clipKey = hashBytes(v, sizeof(v), p.clipKey); }
+  return true;
+}
+
+// Finds out which uniforms are the matrices of a shader without names. The shader shows where a vertex ends up, and the matrix of the camera
+// is the one that leaves a plain transform when it is taken out of that. After that, the draws only read the two uniforms.
+void learnMatrices(GLuint id, Program& p) {
+  constexpr int kFound = 1, kFlatOnly = 2;
+  if (p.learned == kFound || g_frame < p.learnAt) return;
+  if (p.role[kMvp] >= 0 || p.role[kViewProj] >= 0 || p.role[kProj] >= 0) { p.learned = kFound; return; }
+  if (!p.opened) { p.opened = true; p.reader = rpm::ShaderReader::open(p.vertexSource, p.fragmentSource, &p.readProblem, true); if (!p.reader && g_config.logDraws) logf("program %u: its shader was not read: %s", id, p.readProblem.c_str()); }
+  p.learnAt = g_frame + (++p.tries < 5 ? 1 : 120);
+  float clip[16]; double inverse[16];
+  try { if (!p.reader || !runForClip(id, p, clip)) { p.learned = kFlatOnly; return; } } catch (const std::exception& e) { p.readProblem = e.what(); if (g_config.logDraws) logf("program %u: its shader was not run: %s", id, e.what()); p.reader.reset(); p.learned = kFlatOnly; return; }
+  if (!isPerspective(clip)) { p.learned = kFlatOnly; return; }
+  auto same = [](const float* a, const float* b) { float d = 0, n = 1e-6f; for (int i = 0; i < 16; ++i) { d = std::max(d, std::fabs(a[i] - b[i])); n = std::max(n, std::fabs(b[i])); } return d < 1e-4f * n; };
+  auto turn = [](float* m) { for (int i = 0; i < 4; ++i) for (int j = 0; j < i; ++j) std::swap(m[i * 4 + j], m[j * 4 + i]); };
+  struct Candidate { int index; bool turned; float m[16]; }; std::vector<Candidate> all;
+  for (size_t i = 0; i < p.uniforms.size(); ++i) if (const Uniform& u = p.uniforms[i]; u.type == GL_FLOAT_MAT4 || (u.type == GL_FLOAT_VEC4 && u.size == 4)) {
+    Candidate c{ int(i), false, {} }; if (!readFloats(p, int(i), 16, c.m)) continue; all.push_back(c); turn(c.m); c.turned = true; all.push_back(c);
+  }
+  const Candidate *camera = nullptr, *world = nullptr; float left[16];
+  for (const Candidate& c : all) if (!camera && same(c.m, clip)) { p.role[kMvp] = c.index; p.turned = c.turned << kMvp; p.learned = kFound; }
+  for (const Candidate& c : all) {
+    if (p.learned == kFound || !isPerspective(c.m) || !invert(c.m, inverse)) continue;
+    double x[16], most = 0; for (int i = 0; i < 4; ++i) for (int j = 0; j < 4; ++j) { x[i * 4 + j] = 0; for (int k = 0; k < 4; ++k) x[i * 4 + j] += double(clip[i * 4 + k]) * inverse[k * 4 + j]; if (j < 3) most = std::max(most, std::fabs(x[i * 4 + j])); }
+    if (std::fabs(x[3]) + std::fabs(x[7]) + std::fabs(x[11]) > 1e-3 * std::max(most, 1e-6) || std::fabs(x[15] - 1) > 1e-2) continue;
+    for (int i = 0; i < 16; ++i) left[i] = float(x[i]);
+    const Candidate* fits = nullptr; for (const Candidate& w : all) if (&w != &c && isAffine(w.m) && same(left, w.m)) { fits = &w; break; }
+    if (!camera || fits) { camera = &c; world = fits; } if (fits) break;
+  }
+  if (camera && world) { p.role[kViewProj] = camera->index; p.role[kWorld] = world->index; p.turned = uint32_t(camera->turned) << kViewProj | uint32_t(world->turned) << kWorld; p.learned = kFound; }
+  else if (p.learned != kFound) { p.byRun = true; p.learned = kFound; }
+  const std::string found = p.byRun ? "none in the uniforms, the shader is run for each draw" : p.role[kMvp] >= 0 ? "mvp " + p.uniforms[size_t(p.role[kMvp])].name : "view-projection " + p.uniforms[size_t(p.role[kViewProj])].name + ", world " + p.uniforms[size_t(p.role[kWorld])].name;
+  p.about += "; matrices found by running it: " + found; if (g_config.logDraws) logf("program %u: matrices: %s", id, found.c_str());
+}
+
+// The color of a material in a shader without names. Lights multiply the picture as well, but they lie with the camera, for all objects.
+void learnTint(GLuint id, Program& p) {
+  if (p.tint >= 0 || p.materialColor >= 0 || !p.reader || !p.facts.sampled || p.tintTries > 4 || g_frame < p.learnAt) return;
+  ++p.tintTries; const int camera = p.role[kViewProj] >= 0 ? p.uniforms[size_t(p.role[kViewProj])].block : -1;
+  for (size_t i = 0; i < p.uniforms.size() && p.tint < 0; ++i) if (const Uniform& u = p.uniforms[i]; (u.type == GL_FLOAT_VEC4 || u.type == GL_FLOAT_VEC3) && u.size == 1 && (u.block < 0 || u.block != camera)) {
+    try { if (p.reader->tints([&](const std::string& n, float* out, int count) { return uniformValue(id, p, n, out, count); }, u.name, p.facts.sampler, p.tintAlpha)) p.tint = int(i); } catch (const std::exception&) { p.tintTries = 5; return; }
+  }
+  if (p.tint >= 0) { p.about += "; tinted by " + p.uniforms[size_t(p.tint)].name; if (g_config.logDraws) logf("program %u: tinted by %s", id, p.uniforms[size_t(p.tint)].name.c_str()); }
+}
+
 // Fills the record's matrices. Returns false when the draw is not a perspective 3D draw.
 bool readMatrices(const Program& p, Record& r) {
+  if (g_mirror.on && p.byRun) {
+    try { if (!runForClip(ctx().program, const_cast<Program&>(p), r.clip) || !isPerspective(r.clip)) return false; } catch (const std::exception&) { return false; }
+    toOpenGl(r.clip); return true;
+  }
+  if (g_mirror.on && p.learned != 1) return false;                        // drawn flat, or not understood
   float m[kRoles][16]; bool got[kRoles];
   for (int i = 0; i < kRoles; ++i) got[i] = p.role[i] >= 0 && readFloats(p, p.role[i], 16, m[i]);
+  for (int role = 0; role < kRoles; ++role) if (p.turned >> role & 1 && got[role]) for (int i = 0; i < 4; ++i) for (int j = 0; j < i; ++j) std::swap(m[role][i * 4 + j], m[role][j * 4 + i]);
+  if (g_mirror.on) for (Role role : { kProj, kViewProj, kMvp }) if (got[role]) toOpenGl(m[role]);
   // The shader multiplies these from the other side.
   if (g_config.transposed) for (Role role : { kWorld, kView, kModelView }) if (got[role]) for (int i = 0; i < 4; ++i) for (int j = 0; j < i; ++j) std::swap(m[role][i * 4 + j], m[role][j * 4 + i]);
   // The shader places the picture itself: pixel = xy / w * scale + offset - origin, then position = ((pixel + area.xy) * area.zw - 1) * w.
@@ -1009,6 +1097,7 @@ bool handTransform(const Record& r, const float* viewProj, const float* view, co
 
 // Keeps the game's own picture of the frame that has just been handed over, until that is traced.
 void keepDetail(Context& c) {
+  if (g_mirror.on) return;
   const uint64_t frame = rpm::frameWithoutDetail();
   if (!frame || c.version < 3 || c.noDetail || g_config.skipRaster) return;
   StateGuard guard(c); const int slot = int(frame & 1);
@@ -1030,6 +1119,7 @@ bool showPicture(Context& c) {
   ScopedCpuProfileZoneN("Show the picture");
   remixapi_MobileFrame f{}; f.structSize = sizeof(f);
   if (remixapi_mobile_GetFrame(&f) != REMIXAPI_ERROR_CODE_SUCCESS || !f.pixels) return false;
+  if (g_mirror.on) return true;                                         // the Vulkan side shows it
   StateGuard guard(c);
   if (!c.overlayProgram) { c.overlayProgram = buildProgram(kOverlayFs); GLR(glGenTextures)(1, &c.overlayTexture); }
   next_glBindTexture(GL_TEXTURE_2D, c.overlayTexture);
@@ -1141,16 +1231,16 @@ void submitScene(Context& c) {
   keepDetail(c); g_havePicture = showPicture(c); if (g_havePicture) g_preparing = false;
 }
 
+void surfaceSize(EGLint& w, EGLint& h);
 void inject() {
   g_injected = true;
   if (g_state != kRunning || g_records.empty()) return;
-  EGLDisplay d = GLR(eglGetCurrentDisplay)(); EGLSurface s = GLR(eglGetCurrentSurface)(EGL_DRAW);
-  GLR(eglQuerySurface)(d, s, EGL_WIDTH, &g_surfaceW); GLR(eglQuerySurface)(d, s, EGL_HEIGHT, &g_surfaceH);
+  surfaceSize(g_surfaceW, g_surfaceH);
   if (g_config.pictureInScene) { g_surfaceW = g_target.area[2]; g_surfaceH = g_target.area[3]; }
   if (g_surfaceW > 0 && g_surfaceH > 0) submitScene(ctx());
 }
 
-void surfaceSize(EGLint& w, EGLint& h) { EGLDisplay d = GLR(eglGetCurrentDisplay)(); EGLSurface s = GLR(eglGetCurrentSurface)(EGL_DRAW); w = h = 0; if (s == EGL_NO_SURFACE) return; GLR(eglQuerySurface)(d, s, EGL_WIDTH, &w); GLR(eglQuerySurface)(d, s, EGL_HEIGHT, &h); }
+void surfaceSize(EGLint& w, EGLint& h) { if (g_mirror.on) { w = g_mirror.width; h = g_mirror.height; return; } EGLDisplay d = GLR(eglGetCurrentDisplay)(); EGLSurface s = GLR(eglGetCurrentSurface)(EGL_DRAW); w = h = 0; if (s == EGL_NO_SURFACE) return; GLR(eglQuerySurface)(d, s, EGL_WIDTH, &w); GLR(eglQuerySurface)(d, s, EGL_HEIGHT, &h); }
 void leaveScene() { g_scene.reset(); g_sceneArea = g_largest = 0; g_records.clear(); g_captures.clear(); g_wanted.clear(); g_wantedTiles.clear(); g_injected = false; }
 
 // ---------------------------------------------------------------- the menu
@@ -1247,8 +1337,8 @@ const char* const kMenuFs = "precision mediump float; varying highp vec2 uv; var
 
 void drawMenu() {
   ScopedCpuProfileZoneN("Menu");
-  EGLDisplay display = GLR(eglGetCurrentDisplay)(); EGLSurface surface = GLR(eglGetCurrentSurface)(EGL_DRAW); EGLint w = 0, h = 0;
-  if (!GLR(eglQuerySurface)(display, surface, EGL_WIDTH, &w) || !GLR(eglQuerySurface)(display, surface, EGL_HEIGHT, &h) || w < 64 || h < 64) return;
+  EGLint w = 0, h = 0; surfaceSize(w, h); std::fill(std::begin(g_mirror.box), std::end(g_mirror.box), 0);
+  if (w < 64 || h < 64) return;
   static auto last = std::chrono::steady_clock::now(); auto now = std::chrono::steady_clock::now(); const float seconds = std::chrono::duration<float>(now - last).count(); last = now;
   rpm_menu::startTouch();
   ImDrawData* data = rpm_menu::frame(g_menuHost, w, h, seconds); if (!data || !data->TotalVtxCount) return;
@@ -1262,7 +1352,7 @@ void drawMenu() {
       next_glBindTexture(GL_TEXTURE_2D, c.menuFont); next_glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, fw, fh, 0, GL_RGBA, GL_UNSIGNED_BYTE, pixels); c.menuFontVersion = version;
       for (auto [k, v] : { std::pair{ GL_TEXTURE_MIN_FILTER, GL_LINEAR }, { GL_TEXTURE_MAG_FILTER, GL_LINEAR }, { GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE }, { GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE } }) GLR(glTexParameteri)(GL_TEXTURE_2D, GLenum(k), v);
     }
-    next_glBindFramebuffer(GL_FRAMEBUFFER, 0); next_glViewport(0, 0, w, h); next_glUseProgram(c.menuProgram); GLR(glUniform2f)(c.menuScale, 2.0f / float(w), 2.0f / float(h));
+    next_glBindFramebuffer(GL_FRAMEBUFFER, g_mirror.fbo); next_glViewport(0, 0, w, h); next_glUseProgram(c.menuProgram); GLR(glUniform2f)(c.menuScale, 2.0f / float(w), 2.0f / float(h));
     next_glEnable(GL_BLEND); next_glEnable(GL_SCISSOR_TEST); GLR(glBlendEquation)(GL_FUNC_ADD); next_glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
     for (GLuint i = 0; i < 3; ++i) next_glEnableVertexAttribArray(i);
     for (ImDrawList* list : data->CmdLists) {
@@ -1270,7 +1360,9 @@ void drawMenu() {
       next_glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, sizeof(ImDrawVert), v + offsetof(ImDrawVert, pos)); next_glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, sizeof(ImDrawVert), v + offsetof(ImDrawVert, uv)); next_glVertexAttribPointer(2, 4, GL_UNSIGNED_BYTE, GL_TRUE, sizeof(ImDrawVert), v + offsetof(ImDrawVert, col));
       for (const ImDrawCmd& cmd : list->CmdBuffer) {
         const int x0 = std::max(0, int(cmd.ClipRect.x)), y0 = std::max(0, int(cmd.ClipRect.y)), x1 = std::min(w, int(cmd.ClipRect.z)), y1 = std::min(h, int(cmd.ClipRect.w)); if (x1 <= x0 || y1 <= y0) continue;
-        GLR(glScissor)(x0, h - y1, x1 - x0, y1 - y0); next_glBindTexture(GL_TEXTURE_2D, cmd.GetTexID() ? GLuint(cmd.GetTexID()) : c.menuFont); next_glDrawElements(GL_TRIANGLES, GLsizei(cmd.ElemCount), GL_UNSIGNED_SHORT, list->IdxBuffer.Data + cmd.IdxOffset);
+        GLR(glScissor)(x0, h - y1, x1 - x0, y1 - y0);
+        if (g_mirror.on) { int* b = g_mirror.box; const bool none = b[2] <= b[0]; b[0] = none ? x0 : std::min(b[0], x0); b[1] = none ? y0 : std::min(b[1], y0); b[2] = std::max(b[2], x1); b[3] = std::max(b[3], y1); }
+        next_glBindTexture(GL_TEXTURE_2D, cmd.GetTexID() ? GLuint(cmd.GetTexID()) : c.menuFont); next_glDrawElements(GL_TRIANGLES, GLsizei(cmd.ElemCount), GL_UNSIGNED_SHORT, list->IdxBuffer.Data + cmd.IdxOffset);
       }
     }
     next_glDisable(GL_SCISSOR_TEST);
@@ -1326,6 +1418,7 @@ std::string reportText() {
   line("frames: %llu by the game, %llu by Android's windows, %llu traced", static_cast<unsigned long long>(g_gameFrames), static_cast<unsigned long long>(g_androidFrames), static_cast<unsigned long long>(g_tracedFrames));
   if (!g_glName.empty()) line("OpenGL: %s", g_glName.c_str());
   if (g_gpuFailures) line("the GPU gave up %d times, the last time: %s", g_gpuFailures, g_gpuFailure.c_str());
+  if (g_mirror.on) line("%s", "drawn with Vulkan");
   if (g_fromVulkan) line("%s", "the game asked for Vulkan and was sent to OpenGL ES");
   if (rpm::isTranslated()) line("runs through a translator, %d calls caught", g_caught);
   if (g_state == kRunning) {
@@ -1382,9 +1475,12 @@ bool onDraw(const DrawCall& d) {
     if (g_config.logDraws) logf("program %u: its objects without a texture are 0x%016llX", c.program, static_cast<unsigned long long>(p.mark));
   }
   const bool uiTagged = tex != allTextures().end() ? tex->second.layers[0].hash && g_config.uiTextures.count(tex->second.layers[0].hash) : g_config.uiTextures.count(p.mark) != 0;
+  if (g_mirror.on) learnMatrices(c.program, p);
   const bool perspective = !uiTagged && readMatrices(p, r) && !(!c.depthTest && c.blend);
+  g_mirror.seen = perspective ? rpm::mirror::Seen::kScene : rpm::mirror::Seen::kFlat;
   if (!perspective) {
     left(kFlat);
+    if (g_mirror.on) for (int s : p.samplers) if (auto t = allTextures().find(textureAt(s)); t != allTextures().end() && t->second.renderedFrame + 1 >= g_frame) g_mirror.seen = rpm::mirror::Seen::kPostProcess;
     if (g_config.pictureInScene && c.objects == g_scene && !g_records.empty()) {
       // The game draws its display into the same image, after the scene. A flat draw between two 3D ones is not the display yet.
       // A draw into another image shows that the scene is complete too, because it takes the picture from there.
@@ -1403,13 +1499,13 @@ bool onDraw(const DrawCall& d) {
   if (d.instances > 1) { ++g_stats.instanced; left(kInstanced); return true; }
   if (p.position < 0) { ++g_stats.noPosition; left(kNoPosition); return true; }
 
-  understand(c.program, p); if (g_config.movingOrigin) followOrigin(c.program, p, r);
+  understand(c.program, p); if (g_mirror.on) learnTint(c.program, p); if (g_config.movingOrigin) followOrigin(c.program, p, r);
   r.texture = p.sampler >= 0 ? textureAt(p.sampler) : 0; r.mark = p.mark;
   r.blend = c.blend && !(c.src == GL_ONE && c.dst == GL_ZERO); r.src = c.src; r.dst = c.dst; r.cutout = p.facts.cutoutKnown ? p.facts.cutout : p.cutout; r.alphaRef = p.facts.cutout ? p.facts.alphaRef : 0.5f; r.doubleSided = !c.cull; r.sky = g_config.autoSky && !c.depthMask && !r.blend;
   if (r.blend && c.dst == GL_ZERO) r.blend = false;
   r.front = c.front && c.clearedFbo == c.drawFbo;
   const float one[4] = { 1, 1, 1, 1 };
-  std::memcpy(r.tint, one, 16); const int tint = p.tint < 0 && g_config.materialColors ? p.materialColor : p.tint; if (tint >= 0) { int n = p.uniforms[tint].type == GL_FLOAT_VEC3 ? 3 : 4; readFloats(p, tint, n, r.tint); }
+  std::memcpy(r.tint, one, 16); const int tint = p.tint < 0 && g_config.materialColors ? p.materialColor : p.tint; if (tint >= 0) { int n = p.uniforms[tint].type == GL_FLOAT_VEC3 ? 3 : 4; readFloats(p, tint, n, r.tint); if (!p.tintAlpha) r.tint[3] = 1; }
   float st[4] = { 1, 1, 0, 0 }; if (p.st >= 0) readFloats(p, p.st, 4, st);
   const float named[6] = { st[0], 0, st[2], 0, st[1], st[3] }; std::memcpy(r.uv, p.facts.mapped ? p.facts.uv : named, sizeof(r.uv));
   if (p.color >= 0 && g_config.vertexColors && !vaoColorOn(c, p)) { const float* k = c.current[p.color]; if (k[0] + k[1] + k[2] > 0) for (int i = 0; i < 4; ++i) if (i < 3 ? p.facts.vertexColor : p.facts.vertexAlpha) r.tint[i] *= k[i]; } // a constant color attribute is a tint
@@ -1683,6 +1779,106 @@ void hook_glDrawArraysInstanced(GLenum m, GLint f, GLsizei n, GLsizei c) { if (o
 void hook_glDrawElementsInstanced(GLenum m, GLsizei n, GLenum t, const void* i, GLsizei c) { if (onDraw({ m, n, 0, t, i, 0, c })) next_glDrawElementsInstanced(m, n, t, i, c); }
 
 } // namespace
+
+// ---------------------------------------------------------------- Vulkan games
+
+namespace rpm::mirror {
+
+bool start() {
+  static void* const egl = [] { void* p = dlopen("libEGL.so", RTLD_NOW); return p ? p : dlopen("libEGL.so.1", RTLD_NOW); }();
+  // The public functions, so that Android puts the wrapper's own layer in front of them.
+  auto of = [](const char* name) { void* p = dlsym(RTLD_DEFAULT, name); return p ? p : egl ? dlsym(egl, name) : nullptr; };
+#define RPM_EGL(name) auto* const name##_ = reinterpret_cast<decltype(&::name)>(of(#name))
+  RPM_EGL(eglGetDisplay); RPM_EGL(eglInitialize); RPM_EGL(eglChooseConfig); RPM_EGL(eglCreateContext); RPM_EGL(eglCreatePbufferSurface); RPM_EGL(eglMakeCurrent); RPM_EGL(eglBindAPI);
+#undef RPM_EGL
+  if (!eglGetDisplay_ || !eglInitialize_ || !eglChooseConfig_ || !eglCreateContext_ || !eglCreatePbufferSurface_ || !eglMakeCurrent_ || !eglBindAPI_) { logf("Vulkan: there is no EGL to read the game with"); return false; }
+  const EGLDisplay d = eglGetDisplay_(EGL_DEFAULT_DISPLAY); EGLConfig config = nullptr; EGLint n = 0;
+  const EGLint want[] = { EGL_SURFACE_TYPE, EGL_PBUFFER_BIT, EGL_RENDERABLE_TYPE, EGL_OPENGL_ES3_BIT, EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8, EGL_NONE }, version[] = { EGL_CONTEXT_CLIENT_VERSION, 3, EGL_NONE }, small[] = { EGL_WIDTH, 16, EGL_HEIGHT, 16, EGL_NONE };
+  if (!eglInitialize_(d, nullptr, nullptr) || !eglBindAPI_(EGL_OPENGL_ES_API) || !eglChooseConfig_(d, want, &config, 1, &n) || n < 1) { logf("Vulkan: EGL has no OpenGL ES 3"); return false; }
+  const EGLContext context = eglCreateContext_(d, config, EGL_NO_CONTEXT, version); const EGLSurface surface = eglCreatePbufferSurface_(d, config, small);
+  if (context == EGL_NO_CONTEXT || !eglMakeCurrent_(d, surface, surface, context)) { logf("Vulkan: no OpenGL ES context to read the game with"); return false; }
+  Lock l(g_lock);
+  if (!g_resolve) g_resolve = [](void*, const char* name) -> void* {
+    static void* const libraries[] = { egl, [] { void* p = dlopen("libGLESv3.so", RTLD_NOW); return p ? p : dlopen("libGLESv2.so.2", RTLD_NOW); }() };
+    for (void* library : libraries) if (void* p = library ? dlsym(library, name) : nullptr) return p;
+    static auto more = reinterpret_cast<void* (*)(const char*)>(dlsym(egl, "eglGetProcAddress")); return more ? more(name) : nullptr;
+  };
+  for (const RemixHook& h : kHooks) if (!*h.next) *h.next = reinterpret_cast<RemixProc>(driverFunction(h.name));
+  t_ctx = &g_contexts[context]; g_mirror.on = true; loadConfig(); ctx();
+  logf("Vulkan: reading the game through %s", reinterpret_cast<const char*>(GLR(glGetString)(GL_RENDERER)));
+  return true;
+}
+
+uint32_t makeProgram(const std::string& vertex, const std::string& fragment, std::string& problem) {
+  Lock l(g_lock); const GLuint id = GLR(glCreateProgram)(); GLint ok = 0; char log[600] = {};
+  for (auto [kind, text] : { std::pair{ GL_VERTEX_SHADER, &vertex }, { GL_FRAGMENT_SHADER, &fragment } }) {
+    const GLuint s = GLR(glCreateShader)(GLenum(kind)); const char* p = text->c_str(); hook_glShaderSource(s, 1, &p, nullptr); GLR(glCompileShader)(s); GLR(glGetShaderiv)(s, GL_COMPILE_STATUS, &ok);
+    if (!ok) { GLR(glGetShaderInfoLog)(s, sizeof(log), nullptr, log); problem = log; GLR(glDeleteProgram)(id); return 0; }
+    hook_glAttachShader(id, s);
+  }
+  const bool skinned = g_config.captureSkinned; g_config.captureSkinned = false; hook_glLinkProgram(id); g_config.captureSkinned = skinned;
+  GLR(glGetProgramiv)(id, GL_LINK_STATUS, &ok); if (!ok) { GLR(glGetProgramInfoLog)(id, sizeof(log), nullptr, log); problem = log; hook_glDeleteProgram(id); return 0; }
+  return id;
+}
+void deleteProgram(uint32_t id) { hook_glDeleteProgram(id); }
+
+uint32_t makeTexture(uint32_t format, uint32_t width, uint32_t height, uint32_t layers) {
+  Lock l(g_lock); GLuint id = 0; GLR(glGenTextures)(1, &id); const GLenum target = layers > 1 ? GL_TEXTURE_2D_ARRAY : GL_TEXTURE_2D; while (GLR(glGetError)() != GL_NO_ERROR) {}
+  hook_glActiveTexture(GL_TEXTURE0); hook_glBindTexture(target, id);
+  if (layers > 1) hook_glTexStorage3D(target, 1, format, GLsizei(width), GLsizei(height), GLsizei(layers)); else hook_glTexStorage2D(target, 1, format, GLsizei(width), GLsizei(height));
+  if (GLR(glGetError)() != GL_NO_ERROR) { deleteTexture(id); return 0; }
+  return id;
+}
+void fillTexture(uint32_t id, uint32_t layer, int x, int y, int width, int height, uint32_t format, uint32_t type, int rowLength, size_t size, const void* pixels) {
+  Lock l(g_lock); auto t = allTextures().find(id); if (t == allTextures().end()) return; const GLenum target = t->second.target; const GLint z = GLint(layer);
+  hook_glActiveTexture(GL_TEXTURE0); hook_glBindTexture(target, id); hook_glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0); GLR(glPixelStorei)(GL_UNPACK_ALIGNMENT, 1); GLR(glPixelStorei)(GL_UNPACK_ROW_LENGTH, type ? rowLength : 0);
+  if (target == GL_TEXTURE_2D_ARRAY) { if (type) hook_glTexSubImage3D(target, 0, x, y, z, width, height, 1, format, type, pixels); else hook_glCompressedTexSubImage3D(target, 0, x, y, z, width, height, 1, format, GLsizei(size), pixels); }
+  else if (type) hook_glTexSubImage2D(target, 0, x, y, width, height, format, type, pixels); else hook_glCompressedTexSubImage2D(target, 0, x, y, width, height, format, GLsizei(size), pixels);
+  GLR(glPixelStorei)(GL_UNPACK_ROW_LENGTH, 0); GLR(glPixelStorei)(GL_UNPACK_ALIGNMENT, 4);
+}
+void drawnInto(uint32_t texture) { Lock l(g_lock); filledOnGpu(texture); }
+void deleteTexture(uint32_t id) { hook_glDeleteTextures(1, &id); }
+
+void setBuffer(uint32_t id, const uint8_t* bytes, size_t size, uint32_t version) { Lock l(g_lock); BufferObj& b = buffers()[id]; b.data.look(bytes, size); b.version = version; }
+void deleteBuffer(uint32_t id) { Lock l(g_lock); buffers().erase(id); }
+void depthCleared(uint32_t target) { Lock l(g_lock); Context& c = ctx(); if (!g_records.empty() && !g_injected) { c.front = true; c.clearedFbo = target; } }
+void size(int width, int height) { Lock l(g_lock); g_mirror.width = width; g_mirror.height = height; }
+bool pictureInScene() { Lock l(g_lock); return g_config.pictureInScene; }
+bool wantsPicture() { Lock l(g_lock); return g_state == kRunning && g_havePicture && g_config.rayTracing && g_traced; }
+
+Seen draw(const Draw& d) {
+  Lock l(g_lock); Context& c = ctx(); constexpr GLuint kSamplers = 1u << 20; g_mirror.seen = Seen::kUnknown;
+  c.program = d.program; c.vao = 0; Vao& v = c.vaos[0]; v = Vao(); v.elements = d.indexBuffer;
+  for (const Attribute& a : d.attributes) if (a.location >= 0 && a.location < int(kAttribs)) {
+    Attrib& to = v.a[a.location]; to.on = true; to.buffer = a.buffer; to.size = a.size; to.type = a.type; to.norm = a.normalized; to.integer = a.integer; to.stride = GLsizei(a.stride); to.divisor = a.divisor; to.ptr = reinterpret_cast<const void*>(a.offset);
+  }
+  for (const Block& b : d.blocks) c.uniformBuffers[b.slot] = { GLintptr(b.buffer), GLintptr(b.offset), GLintptr(b.size) };
+  for (const Texture& t : d.textures) if (t.slot < kUnits) { (t.array ? c.texArray : c.tex2D)[t.slot] = t.id; c.sampler[t.slot] = kSamplers + t.slot; Sampling& s = c.objects->samplers[kSamplers + t.slot]; s.nearest = t.nearest; s.clampU = t.clampU; s.clampV = t.clampV; }
+  c.blend = d.blend; c.src = d.src; c.dst = d.dst; c.depthTest = d.depthTest; c.depthMask = d.depthWrite; c.cull = d.cull; c.cullFace = d.cullFace; c.frontFace = d.frontFace; c.colorMask = d.colorWrite;
+  c.drawFbo = d.target; if (d.target) c.fbos[d.target] = { d.hasColor, d.targetTexture };
+  std::copy(d.viewport, d.viewport + 4, c.viewport); g_mirror.flipped = d.flipped; g_mirror.reversedDepth = d.reversedDepth;
+  onDraw({ d.mode, d.count, d.first, d.indexType, reinterpret_cast<const void*>(d.indexOffset), d.baseVertex, d.instances });
+  return g_mirror.seen;
+}
+
+void endFrame(int width, int height, Menu& menu) {
+  Lock l(g_lock); size(width, height); menu = {}; Context& c = ctx();
+  if (g_mirror.fboW != width || g_mirror.fboH != height) {
+    if (!g_mirror.fbo) { GLR(glGenFramebuffers)(1, &g_mirror.fbo); GLR(glGenTextures)(1, &g_mirror.texture); }
+    next_glBindTexture(GL_TEXTURE_2D, g_mirror.texture); next_glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr); GLR(glTexParameteri)(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    next_glBindFramebuffer(GL_FRAMEBUFFER, g_mirror.fbo); next_glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, g_mirror.texture, 0); g_mirror.fboW = width; g_mirror.fboH = height;
+  }
+  c.drawFbo = 0; next_glBindFramebuffer(GL_FRAMEBUFFER, g_mirror.fbo); next_glDisable(GL_SCISSOR_TEST); next_glColorMask(true, true, true, true); GLR(glClearColor)(0, 0, 0, 0); next_glClear(GL_COLOR_BUFFER_BIT);
+  ::endFrame();
+  const int* b = g_mirror.box; if (b[2] <= b[0] || b[3] <= b[1]) return;
+  menu.x = b[0]; menu.y = b[1]; menu.width = b[2] - b[0]; menu.height = b[3] - b[1]; std::vector<uint8_t> up(size_t(menu.width) * size_t(menu.height) * 4); menu.pixels.resize(up.size());
+  next_glBindFramebuffer(GL_FRAMEBUFFER, g_mirror.fbo); GLR(glReadPixels)(menu.x, height - b[3], menu.width, menu.height, GL_RGBA, GL_UNSIGNED_BYTE, up.data());
+  const size_t row = size_t(menu.width) * 4; for (size_t y = 0; y < size_t(menu.height); ++y) std::memcpy(menu.pixels.data() + y * row, up.data() + (size_t(menu.height) - 1 - y) * row, row);
+}
+
+} // namespace rpm::mirror
+
+extern "C" __attribute__((visibility("default"))) int remixVulkanWanted(void) { Lock l(g_lock); loadConfig(); return g_config.enable && g_config.traceVulkan; }
 
 std::string rpm_menu::report() { return reportText(); }
 #ifndef __ANDROID__

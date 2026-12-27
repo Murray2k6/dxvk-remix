@@ -30,6 +30,12 @@ Entry format:
 
 ## 2026-12-27
 
+### Remix Plus Mobile 0.8.0: games that draw with Vulkan are traced
+Until now the wrapper only read OpenGL ES, so a game with nothing but Vulkan stayed as it was. Now a Vulkan layer follows what the game records, turns its shaders into GLSL with SPIRV-Cross, hands the draws to the code that reads OpenGL ES games, and draws the traced picture inside the game's own render pass, below its display. Shaders without names are run on the CPU to find the matrices and the material's color. Skinned characters, instances and geometry made by the GPU are left out or in their rest pose so far.
+- Options: added `mobile.traceVulkan` (default off): a game that has both Vulkan and OpenGL ES keeps Vulkan. Not a quality setting, so no graphics preset changes it.
+- Commits: the commit that adds this entry.
+- Docs: [Vulkan.md](../mobile/docs/Vulkan.md)
+
 ### Remix Plus Mobile 0.7.8: a GPU that gives up no longer ends ray tracing
 A player's phone showed "The GPU stopped answering" in a block world. The whole picture went to the GPU as one job, at a resolution that was only lowered after a frame had finished, and the first failure turned ray tracing off without a word about its reason. Now a slow or unknown GPU gets the picture in up to 64 jobs, GPUs without ray tracing hardware start with a small picture and grow from there, and after a failure ray tracing starts again with less to do, up to three times. The report says which call failed, at which size, and on which GPU.
 - Options: none. A frame that takes less than 60 ms still is one job, so no graphics preset changes it.

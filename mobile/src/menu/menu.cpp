@@ -316,6 +316,7 @@ void readingSection() {
     onOff("mobile.premultipliedAlpha", "Colors times alpha", "Turn this on if water or glass is too dark.");
     { const bool on = number("mobile.blockTextures") > 1; if (toggle("Blocks on one sheet", on)) set("mobile.blockTextures", on ? 0 : 16); note("Turn this on if the Textures page shows all blocks as one texture. It expects 16 by 16 blocks."); gap(4); }
     onOff("mobile.shaderOpacity", "Opacity from the shader", "Turn this on if water is missing.");
+    onOff("mobile.traceVulkan", "Keep Vulkan", "For games that have both Vulkan and OpenGL. They are sent to OpenGL when this is off. Save, then start the game again. New, so expect faults.");
     onOff("mobile.readClipDistances", "Shaders that clip", "Turn this on if surfaces have wrong textures, and the shader log says gl_ClipDistance.");
     onOff("mobile.materialColors", "Colors from the material", "Turn this on if objects without a texture are white. It needs mobile.materialColorNames in the settings file."); endSection();
   }

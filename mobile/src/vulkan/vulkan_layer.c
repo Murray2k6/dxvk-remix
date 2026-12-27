@@ -1,7 +1,12 @@
 // The Vulkan side of the wrapper, a small library of its own that Android's Vulkan loader puts between a game and the driver.
+// It hands a game's device to the main library, which traces it (vulkan_game.cpp).
 // Games that can draw with both Vulkan and OpenGL ES get "no Vulkan on this device" from it, and then draw with OpenGL ES, which the
 // wrapper can trace. Android's own windows, the wrapper's ray tracing and OpenGL drivers that are built on Vulkan pass through untouched.
 // See docs/Vulkan.md.
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
+#include <dlfcn.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -9,6 +14,7 @@
 #include <unistd.h>
 #include <vulkan/vulkan.h>
 #include <vulkan/vk_layer.h>
+#include "vulkan_game.h"
 #ifdef __ANDROID__
 #include <android/log.h>
 #define LOG(...) __android_log_print(ANDROID_LOG_INFO, "RemixMobile", __VA_ARGS__)
@@ -26,7 +32,8 @@ static const char* const kEngines[] = { "Unity", "PPSSPP", "VulkanCheckerEngine"
 static const char* const kNotGames[] = { "android framework", "ANGLE", "mesa zink", "remix-plus-mobile" };
 
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
-static struct { VkInstance instance; PFN_vkGetInstanceProcAddr next; } g_instances[kMaxInstances];
+static struct { VkInstance instance; PFN_vkGetInstanceProcAddr next; int game; } g_instances[kMaxInstances];
+static struct { VkDevice device; PFN_vkGetDeviceProcAddr next; int game; } g_devices[kMaxInstances];
 
 static int isOneOf(const char* name, const char* const* list, size_t count) {
   for (size_t i = 0; i < count; ++i) {
@@ -49,6 +56,44 @@ static int hasUnity(void) {
     fclose(f);
   }
   return found;
+}
+
+// The main library, which lies next to this one.
+static struct { void (*device)(const struct RemixVulkanDevice*); void (*gone)(VkDevice); PFN_vkVoidFunction (*proc)(const char*); int (*wanted)(void); } g_main;
+static int findMain(void) {
+  static int answer = -1;
+  pthread_mutex_lock(&g_lock);
+  if (answer < 0) {
+    char path[1024] = { 0 };
+    Dl_info own;
+    void* library = NULL;
+    if (dladdr((const void*)findMain, &own) && own.dli_fname) {
+      const char* const slash = strrchr(own.dli_fname, '/');
+      snprintf(path, sizeof(path), "%.*slibRemixPlusMobile.so", slash ? (int)(slash - own.dli_fname + 1) : 0, own.dli_fname);
+      library = dlopen(path, RTLD_NOW);
+    }
+    if (!library) {
+      library = dlopen("libRemixPlusMobile.so", RTLD_NOW);
+    }
+    if (library) {
+      *(void**)&g_main.device = dlsym(library, "remixVulkanDevice");
+      *(void**)&g_main.gone = dlsym(library, "remixVulkanDeviceGone");
+      *(void**)&g_main.proc = dlsym(library, "remixVulkanProc");
+      *(void**)&g_main.wanted = dlsym(library, "remixVulkanWanted");
+    }
+    answer = g_main.device && g_main.gone && g_main.proc && g_main.wanted;
+    if (!answer) {
+      LOG("the main library was not found next to the Vulkan layer");
+    }
+  }
+  pthread_mutex_unlock(&g_lock);
+  return answer;
+}
+
+static int isGame(const VkApplicationInfo* app) {
+  const char* const engine = app && app->pEngineName ? app->pEngineName : "";
+  // An engine that only looks whether there is Vulkan draws nothing with it.
+  return !isOneOf(engine, kNotGames, sizeof(kNotGames) / sizeof(*kNotGames)) && strcmp(engine, "VulkanCheckerEngine") != 0;
 }
 
 // The file that counts how often the game was sent to OpenGL ES without getting there. The OpenGL side deletes it.
@@ -139,7 +184,8 @@ static VKAPI_ATTR VkResult VKAPI_CALL createInstance(const VkInstanceCreateInfo*
   if (!link || !link->u.pLayerInfo) {
     return VK_ERROR_INITIALIZATION_FAILED;
   }
-  if (sendToOpenGl(info->pApplicationInfo)) {
+  const int found = findMain(), game = found && isGame(info->pApplicationInfo);
+  if (!(found && g_main.wanted()) && sendToOpenGl(info->pApplicationInfo)) {
     return VK_ERROR_INCOMPATIBLE_DRIVER;
   }
   const PFN_vkGetInstanceProcAddr next = link->u.pLayerInfo->pfnNextGetInstanceProcAddr;
@@ -158,6 +204,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL createInstance(const VkInstanceCreateInfo*
     if (!g_instances[i].instance) {
       g_instances[i].instance = *instance;
       g_instances[i].next = next;
+      g_instances[i].game = game;
       kept = 1;
     }
   }
@@ -179,6 +226,114 @@ static VKAPI_ATTR void VKAPI_CALL destroyInstance(VkInstance instance, const VkA
   if (destroy) {
     destroy(instance, allocator);
   }
+}
+
+static VKAPI_ATTR VkResult VKAPI_CALL createDevice(VkPhysicalDevice gpu, const VkDeviceCreateInfo* info, const VkAllocationCallbacks* allocator, VkDevice* device) {
+  VkLayerDeviceCreateInfo* link = (VkLayerDeviceCreateInfo*)info->pNext;
+  while (link && !(link->sType == VK_STRUCTURE_TYPE_LOADER_DEVICE_CREATE_INFO && link->function == VK_LAYER_LINK_INFO)) {
+    link = (VkLayerDeviceCreateInfo*)link->pNext;
+  }
+  if (!link || !link->u.pLayerInfo) {
+    return VK_ERROR_INITIALIZATION_FAILED;
+  }
+  // The loader's pointer at the beginning of both tells which instance the GPU came from.
+  VkInstance instance = VK_NULL_HANDLE;
+  int game = 0;
+  pthread_mutex_lock(&g_lock);
+  for (int i = 0; i < kMaxInstances; ++i) {
+    if (g_instances[i].instance && *(void**)g_instances[i].instance == *(void**)gpu) {
+      instance = g_instances[i].instance;
+      game = g_instances[i].game;
+    }
+  }
+  pthread_mutex_unlock(&g_lock);
+  const PFN_vkGetInstanceProcAddr nextInstance = link->u.pLayerInfo->pfnNextGetInstanceProcAddr;
+  const PFN_vkGetDeviceProcAddr next = link->u.pLayerInfo->pfnNextGetDeviceProcAddr;
+  const PFN_vkCreateDevice create = (PFN_vkCreateDevice)nextInstance(instance, "vkCreateDevice");
+  if (!create) {
+    return VK_ERROR_INITIALIZATION_FAILED;
+  }
+  link->u.pLayerInfo = link->u.pLayerInfo->pNext;
+  const VkResult result = create(gpu, info, allocator, device);
+  if (result != VK_SUCCESS) {
+    return result;
+  }
+  int kept = 0;
+  pthread_mutex_lock(&g_lock);
+  for (int i = 0; i < kMaxInstances && !kept; ++i) {
+    if (!g_devices[i].device) {
+      g_devices[i].device = *device;
+      g_devices[i].next = next;
+      g_devices[i].game = game;
+      kept = 1;
+    }
+  }
+  pthread_mutex_unlock(&g_lock);
+  if (!kept) {
+    const PFN_vkDestroyDevice destroy = (PFN_vkDestroyDevice)next(*device, "vkDestroyDevice");
+    if (destroy) {
+      destroy(*device, allocator);
+    }
+    *device = VK_NULL_HANDLE;
+    return VK_ERROR_OUT_OF_HOST_MEMORY;
+  }
+  if (game) {
+    const VkLayerDeviceCreateInfo* callback = (const VkLayerDeviceCreateInfo*)info->pNext;
+    while (callback && !(callback->sType == VK_STRUCTURE_TYPE_LOADER_DEVICE_CREATE_INFO && callback->function == VK_LOADER_DATA_CALLBACK)) {
+      callback = (const VkLayerDeviceCreateInfo*)callback->pNext;
+    }
+    const struct RemixVulkanDevice made = { instance, gpu, *device, nextInstance, next, info, callback ? callback->u.pfnSetDeviceLoaderData : NULL };
+    g_main.device(&made);
+  }
+  return VK_SUCCESS;
+}
+
+static PFN_vkGetDeviceProcAddr nextOfDevice(VkDevice device, int forget, int* game) {
+  PFN_vkGetDeviceProcAddr next = NULL;
+  *game = 0;
+  pthread_mutex_lock(&g_lock);
+  for (int i = 0; i < kMaxInstances; ++i) {
+    if (g_devices[i].device == device) {
+      next = g_devices[i].next;
+      *game = g_devices[i].game;
+      if (forget) {
+        g_devices[i].device = VK_NULL_HANDLE;
+      }
+      break;
+    }
+  }
+  pthread_mutex_unlock(&g_lock);
+  return next;
+}
+
+static VKAPI_ATTR void VKAPI_CALL destroyDevice(VkDevice device, const VkAllocationCallbacks* allocator) {
+  int game;
+  const PFN_vkGetDeviceProcAddr next = device ? nextOfDevice(device, 1, &game) : NULL;
+  if (!next) {
+    return;
+  }
+  if (game) {
+    g_main.gone(device);
+  }
+  const PFN_vkDestroyDevice destroy = (PFN_vkDestroyDevice)next(device, "vkDestroyDevice");
+  if (destroy) {
+    destroy(device, allocator);
+  }
+}
+
+EXPORT PFN_vkVoidFunction VKAPI_CALL vkGetDeviceProcAddr(VkDevice device, const char* name) {
+  if (!strcmp(name, "vkGetDeviceProcAddr")) {
+    return (PFN_vkVoidFunction)vkGetDeviceProcAddr;
+  }
+  if (!strcmp(name, "vkDestroyDevice")) {
+    return (PFN_vkVoidFunction)destroyDevice;
+  }
+  int game;
+  const PFN_vkGetDeviceProcAddr next = nextOfDevice(device, 0, &game);
+  const PFN_vkVoidFunction driver = next ? next(device, name) : NULL;
+  // What the driver does not have must stay missing.
+  const PFN_vkVoidFunction watched = driver && game ? g_main.proc(name) : NULL;
+  return watched ? watched : driver;
 }
 
 EXPORT VkResult VKAPI_CALL vkEnumerateInstanceLayerProperties(uint32_t* count, VkLayerProperties* layers) {
@@ -212,6 +367,9 @@ EXPORT PFN_vkVoidFunction VKAPI_CALL vkGetInstanceProcAddr(VkInstance instance, 
     { "vkGetInstanceProcAddr", (PFN_vkVoidFunction)vkGetInstanceProcAddr },
     { "vkCreateInstance", (PFN_vkVoidFunction)createInstance },
     { "vkDestroyInstance", (PFN_vkVoidFunction)destroyInstance },
+    { "vkCreateDevice", (PFN_vkVoidFunction)createDevice },
+    { "vkDestroyDevice", (PFN_vkVoidFunction)destroyDevice },
+    { "vkGetDeviceProcAddr", (PFN_vkVoidFunction)vkGetDeviceProcAddr },
     { "vkEnumerateInstanceLayerProperties", (PFN_vkVoidFunction)vkEnumerateInstanceLayerProperties },
     { "vkEnumerateInstanceExtensionProperties", (PFN_vkVoidFunction)vkEnumerateInstanceExtensionProperties }
   };
@@ -221,5 +379,14 @@ EXPORT PFN_vkVoidFunction VKAPI_CALL vkGetInstanceProcAddr(VkInstance instance, 
     }
   }
   const PFN_vkGetInstanceProcAddr next = instance ? nextOf(instance, 0) : NULL;
-  return next ? next(instance, name) : NULL;
+  const PFN_vkVoidFunction driver = next ? next(instance, name) : NULL;
+  int game = 0;
+  pthread_mutex_lock(&g_lock);
+  for (int i = 0; i < kMaxInstances; ++i) {
+    game |= g_instances[i].instance == instance && g_instances[i].game;
+  }
+  pthread_mutex_unlock(&g_lock);
+  // A game can ask here for the functions of a device too.
+  const PFN_vkVoidFunction watched = driver && game ? g_main.proc(name) : NULL;
+  return watched ? watched : driver;
 }

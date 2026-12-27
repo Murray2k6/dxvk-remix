@@ -10,14 +10,14 @@ Path tracing for Android games through the Remix Plus API. It lives in this fold
 
 ![The same program without and with the wrapper](docs/compare.png)
 
-Status: 0.7.8, a test build. A game on a phone with a Snapdragon 8 Gen 3 and a PSP game in PPSSPP have run with ray tracing, and both pictures had errors that later versions address. The fixes have not been confirmed on a phone. The wrapper was tested on Linux, where Mesa drew the games and a software Vulkan driver traced them, through the same layer entry points Android calls.
+Status: 0.8.0, a test build. A game on a phone with a Snapdragon 8 Gen 3 and a PSP game in PPSSPP have run with ray tracing, and both pictures had errors that later versions address. The fixes have not been confirmed on a phone. The wrapper was tested on Linux, where Mesa drew the games and a software Vulkan driver traced them, through the same layer entry points Android calls.
 
 ## What it needs
 
 - A phone with Vulkan. GPUs with ray tracing hardware (`VK_KHR_ray_query`: Adreno 740, Immortalis-G715, Xclipse 920 and newer) are much faster. All others trace in software, at a resolution that is lowered until it runs. [Which devices work](docs/Compatibility.md) has a list, and the app opens it too.
 - For the Numos sky: Vulkan 1.2 and a GPU that can write enough image formats. Others keep the simple sky, and the menu says what is missing.
 - Android 13 or later is the safe choice. The layer interface exists since Android 10. Ray tracing hardware and the Numos sky need Vulkan 1.2, which older versions may not offer.
-- A game that renders with OpenGL ES 2 or 3. **Games that only have Vulkan are not covered.** Unity games and PPSSPP that have both are [sent to OpenGL ES](docs/Vulkan.md) by themselves. A build of your own can be switched to GLES.
+- A game that renders with OpenGL ES 2 or 3. Games that draw with Vulkan are [new and experimental](docs/Vulkan.md). Unity games and PPSSPP that have both are sent to OpenGL ES by themselves, unless `mobile.traceVulkan` keeps them on Vulkan.
 - A game that lets Android load the wrapper. The app takes care of that by installing a changed copy. A debuggable build of your own works without a change, see "Without the app".
 
 Change only games you are allowed to change, and keep changed copies away from online matches.
@@ -185,4 +185,4 @@ The "Remix Plus Mobile" workflow builds it too, signed with a throwaway key.
 
 ## Licenses
 
-`public/include/remix/remix_c.h` is NVIDIA's and the Remix Plus authors' work under the MIT license in its header. `third_party/imgui` is Dear ImGui 1.91.9b (MIT, see its `LICENSE.txt`). `src/menu/roboto.inc` is a subset of Roboto Medium (Google, Apache License 2.0, see `third_party/Roboto-LICENSE.txt`). The profiler is Tracy (3-clause BSD), from `src/tracy`. The rest was written for this project and contains no Remix Plus source. Not affiliated with NVIDIA or the Remix Plus project.
+`public/include/remix/remix_c.h` is NVIDIA's and the Remix Plus authors' work under the MIT license in its header. `third_party/imgui` is Dear ImGui 1.91.9b (MIT, see its `LICENSE.txt`). `third_party/spirv_cross` is SPIRV-Cross from the Vulkan SDK 1.4.309, unmodified (Apache License 2.0 or MIT, see its `LICENSE`). `src/menu/roboto.inc` is a subset of Roboto Medium (Google, Apache License 2.0, see `third_party/Roboto-LICENSE.txt`). The profiler is Tracy (3-clause BSD), from `src/tracy`. The rest was written for this project and contains no Remix Plus source. Not affiliated with NVIDIA or the Remix Plus project.
