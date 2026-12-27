@@ -6,6 +6,7 @@
 #include "../runtime/profile.h"
 #include "remix_mobile.h"
 #include "shader_reader.h"
+#include "translated.h"
 #include "../menu/menu.h"
 #include "imgui.h"
 #include <algorithm>
@@ -33,7 +34,7 @@
 #include <GLES3/gl32.h>
 #include <GLES2/gl2ext.h>
 
-constexpr const char* kWrapperVersion = "0.7.3";
+constexpr const char* kWrapperVersion = "0.7.4";
 namespace rpm { void logf(const char* fmt, ...) __attribute__((format(printf, 1, 2))); void markPosedMesh(remixapi_MeshHandle mesh); bool canPresentWithin(uint32_t milliseconds); }
 namespace rpm { uint64_t frameWithoutDetail(); }
 using rpm::logf;
@@ -43,13 +44,14 @@ namespace {
 // ---------------------------------------------------------------- the real GL underneath
 
 void* (*g_resolve)(void*, const char*) = nullptr; void* g_resolveUser = nullptr;
+void* driverFunction(const char* name) { return rpm::isTranslated() ? rpm::translatedFunction(name) : g_resolve ? g_resolve(g_resolveUser, name) : nullptr; }
 bool isAndroidUi();
 void androidWindowSwap();
 // The game's calls go to hook_*. Android draws its own windows with GLES in the same process, and those calls go straight through.
 #define FORWARD(ret, name, params, args) ret (*next_##name) params = nullptr; ret hook_##name params; ret layer_##name params { if (!isAndroidUi()) return hook_##name args; if constexpr (#name[0] == 'e' && #name[3] == 'S') androidWindowSwap(); return next_##name args; }
 #include "hooks.inl"
 #undef FORWARD
-#define GLR(name) ([]() { static auto f = reinterpret_cast<decltype(&::name)>(g_resolve ? g_resolve(g_resolveUser, #name) : nullptr); return f; }())
+#define GLR(name) ([]() { static auto f = reinterpret_cast<decltype(&::name)>(driverFunction(#name)); return f; }())
 
 struct RemixHook { const char* name; RemixProc replacement; RemixProc* next; };
 const RemixHook kHooks[] = {
@@ -57,6 +59,16 @@ const RemixHook kHooks[] = {
 #include "hooks.inl"
 #undef FORWARD
 };
+
+// With a translator, the game's calls to OpenGL are caught in its own libraries. Those to EGL come from Android as well, and arrive as usual.
+int g_caught = 0;
+void catchGameCalls() {
+  static const std::vector<std::pair<const char*, void*>> functions = [] {
+    std::vector<std::pair<const char*, void*>> f; for (const RemixHook& h : kHooks) if (!std::strncmp(h.name, "gl", 2) && *h.next) f.push_back({ h.name, reinterpret_cast<void*>(h.replacement) });
+    return f;
+  }();
+  if (const int n = rpm::catchCalls(functions)) { g_caught += n; logf("running through a translator: %d more calls caught in the game, %d in total", n, g_caught); }
+}
 
 // Whether this thread belongs to Android's UI toolkit, which names its threads. An engine can use the same name for its own thread,
 // and then a library from the app's folder is among the callers.
@@ -1156,6 +1168,8 @@ void drawMenu() {
 }
 
 void endFrame() {
+  // A game can load a library or look a function up at any time. Most do it at the start.
+  if (rpm::isTranslated() && (rpm::librariesChanged() || !(g_gameFrames & (g_gameFrames - 1)))) catchGameCalls();
   Context& c = ctx(); EGLint w, h; surfaceSize(w, h);
   if (!g_gameFrames++) { auto text = [](GLenum e) { auto* t = reinterpret_cast<const char*>(GLR(glGetString)(e)); return std::string(t ? t : "?"); }; g_glName = text(GL_RENDERER) + ", " + text(GL_VERSION); }
   if (c.objects == g_scene) { g_sceneSeen = std::chrono::steady_clock::now(); g_sceneArea = std::max(g_sceneArea, w * h); }
@@ -1199,6 +1213,7 @@ std::string reportText() {
   if (g_state == kOff) line("problem: %s", g_problem.empty() ? "switched off in the settings file" : g_problem.c_str());
   line("frames: %llu by the game, %llu by Android's windows, %llu traced", static_cast<unsigned long long>(g_gameFrames), static_cast<unsigned long long>(g_androidFrames), static_cast<unsigned long long>(g_tracedFrames));
   if (!g_glName.empty()) line("OpenGL: %s", g_glName.c_str());
+  if (rpm::isTranslated()) line("runs through a translator, %d calls caught", g_caught);
   if (g_state == kRunning) {
     remixapi_MobileStats s{}; s.structSize = sizeof(s); remixapi_mobile_GetStats(&s); remixapi_MobileCaps caps{}; caps.structSize = sizeof(caps); remixapi_mobile_GetCaps(&caps);
     line("Vulkan: %s%s%s", caps.deviceName, caps.rayTracingHardware ? "" : ", software ray tracing: no ", caps.rayTracingHardware ? "" : caps.missing); line("picture: %d x %d, ray tracing %.1f ms, %.0f MB, %u meshes, %u textures", g_surfaceW, g_surfaceH, double(s.gpuMilliseconds), double(s.deviceMemoryBytes) / 1048576, s.meshes, s.textures);
@@ -1336,7 +1351,7 @@ BufferObj* boundBuffer(GLenum target) { Context& c = ctx(); GLuint id = target =
 
 EGLBoolean hook_eglMakeCurrent(EGLDisplay d, EGLSurface dr, EGLSurface rd, EGLContext c) {
   EGLBoolean ok = next_eglMakeCurrent(d, dr, rd, c);
-  if (ok) { Lock l(g_lock); for (const RemixHook& h : kHooks) if (!*h.next && g_resolve) *h.next = reinterpret_cast<RemixProc>(g_resolve(g_resolveUser, h.name)); loadConfig(); t_ctx = c == EGL_NO_CONTEXT ? nullptr : &g_contexts[c]; }
+  if (ok) { Lock l(g_lock); for (const RemixHook& h : kHooks) if (!*h.next) *h.next = reinterpret_cast<RemixProc>(driverFunction(h.name)); if (rpm::isTranslated()) catchGameCalls(); loadConfig(); t_ctx = c == EGL_NO_CONTEXT ? nullptr : &g_contexts[c]; }
   return ok;
 }
 EGLContext hook_eglCreateContext(EGLDisplay d, EGLConfig config, EGLContext share, const EGLint* attributes) {
@@ -1559,6 +1574,7 @@ remixapi_ErrorCode REMIXAPI_CALL remixapi_mobile_MenuTouch(uint32_t action, floa
 }
 void AndroidGLESLayer_Initialize(void* layer, void* (*next)(void*, const char*)) { g_resolve = next; g_resolveUser = layer; logf("Remix Plus Mobile layer loaded"); }
 void* AndroidGLESLayer_GetProcAddress(const char* name, RemixProc next) {
+  if (rpm::isTranslated() && !std::strncmp(name, "gl", 2)) return reinterpret_cast<void*>(next);
   for (const RemixHook& h : kHooks) if (!std::strcmp(h.name, name)) { if (!next) return nullptr; *h.next = next; return reinterpret_cast<void*>(h.replacement); }
   return reinterpret_cast<void*>(next);
 }

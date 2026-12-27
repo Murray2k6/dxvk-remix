@@ -93,6 +93,18 @@ grass = [i for i in range(0, len(game), 3) if game[i + 1] > 1.4 * max(game[i], g
 def share(d): return sum(d[i + 1] > 1.15 * d[i] for i in grass) / len(grass)
 print(f'block world: {share(on):.0%} of the grass is where the game has it, {share(off):.0%} without the setting'); sys.exit(share(on) < 0.95 or share(off) > 0.2)
 PY
+# As in a PC emulator that translates the game: the calls are caught in the game itself, and the picture has to be the same.
+printf "rtx.resolutionScale = 1\nmobile.syncPresent = True\nmobile.autoResolution = 0\n" > "$out/translated.conf"
+for scene in unity mvp textures; do
+  REMIX_MOBILE_CONF="$out/translated.conf" LD_PRELOAD="$build/libRemixPlusMobilePreload.so" "$build/gles_demo" $scene 24 "$out/translated-off.ppm"
+  REMIX_MOBILE_TRANSLATED=1 REMIX_MOBILE_CONF="$out/translated.conf" LD_PRELOAD="$build/libRemixPlusMobilePreload.so" "$build/gles_demo" $scene 24 "$out/translated-on.ppm" 2> "$out/translated.txt"; cat "$out/translated.txt"
+  grep -q "calls caught in the game" "$out/translated.txt"
+  python3 - $scene "$out/translated-off.ppm" "$out/translated-on.ppm" <<'PY'
+import sys
+a, b = (open(f, 'rb').read()[-640 * 360 * 3:] for f in sys.argv[2:])
+off = max(abs(x - y) for x, y in zip(a, b)); print(f'{sys.argv[1]} through a translator: the largest difference is {off} of 255'); sys.exit(off > 6)
+PY
+done
 # A quarter of the size, with and without the surfaces in full detail. Both are compared with the full size.
 for sky in 0 1 soft; do
 if [ $sky = soft ]; then export REMIX_MOBILE_SOFT=1; fi
