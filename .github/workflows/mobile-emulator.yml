@@ -59,7 +59,7 @@ jobs:
           if [ "$game" = ppsspp-legacy ]; then
             # Its build server is gone. It is the same program with another package name, and the name is what this test is about.
             for n in ppsspp_legacy ppsspp-legacy ppssppLegacy; do curl -fsL -A 'Mozilla/5.0' -o legacy.apk "https://www.ppsspp.org/files/$version/$n.apk" && { echo "Legacy from the site: $n"; mv legacy.apk ppsspp.apk; own=1; break; } || true; done
-            if [ -z "$own" ]; then mkdir rn; keytool -genkeypair -keystore rn.p12 -storetype PKCS12 -storepass 123456 -alias a -keyalg RSA -keysize 2048 -dname CN=legacy -validity 1000; A=mobile/app/src/remixplus/mobile/app; javac -nowarn -d rn $A/AntiCheat.java $A/GameFiles.java $A/AppRenamer.java $A/ManifestEditor.java $A/ZipEditor.java $A/ApkSignature.java $A/Patcher.java mobile/tests/emulator/Rename.java; java -cp rn remixplus.mobile.app.Rename ppsspp.apk legacy.apk rn.p12 123456 org.ppsspp.ppsspplegacy "PPSSPP Legacy"; mv legacy.apk ppsspp.apk; echo "Legacy by name"; fi
+            if [ -z "$own" ]; then mkdir rn; keytool -genkeypair -keystore rn.p12 -storetype PKCS12 -storepass 123456 -alias a -keyalg EC -groupname secp256r1 -dname CN=legacy -validity 1000; A=mobile/app/src/remixplus/mobile/app; javac -nowarn -d rn $A/AntiCheat.java $A/GameFiles.java $A/AppRenamer.java $A/ManifestEditor.java $A/ZipEditor.java $A/ApkSignature.java $A/Patcher.java mobile/tests/emulator/Rename.java; java -cp rn remixplus.mobile.app.Rename ppsspp.apk legacy.apk rn.p12 123456 org.ppsspp.ppsspplegacy "PPSSPP Legacy"; mv legacy.apk ppsspp.apk; echo "Legacy by name"; fi
           fi; ls -la ppsspp.apk; sha256sum ppsspp.apk; unzip -l ppsspp.apk | grep 'lib/'
           cp mobile/tests/emulator/EBOOT.PBP .
       - name: Game

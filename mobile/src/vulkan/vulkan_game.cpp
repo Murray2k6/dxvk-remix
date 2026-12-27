@@ -150,6 +150,9 @@ Device* deviceOf(const void* handle) {
 // The functions of the wrapper are only handed out for a game's device, so there always is one.
 #define RPM_DEVICE(handle) Lock l(g_lock); Device& d = *deviceOf(handle)
 
+// Says once for each place why the picture or the menu does not reach the screen.
+bool failed(const char* what, int result = 0) { static std::set<std::string> told; if (told.insert(what).second) logf("Vulkan: %s (%d)", what, result); return false; }
+
 template <typename M, typename K> auto* find(M& m, K k) { auto it = m.find(k); return it == m.end() ? nullptr : &it->second; }
 
 // ---------------------------------------------------------------- the thread with the OpenGL ES context
@@ -397,7 +400,7 @@ bool reserve(Device& d, OwnBuffer& b, VkDeviceSize size, bool host) {
   if (d.n.CreateBuffer(d.handle, &ci, nullptr, &b.handle) != VK_SUCCESS) return false;
   VkMemoryRequirements r; d.n.GetBufferMemoryRequirements(d.handle, b.handle, &r); VkMemoryAllocateInfo ai{ VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO }; ai.allocationSize = r.size;
   ai.memoryTypeIndex = memoryType(d, r.memoryTypeBits, host ? VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT : VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT); void* map = nullptr;
-  if (ai.memoryTypeIndex == ~0u || d.n.AllocateMemory(d.handle, &ai, nullptr, &b.memory) != VK_SUCCESS || d.n.BindBufferMemory(d.handle, b.handle, b.memory, 0) != VK_SUCCESS || (host && d.n.MapMemory(d.handle, b.memory, 0, VK_WHOLE_SIZE, 0, &map) != VK_SUCCESS)) { destroy(d, b); return false; }
+  if (ai.memoryTypeIndex == ~0u || d.n.AllocateMemory(d.handle, &ai, nullptr, &b.memory) != VK_SUCCESS || d.n.BindBufferMemory(d.handle, b.handle, b.memory, 0) != VK_SUCCESS || (host && d.n.MapMemory(d.handle, b.memory, 0, VK_WHOLE_SIZE, 0, &map) != VK_SUCCESS)) { destroy(d, b); return failed(host ? "no memory that both sides can use" : "no memory for the picture", int(ai.memoryTypeIndex)); }
   b.map = static_cast<uint8_t*>(map); b.size = size; return true;
 }
 
@@ -413,7 +416,7 @@ VkDescriptorSet setFor(Device& d, VkDescriptorSet set, VkBuffer buffer) {
 // The objects that do not depend on the size of the screen.
 bool prepare(Device& d) {
   if (d.ownLayout) return true;
-  if (d.ownFailed) return false;
+  if (d.ownFailed) return failed("the picture cannot be prepared");
   d.ownFailed = true;
   VkDescriptorSetLayoutBinding b{ 0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr }; VkDescriptorSetLayoutCreateInfo li{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO }; li.bindingCount = 1; li.pBindings = &b;
   VkDescriptorPoolSize size{ VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 64 }; VkDescriptorPoolCreateInfo pi{ VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO }; pi.maxSets = 64; pi.poolSizeCount = 1; pi.pPoolSizes = &size;
@@ -461,10 +464,10 @@ void inject(Device& d, VkCommandBuffer handle, Commands& c) {
 }
 
 bool ownCommands(Device& d, uint32_t family, Slot& s) {
-  if (d.poolFamily != family) { if (d.pool) return false; VkCommandPoolCreateInfo pi{ VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO, nullptr, VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT, family }; if (d.n.CreateCommandPool(d.handle, &pi, nullptr, &d.pool) != VK_SUCCESS) return false; d.poolFamily = family; }
+  if (d.poolFamily != family) { if (d.pool) return failed("commands on two kinds of queue"); VkCommandPoolCreateInfo pi{ VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO, nullptr, VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT, family }; if (d.n.CreateCommandPool(d.handle, &pi, nullptr, &d.pool) != VK_SUCCESS) return false; d.poolFamily = family; }
   if (!s.commands) {
     VkCommandBufferAllocateInfo ai{ VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, nullptr, d.pool, VK_COMMAND_BUFFER_LEVEL_PRIMARY, 1 }; VkFenceCreateInfo fi{ VK_STRUCTURE_TYPE_FENCE_CREATE_INFO }; VkSemaphoreCreateInfo si{ VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO };
-    if (d.n.AllocateCommandBuffers(d.handle, &ai, &s.commands) != VK_SUCCESS || d.n.CreateFence(d.handle, &fi, nullptr, &s.fence) != VK_SUCCESS || d.n.CreateSemaphore(d.handle, &si, nullptr, &s.done) != VK_SUCCESS) { s.commands = VK_NULL_HANDLE; return false; }
+    if (d.n.AllocateCommandBuffers(d.handle, &ai, &s.commands) != VK_SUCCESS || d.n.CreateFence(d.handle, &fi, nullptr, &s.fence) != VK_SUCCESS || d.n.CreateSemaphore(d.handle, &si, nullptr, &s.done) != VK_SUCCESS) { s.commands = VK_NULL_HANDLE; return failed("no command buffer"); }
     if (d.setLoaderData) d.setLoaderData(d.handle, s.commands); else *reinterpret_cast<void**>(s.commands) = d.key;
   }
   if (s.busy) { d.n.WaitForFences(d.handle, 1, &s.fence, VK_TRUE, 2000000000ull); d.n.ResetFences(d.handle, 1, &s.fence); s.busy = false; }
@@ -473,7 +476,8 @@ bool ownCommands(Device& d, uint32_t family, Slot& s) {
 
 // Brings the newest traced picture to the GPU, before the commands of the game that show it.
 void uploadPicture(Device& d, VkQueue queue) {
-  auto family = d.families.find(queue); if (family == d.families.end() || !(d.queues[family->second].queueFlags & VK_QUEUE_GRAPHICS_BIT) || !g_width || !prepare(d)) return;
+  auto family = d.families.find(queue); if (family == d.families.end()) { failed("commands on a queue that was not seen before"); return; }
+  if (!(d.queues[family->second].queueFlags & VK_QUEUE_GRAPHICS_BIT) || !g_width || !prepare(d)) return;
   remixapi_MobileFrame f{}; f.structSize = sizeof(f); const bool have = g_wantsPicture && remixapi_mobile_GetFrame(&f) == REMIXAPI_ERROR_CODE_SUCCESS && f.pixels;
   if (have ? d.shown && f.frameIndex == d.shownFrame : !d.shown && d.pictureSet) return;
   const VkDeviceSize most = sizeof(Header) + VkDeviceSize(g_width) * VkDeviceSize(g_height) * 4, bytes = have ? VkDeviceSize(f.width) * f.height * 4 : 0;
@@ -523,14 +527,14 @@ void submitted(Device& d, VkQueue queue, const std::vector<VkCommandBuffer>& all
 
 // The menu goes over the finished frame, with a pass of the wrapper's own. Returns the semaphore that says when it is there.
 VkSemaphore drawMenu(Device& d, VkQueue queue, const Swapchain& chain, VkImage image, const mirror::Menu& menu, const VkPresentInfoKHR& info) {
-  auto family = d.families.find(queue); if (menu.pixels.empty() || family == d.families.end() || !(d.queues[family->second].queueFlags & VK_QUEUE_GRAPHICS_BIT) || !prepare(d)) return VK_NULL_HANDLE;
+  auto family = d.families.find(queue); if (menu.pixels.empty() || (family == d.families.end() && !failed("shown on a queue that was not seen before")) || !(d.queues[family->second].queueFlags & VK_QUEUE_GRAPHICS_BIT) || !prepare(d)) return VK_NULL_HANDLE;
   if (d.menuFormat != chain.format) {
     VkAttachmentDescription a{ 0, chain.format, VK_SAMPLE_COUNT_1_BIT, VK_ATTACHMENT_LOAD_OP_LOAD, VK_ATTACHMENT_STORE_OP_STORE, VK_ATTACHMENT_LOAD_OP_DONT_CARE, VK_ATTACHMENT_STORE_OP_DONT_CARE, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR }; VkAttachmentReference r{ 0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL };
     VkSubpassDescription s{}; s.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS; s.colorAttachmentCount = 1; s.pColorAttachments = &r; VkSubpassDependency dep{ VK_SUBPASS_EXTERNAL, 0, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, 0, VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, 0 };
     VkRenderPassCreateInfo ci{ VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO, nullptr, 0, 1, &a, 1, &s, 1, &dep }; if (d.n.CreateRenderPass(d.handle, &ci, nullptr, &d.menuPass) != VK_SUCCESS) return VK_NULL_HANDLE; d.menuFormat = chain.format;
   }
   Slot& s = d.menus[image]; if (!ownCommands(d, family->second, s)) return VK_NULL_HANDLE;
-  auto give = [&] { d.n.EndCommandBuffer(s.commands); return VkSemaphore(VK_NULL_HANDLE); };
+  auto give = [&] { failed("the menu cannot be drawn"); d.n.EndCommandBuffer(s.commands); return VkSemaphore(VK_NULL_HANDLE); };
   if (!s.framebuffer) {
     VkImageViewCreateInfo vi{ VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO }; vi.image = image; vi.viewType = VK_IMAGE_VIEW_TYPE_2D; vi.format = chain.format; vi.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 }; if (d.n.CreateImageView(d.handle, &vi, nullptr, &s.view) != VK_SUCCESS) return give();
     VkFramebufferCreateInfo fi{ VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO }; fi.renderPass = d.menuPass; fi.attachmentCount = 1; fi.pAttachments = &s.view; fi.width = chain.width; fi.height = chain.height; fi.layers = 1; if (d.n.CreateFramebuffer(d.handle, &fi, nullptr, &s.framebuffer) != VK_SUCCESS) return give();

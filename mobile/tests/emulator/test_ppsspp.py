@@ -31,4 +31,7 @@ traced = re.findall(r'frame \d+: (\d+) traced', text); print('TRACED', traced)
 report = sh(f'cat /data/data/{APP}/shared_prefs/reports.xml'); [print('REPORT', l) for l in report.replace('&#10;', '\n').split('\n')]
 turn(False); sh(f'am start -n {APP}/.MainActivity'); time.sleep(8); find('PPSSPP Remix.*'); time.sleep(1); shot('app-report')
 print('WITH REMIX', log('PPSSPP *\\(|RemixMobile.*ulkan|vulkan *\\(')[:6000]); print('GOT VULKAN', re.findall(r'asked for Vulkan.*', text), sh(f'ls -la /data/data/{COPY}/ | grep remix; settings get global gpu_debug_layers'))
-sys.exit(k >= 0 or 'shaders are ready' not in text or ("legacy" not in FIRST and 'reading the game through' not in text) or '>traced' not in report)   # a crash, or no ray tracing
+def small(name):                                                 # a screenshot, small enough that only the light and the colors count
+    import glob; path = [p for p in glob.glob(os.environ.get('SHOTS', 'shots') + '/*-' + name + '.png')][0]; return subprocess.run(['convert', path, '-resize', '60x27!', '-depth', '8', 'rgb:-'], capture_output=True).stdout
+import subprocess; a, b = small('before'), small('after-later'); changed = sum(abs(x - y) for x, y in zip(a, b)) / max(len(a), 1); print('PICTURE CHANGED BY %.1f' % changed)
+sys.exit(k >= 0 or 'shaders are ready' not in text or ('legacy' not in FIRST and 'reading the game through' not in text) or '>traced' not in report or changed < 5)   # a crash, no ray tracing, or a picture that looks as before

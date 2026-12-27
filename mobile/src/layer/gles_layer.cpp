@@ -149,7 +149,7 @@ struct Program {
   uint64_t mark = 0;                                                  // names the program in the texture lists, for draws without a texture
   rpm::ShaderFacts facts; uint64_t factsKey = 0; std::map<uint64_t, rpm::ShaderFacts> readBefore; std::map<std::string, int> attributes; std::unordered_map<std::string, int> uniformByName; int uvAt[2] = { 0, 1 }; uint64_t askAgain = 0; int asked = 0;
   bool moves = false; double movedBy[3] = {}; uint64_t movedKey = 0; std::vector<std::string> movedUniforms;   // with mobile.movingOrigin
-  int learned = 0, tries = 0, tintTries = 0; bool tintAlpha = true; uint32_t turned = 0; bool byRun = false; std::vector<std::string> clipUniforms; uint64_t clipKey = 0, learnAt = 0; float clipNow[16] = {};   // for shaders without names, see learnMatrices()
+  int learned = 0, tries = 0, tintTries = 0; bool tintAlpha = true; uint32_t turned = 0; bool byRun = false; std::vector<std::string> clipUniforms; uint64_t clipKey = 0, learnAt = 0; float clipNow[16] = {}; bool clipDepth = true;   // for shaders without names, see learnMatrices()
   int matrixIndex = -1; std::string matrixIndexName; std::map<uint32_t, int> elements;   // the attribute that picks a matrix, with mobile.matrix.perVertex
   Program() { std::fill(std::begin(role), std::end(role), -1); }
 };
@@ -589,8 +589,10 @@ bool runForClip(GLuint id, Program& p, float* out) {
   uint64_t key = 0x636c6970ull; for (const std::string& u : p.clipUniforms) { float v[16] = {}; uniformValue(id, p, u, v, 16); key = hashBytes(v, sizeof(v), key); }
   if (p.clipKey == key && !p.clipUniforms.empty()) { std::memcpy(out, p.clipNow, 64); return true; }
   std::string position; for (auto& [name, loc] : p.attributes) if (loc == p.position) position = name;
-  double m[16]; std::vector<std::string> names;
-  if (!p.reader->clip([&](const std::string& n, float* v, int count) { return uniformValue(id, p, n, v, count); }, position, m, names)) return false;
+  double m[16]; std::vector<std::string> names; bool depth = true;
+  if (!p.reader->clip([&](const std::string& n, float* v, int count) { return uniformValue(id, p, n, v, count); }, position, m, depth, names)) return false;
+  // Without the depth of the shader, one that begins right in front of the eye stands in.
+  p.clipDepth = depth; if (!depth) for (int i = 0; i < 4; ++i) m[i * 4 + 2] = m[i * 4 + 3] - (i == 3 ? 0.1 : 0);
   for (int i = 0; i < 16; ++i) out[i] = p.clipNow[i] = float(m[i]);
   p.clipUniforms = std::move(names); p.clipKey = 0x636c6970ull; for (const std::string& u : p.clipUniforms) { float v[16] = {}; uniformValue(id, p, u, v, 16); p.clipKey = hashBytes(v, sizeof(v), p.clipKey); }
   return true;
@@ -607,17 +609,24 @@ void learnMatrices(GLuint id, Program& p) {
   float clip[16]; double inverse[16];
   try { if (!p.reader || !runForClip(id, p, clip)) { p.learned = kFlatOnly; return; } } catch (const std::exception& e) { p.readProblem = e.what(); if (g_config.logDraws) logf("program %u: its shader was not run: %s", id, e.what()); p.reader.reset(); p.learned = kFlatOnly; return; }
   if (!isPerspective(clip)) { p.learned = kFlatOnly; return; }
-  auto same = [](const float* a, const float* b) { float d = 0, n = 1e-6f; for (int i = 0; i < 16; ++i) { d = std::max(d, std::fabs(a[i] - b[i])); n = std::max(n, std::fabs(b[i])); } return d < 1e-4f * n; };
+  auto close = [&](const float* a, const float* b, bool depth) { float d = 0, n = 1e-6f; for (int i = 0; i < 16; ++i) if (depth || i % 4 != 2) { d = std::max(d, std::fabs(a[i] - b[i])); n = std::max(n, std::fabs(b[i])); } return d < 1e-4f * n; };
+  auto same = [&](const float* a, const float* b) { return close(a, b, true); };
   auto turn = [](float* m) { for (int i = 0; i < 4; ++i) for (int j = 0; j < i; ++j) std::swap(m[i * 4 + j], m[j * 4 + i]); };
   struct Candidate { int index; bool turned; float m[16]; }; std::vector<Candidate> all;
   for (size_t i = 0; i < p.uniforms.size(); ++i) if (const Uniform& u = p.uniforms[i]; isMatrix(u)) {
     Candidate c{ int(i), false, {} }; if (!readMatrix(id, p, int(i), c.m)) continue; all.push_back(c); if (u.type == GL_FLOAT_MAT3x4 || u.type == GL_FLOAT_MAT4x3 || u.size == 3) continue; turn(c.m); c.turned = true; all.push_back(c);
   }
   const Candidate *camera = nullptr, *world = nullptr, *view = nullptr; float left[16]; std::fill(std::begin(p.role), std::end(p.role), -1);
-  for (const Candidate& c : all) if (!camera && same(c.m, clip)) { p.role[kMvp] = c.index; p.turned = c.turned << kMvp; p.learned = kFound; }
+  for (const Candidate& c : all) if (!camera && close(c.m, clip, p.clipDepth)) { p.role[kMvp] = c.index; p.turned = c.turned << kMvp; p.learned = kFound; }
   for (const Candidate& c : all) {
     if (p.learned == kFound || !isPerspective(c.m) || !invert(c.m, inverse)) continue;
     double x[16], most = 0; for (int i = 0; i < 4; ++i) for (int j = 0; j < 4; ++j) { x[i * 4 + j] = 0; for (int k = 0; k < 4; ++k) x[i * 4 + j] += double(clip[i * 4 + k]) * inverse[k * 4 + j]; if (j < 3) most = std::max(most, std::fabs(x[i * 4 + j])); }
+    if (!p.clipDepth) {                                                // three equations for three numbers in each row, without the depth
+      double e[3][3], back[3][3]; static const int at[3] = { 0, 1, 3 }; for (int i = 0; i < 3; ++i) for (int j = 0; j < 3; ++j) e[i][j] = double(c.m[i * 4 + at[j]]);
+      const double det = e[0][0] * (e[1][1] * e[2][2] - e[1][2] * e[2][1]) - e[0][1] * (e[1][0] * e[2][2] - e[1][2] * e[2][0]) + e[0][2] * (e[1][0] * e[2][1] - e[1][1] * e[2][0]); if (!(std::fabs(det) > 1e-20)) continue;
+      for (int i = 0; i < 3; ++i) for (int j = 0; j < 3; ++j) back[j][i] = (e[(i + 1) % 3][(j + 1) % 3] * e[(i + 2) % 3][(j + 2) % 3] - e[(i + 1) % 3][(j + 2) % 3] * e[(i + 2) % 3][(j + 1) % 3]) / det;
+      for (int i = 0; i < 4; ++i) { double r[3]; for (int j = 0; j < 3; ++j) r[j] = double(clip[i * 4 + at[j]]) - (i == 3 ? double(c.m[12 + at[j]]) : 0); for (int j = 0; j < 3; ++j) x[i * 4 + j] = r[0] * back[0][j] + r[1] * back[1][j] + r[2] * back[2][j]; x[i * 4 + 3] = i == 3; }
+    }
     if (std::fabs(x[3]) + std::fabs(x[7]) + std::fabs(x[11]) > 1e-3 * std::max(most, 1e-6) || std::fabs(x[15] - 1) > 1e-2) continue;
     for (int i = 0; i < 16; ++i) left[i] = float(x[i]);
     const Candidate* fits = nullptr; for (const Candidate& w : all) if (&w != &c && isAffine(w.m) && same(left, w.m)) { fits = &w; break; }

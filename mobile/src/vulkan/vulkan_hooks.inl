@@ -253,8 +253,9 @@ RPM_VK(VkResult, QueuePresentKHR, VkQueue q, const VkPresentInfoKHR* i) {
   }
   // A game can draw its display into the image with the scene, and then only copy that to the screen.
   { uint32_t in = 0, most = 0; for (auto& [target, n2] : g_sceneIn) if (n2 > most) { most = n2; in = target; } if (most) g_displayInScene = std::clamp(g_displayInScene + (in && g_flatIn.count(in) && !g_flatIn.count(0) ? 1 : -1), 0, 16); g_sceneIn.clear(); g_flatIn.clear(); }
-  ++g_frame; g_lastSceneDraws = g_sceneDraws; g_sceneDraws = 0; g_injected = false; g_readBudget = size_t(1) << 20;
+  ++g_frame; g_lastSceneDraws = g_sceneDraws; g_sceneDraws = 0; const bool wasInjected = g_injected; g_injected = false; g_readBudget = size_t(1) << 20;
   for (size_t k = 0; k < d.later.size();) if (d.later[k].first <= g_frame) { d.later[k].second(); d.later.erase(d.later.begin() + long(k)); } else ++k;
+  if (g_frame % 300 == 0) logf("Vulkan: frame %llu, %u 3D draws, picture %s, in %s, menu %s", static_cast<unsigned long long>(g_frame), g_lastSceneDraws, wasInjected ? "drawn" : g_wantsPicture ? "ready but not drawn" : "not ready", g_inScene ? "the scene's image" : "the screen", done ? "drawn" : "not drawn");
   if (!done) return d.n.QueuePresentKHR(q, i);
   VkPresentInfoKHR own = *i; own.waitSemaphoreCount = 1; own.pWaitSemaphores = &done; return d.n.QueuePresentKHR(q, &own);
 }
