@@ -30,6 +30,11 @@ Entry format:
 
 ## 2026-12-27
 
+### Remix Plus Mobile 0.8.1: Vulkan games start on Android
+Android only hands a layer the game's device when the layer is also listed for devices. In 0.8.0 it was not, and it then refused to create the device, so games with nothing but Vulkan did not start. Now it is listed, and without the link the game gets its device untouched.
+- Options: none.
+- Commits: the commit that adds this entry.
+
 ### Remix Plus Mobile 0.8.0: PPSSPP Legacy and VR get PPSSPP's settings
 A player reported that PPSSPP looks the same with the wrapper. The settings that PPSSPP needs were only for the normal and the Gold edition, and the other two have package names of their own. Not confirmed to be that player's case.
 - Options: none.

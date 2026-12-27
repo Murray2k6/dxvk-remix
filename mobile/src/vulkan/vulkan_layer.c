@@ -233,9 +233,6 @@ static VKAPI_ATTR VkResult VKAPI_CALL createDevice(VkPhysicalDevice gpu, const V
   while (link && !(link->sType == VK_STRUCTURE_TYPE_LOADER_DEVICE_CREATE_INFO && link->function == VK_LAYER_LINK_INFO)) {
     link = (VkLayerDeviceCreateInfo*)link->pNext;
   }
-  if (!link || !link->u.pLayerInfo) {
-    return VK_ERROR_INITIALIZATION_FAILED;
-  }
   // The loader's pointer at the beginning of both tells which instance the GPU came from.
   VkInstance instance = VK_NULL_HANDLE;
   int game = 0;
@@ -247,15 +244,29 @@ static VKAPI_ATTR VkResult VKAPI_CALL createDevice(VkPhysicalDevice gpu, const V
     }
   }
   pthread_mutex_unlock(&g_lock);
-  const PFN_vkGetInstanceProcAddr nextInstance = link->u.pLayerInfo->pfnNextGetInstanceProcAddr;
-  const PFN_vkGetDeviceProcAddr next = link->u.pLayerInfo->pfnNextGetDeviceProcAddr;
-  const PFN_vkCreateDevice create = (PFN_vkCreateDevice)nextInstance(instance, "vkCreateDevice");
-  if (!create) {
+  // A loader that does not count this layer among those for devices gives no link. The game gets its device all the same.
+  const int linked = link && link->u.pLayerInfo;
+  const PFN_vkGetInstanceProcAddr nextInstance = linked ? link->u.pLayerInfo->pfnNextGetInstanceProcAddr : nextOf(instance, 0);
+  if (!nextInstance) {
+    LOG("no way to create a Vulkan device, instance %s", instance ? "known" : "unknown");
     return VK_ERROR_INITIALIZATION_FAILED;
   }
-  link->u.pLayerInfo = link->u.pLayerInfo->pNext;
+  const PFN_vkGetDeviceProcAddr next = linked ? link->u.pLayerInfo->pfnNextGetDeviceProcAddr : (PFN_vkGetDeviceProcAddr)nextInstance(instance, "vkGetDeviceProcAddr");
+  const PFN_vkCreateDevice create = (PFN_vkCreateDevice)nextInstance(instance, "vkCreateDevice");
+  if (!create) {
+    LOG("no way to create a Vulkan device, instance %s", instance ? "known" : "unknown");
+    return VK_ERROR_INITIALIZATION_FAILED;
+  }
+  if (linked) {
+    link->u.pLayerInfo = link->u.pLayerInfo->pNext;
+  }
   const VkResult result = create(gpu, info, allocator, device);
   if (result != VK_SUCCESS) {
+    LOG("the driver did not create a Vulkan device (%d)", (int)result);
+    return result;
+  }
+  if (!linked) {
+    LOG("Android left this layer out of the device, so the game is not traced");
     return result;
   }
   int kept = 0;
@@ -360,6 +371,17 @@ EXPORT VkResult VKAPI_CALL vkEnumerateInstanceExtensionProperties(const char* la
   }
   *count = 0;
   return VK_SUCCESS;
+}
+
+// Android only puts a layer into a device when it is listed for devices too, with the same properties.
+EXPORT VkResult VKAPI_CALL vkEnumerateDeviceLayerProperties(VkPhysicalDevice gpu, uint32_t* count, VkLayerProperties* layers) {
+  (void)gpu;
+  return vkEnumerateInstanceLayerProperties(count, layers);
+}
+
+EXPORT VkResult VKAPI_CALL vkEnumerateDeviceExtensionProperties(VkPhysicalDevice gpu, const char* layer, uint32_t* count, VkExtensionProperties* extensions) {
+  (void)gpu;
+  return vkEnumerateInstanceExtensionProperties(layer, count, extensions);
 }
 
 EXPORT PFN_vkVoidFunction VKAPI_CALL vkGetInstanceProcAddr(VkInstance instance, const char* name) {
