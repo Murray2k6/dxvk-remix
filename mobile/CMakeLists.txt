@@ -79,7 +79,7 @@ add_custom_command(OUTPUT ${SHADER_OUT}/games.inc COMMAND ${Python3_EXECUTABLE} 
 list(APPEND SHADER_INC ${SHADER_OUT}/games.inc)
 
 # One library: the Remix API and the Android GLES layer. A game loads it as a layer, an engine links it for the API.
-add_library(RemixPlusMobile SHARED src/runtime/profile.cpp src/runtime/renderer.cpp src/runtime/bvh.cpp src/runtime/remix_api.cpp src/usd/usd_layer.cpp src/usd/image_file.cpp src/usd/mods.cpp src/usd/capture.cpp ${SKY_FILES} ${SKY_OUT}/sky_passes.inc ${SKY_OUT}/numos_passes.inc src/layer/gles_layer.cpp src/layer/shader_reader.cpp src/menu/menu.cpp src/menu/touch_android.cpp src/app_jni.cpp src/full_remix_check.cpp
+add_library(RemixPlusMobile SHARED src/runtime/profile.cpp src/runtime/renderer.cpp src/runtime/bvh.cpp src/runtime/remix_api.cpp src/usd/usd_layer.cpp src/usd/image_file.cpp src/usd/mods.cpp src/usd/capture.cpp ${SKY_FILES} ${SKY_OUT}/sky_passes.inc ${SKY_OUT}/numos_passes.inc src/layer/gles_layer.cpp src/layer/shader_reader.cpp src/layer/translated.cpp src/menu/menu.cpp src/menu/touch_android.cpp src/app_jni.cpp src/full_remix_check.cpp
   third_party/imgui/imgui.cpp third_party/imgui/imgui_draw.cpp third_party/imgui/imgui_tables.cpp third_party/imgui/imgui_widgets.cpp ${SHADER_INC})
 target_compile_definitions(RemixPlusMobile PRIVATE IMGUI_DISABLE_DEMO_WINDOWS IMGUI_DISABLE_DEBUG_TOOLS IMGUI_DISABLE_DEFAULT_SHELL_FUNCTIONS)
 target_include_directories(RemixPlusMobile PUBLIC include ../public/include PRIVATE ${SHADER_OUT} ${SKY_OUT} src/runtime ${NUMOS_DIR}/include ${NUMOS_DIR}/shaders ${NUMOS_DIR}/backends/vulkan ${NUMOS_DIR}/src third_party/imgui)
