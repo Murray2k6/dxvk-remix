@@ -10,7 +10,7 @@ def pixels(f): b = open(f, 'rb').read(); return b[len(b) - 640 * 360 * 3:]
 for scene in ('mvp', 'unity', 'blocks'):
     for remix in ('', 'REMIX=1'):
         adb('logcat', '-c'); out = f'{scene}{"-traced" if remix else ""}.ppm'; game = 'REMIX_MOBILE_GAME=com.candyrufusgames.survivalcraft2' if scene == 'blocks' else ''
-        print(scene, remix, sh(f'cd {D}; {remix} {game} REMIX_MOBILE_CONF={D}/c.conf {runner} {D}/gles_demo_arm {scene} 16 {D}/{out}; echo exit $?', timeout=900)[-600:]); adb('pull', f'{D}/{out}', out)
+        print(scene, remix, sh(f'cd {D}; {remix} {game} REMIX_MOBILE_CONF={D}/c.conf {runner} {D}/gles_demo_arm {D}/gles_demo_arm {scene} 16 {D}/{out}; echo exit $?', timeout=900)[-600:]); adb('pull', f'{D}/{out}', out)
         text = log('RemixMobile|F/DEBUG|F/libc'); print(text[:5000])
         if remix and 'calls caught' not in text: bad.append(scene + ': nothing caught')
     if not (os.path.exists(f'{scene}.ppm') and os.path.exists(f'{scene}-traced.ppm')): bad.append(scene + ': no picture'); continue
