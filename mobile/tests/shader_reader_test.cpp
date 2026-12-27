@@ -25,7 +25,25 @@ static void check(const char* name, const char* vs, const char* fs, std::map<std
   std::printf("\n"); g_failed += !ok;
 }
 
+// How far a shader moves its vertices before the view-projection matrix, or null when it does something else with them.
+static void checkMoved(const char* name, const char* place, const double* want) {
+  const std::string vs = std::string("uniform vec2 u_origin; uniform mat4 u_viewProjectionMatrix; uniform mat4 u_worldMatrix; attribute vec3 a_position; void main() { ") + place + " gl_Position.z = 2.0 * gl_Position.z - gl_Position.w; }";
+  std::string problem; auto r = ShaderReader::open(vs, "precision mediump float; void main() { gl_FragColor = vec4(1.0); }", &problem); double by[3] = {}; std::vector<std::string> names; bool ok = false, moves = false;
+  try {
+    moves = r && r->moved([](const std::string& n, float* out, int count) { for (int i = 0; i < count; ++i) out[i] = n == "u_origin" ? i ? -675.0f : 1210.0f : i % 5 ? 0.0f : 2.0f; return true; }, "a_position", "u_viewProjectionMatrix", by, names);
+    ok = moves == (want != nullptr) && (!want || (by[0] == want[0] && by[1] == want[1] && by[2] == want[2]));
+  } catch (const std::exception& e) { problem = e.what(); }
+  std::printf("%-12s %s: %s %g %g %g %s\n", name, ok ? "ok" : "WRONG", moves ? "moved by" : "not moved", by[0], by[1], by[2], problem.c_str()); g_failed += !ok;
+}
+
 int main() {
+  const double moved[3] = { -1210, 0, 675 }, still[3] = { 0, 0, 0 };
+  checkMoved("origin", "gl_Position = u_viewProjectionMatrix * vec4(a_position.x - u_origin.x, a_position.y, a_position.z - u_origin.y, 1.0);", moved);
+  checkMoved("origin, var", "vec3 p = a_position; p.xz -= u_origin; gl_Position = u_viewProjectionMatrix * vec4(p, 1.0);", moved);
+  checkMoved("no origin", "gl_Position = u_viewProjectionMatrix * vec4(a_position, 1.0);", still);
+  checkMoved("world matrix", "gl_Position = u_viewProjectionMatrix * (u_worldMatrix * vec4(a_position, 1.0));", nullptr);
+  checkMoved("waves", "gl_Position = u_viewProjectionMatrix * vec4(a_position.x, a_position.y + sin(a_position.x), a_position.z, 1.0);", nullptr);
+
   // Unity through HLSLcc, with a flip and a cutoff, and a mask texture that is no color.
   check("unity", R"(#version 300 es
 #define HLSLCC_ENABLE_UNIFORM_BUFFERS 1

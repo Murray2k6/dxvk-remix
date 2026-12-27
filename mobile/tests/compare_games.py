@@ -21,6 +21,7 @@ GAMES = {
     'web-view':     dict(scene='mvp', env=dict(REMIX_DEMO_WINDOW='WebThread'), about='a second window, such as an ad'),
     'streamed':     dict(scene='psp', frames=24, env=dict(REMIX_MOBILE_GAME='org.ppsspp.ppsspp'), about='an emulator that sends everything again for each frame and draws into an image of its own'),
     'pixels':       dict(scene='psp', frames=24, env=dict(REMIX_MOBILE_GAME='org.ppsspp.ppsspp', REMIX_DEMO_PIXELS='1'), about='the same, with a shader that places the picture in pixels'),
+    'blocks':       dict(scene='blocks', frames=24, env=dict(REMIX_MOBILE_GAME='com.candyrufusgames.survivalcraft2'), about='a block world, drawn around a point that moves with the player'),
     'no-ray-tracing-hardware': dict(scene='unity', env=dict(REMIX_MOBILE_SOFT='1'), about='a phone without ray tracing'),
     'old-gpu':      dict(scene='unity', env=dict(REMIX_MOBILE_SOFT='2'), about='a phone that also has few storage images'),
 }

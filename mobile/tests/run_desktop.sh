@@ -80,6 +80,19 @@ for name, hue in (('red', 0.0), ('blue', 0.63)):
 print('emulator: bars, display and colors are right' if not bad else 'emulator WRONG\n' + '\n'.join(bad)); sys.exit(bool(bad))
 PY
 done; unset REMIX_DEMO_PIXELS
+# A block world that the game draws around a point near the player. Without the setting from games/, the ground is somewhere else.
+"$build/gles_demo" blocks 24 "$out/blocks-raster.ppm"
+for on in "" "mobile.movingOrigin = False"; do
+  printf "rtx.resolutionScale = 1\nmobile.syncPresent = True\nmobile.autoResolution = 0\n$on\n" > "$out/blocks.conf"
+  REMIX_MOBILE_GAME=com.candyrufusgames.survivalcraft2trial.remixplus REMIX_MOBILE_CONF="$out/blocks.conf" LD_PRELOAD="$build/libRemixPlusMobilePreload.so" "$build/gles_demo" blocks 24 "$out/blocks-traced${on:+-off}.ppm"
+done
+python3 - "$out/blocks-raster.ppm" "$out/blocks-traced.ppm" "$out/blocks-traced-off.ppm" <<'PY'
+import sys
+game, on, off = (open(f, 'rb').read()[-640 * 360 * 3:] for f in sys.argv[1:])
+grass = [i for i in range(0, len(game), 3) if game[i + 1] > 1.4 * max(game[i], game[i + 2]) and game[i + 1] > 60]
+def share(d): return sum(d[i + 1] > 1.15 * d[i] for i in grass) / len(grass)
+print(f'block world: {share(on):.0%} of the grass is where the game has it, {share(off):.0%} without the setting'); sys.exit(share(on) < 0.95 or share(off) > 0.2)
+PY
 # A quarter of the size, with and without the surfaces in full detail. Both are compared with the full size.
 for sky in 0 1 soft; do
 if [ $sky = soft ]; then export REMIX_MOBILE_SOFT=1; fi
