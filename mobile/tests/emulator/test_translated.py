@@ -1,28 +1,20 @@
-"""An ARM game with the ARM wrapper, on an emulator for PC processors. A translator runs both, as in the emulators that people have on a PC."""
-import time, os, sys, re
+"""The ARM library and an ARM program that stands for a game, run on a PC processor through Google's translator. That translator cannot start a
+graphics layer in an app, so the program calls the wrapper itself. The calls to OpenGL have to be caught, and the picture has to be traced."""
+import os, sys
 sys.path.insert(0, os.path.dirname(__file__)); from phone import *
-APP, FIRST = 'remixplus.mobile.app', 'net.minetest.minetest'; COPY = FIRST + '.remixplus'
-print('TRANSLATOR', sh('getprop ro.product.cpu.abilist; getprop ro.dalvik.vm.native.bridge; ls /system/lib64 | grep -iE "translation|houdini|berberis"'))
-print(adb('install', '-g', 'luanti.apk')); print(adb('install', '-g', 'app.apk')); print(sh(f'dumpsys package {APP} | grep -i primaryCpuAbi; dumpsys package {FIRST} | grep -i primaryCpuAbi'))
-sh(f'pm grant {APP} android.permission.WRITE_SECURE_SETTINGS; appops set {APP} REQUEST_INSTALL_PACKAGES allow')
-def at(x, y): sh(f'input tap {int(x / 900 * 1170)} {int(y / 415 * 540)}')
-def find(text):
-    for _ in range(5):
-        if tap(text, 5): return True
-        sh('input swipe 585 420 585 180 500'); time.sleep(1)
-    return False
-def world(game):
-    data = f'/sdcard/Android/data/{game}/files/Minetest'; sh(f'mkdir -p {data}/games {data}/worlds'); adb('push', 'minetest_game', f'{data}/games/minetest_game'); adb('push', 'world', f'{data}/worlds/world'); adb('push', 'minetest.conf', f'{data}/minetest.conf'); sh(f'chmod -R 777 /sdcard/Android/data/{game}')
-adb('logcat', '-c'); sh(f'am start -n {APP}/.MainActivity'); time.sleep(12); shot('app'); print(log('RemixMobile|F/DEBUG'))
-tap('Luanti.*|.*Minetest.*', 40) or sys.exit(1); shot('sheet'); find('Install a copy') or sys.exit(1); until(lambda: any(t == 'Install' for t, _ in nodes()), 90)
-tap('Install|Continue', 60, True); until(lambda: COPY in sh('pm list packages'), 90); time.sleep(4); shot('installed'); world(COPY)
-# Without the wrapper first, so that a crash of the translator itself is not blamed on it.
-adb('logcat', '-c'); start = sh(f'cmd package resolve-activity --brief {COPY}').strip().split('\n')[-1]; print(sh(f'am start -n {start}')); time.sleep(40); shot('without-remix'); print('WITHOUT', 'alive' if sh(f'pidof {COPY}').strip() else 'gone', 'crashed' if 'F/DEBUG' in log('F/DEBUG') else 'no crash'); sh(f'am force-stop {COPY}; am force-stop {APP}')
-sh('settings put system accelerometer_rotation 0; settings put system user_rotation 0; input keyevent 3'); time.sleep(5)   # the game leaves the screen on its side
-uid = sh(f'stat -c %u /data/data/{COPY}').strip(); sh(f'printf "rtx.resolutionScale = 0.25\\nrtx.pathMaxBounces = 0\\nmobile.logDraws = True\\n" > /data/data/{COPY}/remix_mobile.conf; chown {uid}:{uid} /data/data/{COPY}/remix_mobile.conf; restorecon /data/data/{COPY}/remix_mobile.conf')
-adb('logcat', '-c'); sh(f'am start -n {APP}/.MainActivity'); time.sleep(8); shot('app-again'); tap('Luanti Remix.*', 30); find('Play with Remix Plus') or sys.exit(1); time.sleep(40); shot('with-remix')
-for i in range(3): at(641, 317); time.sleep(25); shot(f'play-{i}')
-text = log('RemixMobile|E/AndroidRuntime|F/DEBUG|F/libc|ANR in|I/libEGL|ndk_translation'); k = text.find('F/DEBUG'); alive = sh(f'pidof {COPY}').strip(); print('LOG', text[:9000]); print('WITH', 'alive' if alive else 'gone', 'crashed' if k >= 0 else 'no crash')
-if k >= 0: print(text[k:k + 5000])
-sh(f'am start -n {APP}/.MainActivity'); time.sleep(8); report = sh(f'cat /data/data/{APP}/shared_prefs/reports.xml'); [print('REPORT', l) for l in report.replace('&#10;', '\n').split('\n')]
-sys.exit(k >= 0 or not alive)
+D = '/data/local/tmp/tr'; print(sh(f'mkdir -p {D}; getprop ro.product.cpu.abilist; ls /system/bin | grep -i translation; ls /system/bin/arm64'))
+for f in ('gles_demo_arm', 'mobile/build/libRemixPlusMobile.so'): print(adb('push', f, D)[-100:])
+runner = sh('ls /system/bin/*program_runner*arm64* | head -1').strip(); sh(f'chmod 755 {D}/gles_demo_arm'); bad = []
+sh(f'printf "rtx.resolutionScale = 1\\nmobile.syncPresent = True\\nmobile.autoResolution = 0\\nmobile.logDraws = True\\n" > {D}/c.conf')
+def pixels(f): b = open(f, 'rb').read(); return b[len(b) - 640 * 360 * 3:]
+for scene in ('mvp', 'unity', 'blocks'):
+    for remix in ('', 'REMIX=1'):
+        adb('logcat', '-c'); out = f'{scene}{"-traced" if remix else ""}.ppm'; game = 'REMIX_MOBILE_GAME=com.candyrufusgames.survivalcraft2' if scene == 'blocks' else ''
+        print(scene, remix, sh(f'cd {D}; {remix} {game} REMIX_MOBILE_CONF={D}/c.conf {runner} {D}/gles_demo_arm {scene} 16 {D}/{out}; echo exit $?', timeout=900)[-600:]); adb('pull', f'{D}/{out}', out)
+        text = log('RemixMobile|F/DEBUG|F/libc'); print(text[:5000])
+        if remix and 'calls caught' not in text: bad.append(scene + ': nothing caught')
+    if not (os.path.exists(f'{scene}.ppm') and os.path.exists(f'{scene}-traced.ppm')): bad.append(scene + ': no picture'); continue
+    subprocess.run(['convert', f'{scene}.ppm', f'{scene}-traced.ppm', '+append', '-quality', '80', f'{scene}.jpg']); data = base64.b64encode(open(f'{scene}.jpg', 'rb').read()).decode(); [print('IMG', f'{scene}.png', data[i:i + 4000]) for i in range(0, len(data), 4000)]
+    a, b = pixels(f'{scene}.ppm'), pixels(f'{scene}-traced.ppm'); share = sum(max(abs(x - y) for x, y in zip(a[i:i + 3], b[i:i + 3])) > 12 for i in range(0, len(a), 3)) / (len(a) / 3); print(f'RESULT {scene}: {share:.0%} of the picture is traced')
+    if share < 0.3: bad.append(scene + ': not traced')
+print('BAD', bad); sys.exit(bool(bad))

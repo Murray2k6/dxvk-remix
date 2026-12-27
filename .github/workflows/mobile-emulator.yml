@@ -8,7 +8,7 @@ jobs:
   emulator:
     runs-on: ubuntu-latest
     timeout-minutes: 45
-    strategy: { fail-fast: false, matrix: { include: [{ game: translated, device: new, wrapper: fixed }, { game: translated, device: new, wrapper: before }] } }
+    strategy: { fail-fast: false, matrix: { include: [{ game: translated, device: new }] } }
     # All of them: strategy: { fail-fast: false, matrix: { game: [luanti, ppsspp-2_0_2, ppsspp-1_20_4], device: [new], include: [{ game: ppsspp-2_0_2, device: older }, { game: ppsspp-2_0_2, device: budget }] } }
     env:
       GH_TOKEN: ${{ github.token }}
@@ -36,15 +36,8 @@ jobs:
         if: matrix.game == 'translated'
         run: |
           git submodule update --init --depth 1 submodules/numos; cd mobile
-          # The wrapper as it was before it knew translators
-          if [ ${{ matrix.wrapper }} = before ]; then python3 - <<'PY'
-          p = 'src/layer/translated.cpp'; s = open(p).read(); a = 'bool isTranslated() {\n'; assert s.count(a) == 1; open(p, 'w').write(s.replace(a, a + '  return false;\n'))
-          PY
-          fi
           cmake -S . -B build -G Ninja -DCMAKE_TOOLCHAIN_FILE="$ANDROID_NDK_LATEST_HOME/build/cmake/android.toolchain.cmake" -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-29 -DANDROID_STL=c++_static -DCMAKE_BUILD_TYPE=Release -DSLANGC="$(python3 tools/get_slang.py "$RUNNER_TEMP")" > /dev/null; cmake --build build --target RemixPlusMobile 2>&1 | tail -5
-          sed -i 's/for abi in arm64-v8a armeabi-v7a/for abi in arm64-v8a/' app/build_apk.sh; mkdir -p libs/arm64-v8a; cp build/libRemixPlusMobile.so libs/arm64-v8a/
-          export PATH="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1):$PATH" ANDROID_JAR="$(ls -d "$ANDROID_HOME"/platforms/android-[0-9]* | sort -V | tail -1)/android.jar"
-          app/build_apk.sh libs throwaway.p12 throwaway ../app.apk 2>&1 | tail -3
+          "$ANDROID_NDK_LATEST_HOME"/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android29-clang -O1 -w -include tests/emulator/layer_egl.h tests/gles_demo.c -o ../gles_demo_arm -lEGL -lGLESv3 -lm -ldl -llog; ls -la ../gles_demo_arm
       - name: Library and app for the emulator
         if: matrix.game != 'translated'
         run: |
@@ -62,9 +55,9 @@ jobs:
           game=${{ matrix.game }}; curl -fsSL -A 'Mozilla/5.0' -o ppsspp.apk "https://www.ppsspp.org/files/${game#ppsspp-}/ppsspp.apk"; ls -la ppsspp.apk; sha256sum ppsspp.apk; unzip -l ppsspp.apk | grep 'lib/'
           cp mobile/tests/emulator/EBOOT.PBP .
       - name: Game
-        if: matrix.game == 'luanti' || matrix.game == 'translated'
+        if: matrix.game == 'luanti'
         run: |
-          gh release view -R luanti-org/luanti --json tagName,assets -q '.tagName, .assets[].name'; gh release download -R luanti-org/luanti -p '*${{ matrix.game == 'translated' && 'arm64-v8a' || 'x86_64' }}*.apk' -O luanti.apk; ls -la luanti.apk
+          gh release view -R luanti-org/luanti --json tagName,assets -q '.tagName, .assets[].name'; gh release download -R luanti-org/luanti -p '*x86_64*.apk' -O luanti.apk; ls -la luanti.apk
           git clone -q --depth 1 https://github.com/luanti-org/minetest_game; rm -rf minetest_game/.git; cp -r mobile/tests/emulator/world world; printf 'gameid = minetest\nbackend = sqlite3\nplayer_backend = sqlite3\nauth_backend = sqlite3\nworld_name = world\n' > world/world.mt; printf 'mg_name = flat\nseed = 1234567\nmg_flags = nocaves, nodungeons, light, nodecorations, nobiomes, noores\nmgflat_ground_level = 8\n[end_of_params]\n' > world/map_meta.txt
           printf 'menu_last_game = minetest\nmainmenu_last_selected_world = 1\nmaintab_LAST = local\ncreative_mode = true\nenable_damage = false\ntime_speed = 0\nworld_start_time = 12000\nviewing_range = 50\nenable_clouds = true\nenable_sound = false\nserver_announce = false\nenable_server = false\n' > minetest.conf
       - name: Android
