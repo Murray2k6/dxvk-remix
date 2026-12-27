@@ -185,11 +185,16 @@ far = lambda a, b: sum(abs(x - y) for x, y in zip(a, b)) / len(a)
 print(f'cores: {far(some, plain):.1f} of 255 away with settings of its own, {far(other, plain):.2f} without'); sys.exit(not (far(some, plain) > 5 and far(other, plain) < 0.5))
 PY
 # The menu saves to the file of the core.
-printf "rtx.resolutionScale = 0.5\nmobile.menuButton = right, 0.38\n" > "$out/cores/remix_mobile.conf"; cp "$out/cores/remix_mobile.conf" "$out/cores/before.conf"
+printf "rtx.resolutionScale = 0.5\nmobile.autoResolution = 0\nmobile.menuButton = right, 0.38\n" > "$out/cores/remix_mobile.conf"; cp "$out/cores/remix_mobile.conf" "$out/cores/before.conf"
 REMIX_DEMO_PACE=25 REMIX_DEMO_TOUCH="3 tap 0.985 0.4; 16 tap 0.94 0.79; 24 tap 0.85 0.91" REMIX_MOBILE_CONF="$out/cores/remix_mobile.conf" LD_PRELOAD="$build/libRemixPlusMobilePreload.so $out/cores/other_libretro_android.so" "$build/gles_demo" mvp 34 "$out/menu.ppm" > /dev/null 2>&1
 cmp "$out/cores/remix_mobile.conf" "$out/cores/before.conf"; grep -q "mobile.fullDetail = False" "$out/cores/remix_mobile.other.conf"
 { cat "$out/core.conf"; echo "mobile.otherCameras = True"; } > "$out/cameras.conf"; sed -i "s/^mobile.matrix.find.*//" "$out/cameras.conf"
 LATE_CAMERAS=1 REMIX_MOBILE_CONF="$out/cameras.conf" LD_PRELOAD="$build/libRemixPlusMobilePreload.so" "$build/late_core" "$build/liblate_scene.so" 24 "$out/core-cameras.ppm"
+# A tap on the picture finds the texture there, also when the game shows its picture smaller and off the center: above the horizon, below it, and on the border.
+{ sed 's/resolutionScale = 1/resolutionScale = 0.2/' "$out/core.conf"; echo "mobile.menuButton = right, 0.38"; } > "$out/pick.conf"
+{ printf "2 touch 0 0.985 0.46\n3 touch 1 0.985 0.46\n40 touch 0 0.57 0.33\n41 touch 1 0.57 0.33\n"; for at in "52 0.18 0.5" "62 0.18 0.55" "72 0.03 0.95"; do set -- $at; printf "%d touch 0 %s %s\n%d touch 1 %s %s\n" $1 $2 $3 $(($1 + 1)) $2 $3; done; } > "$out/pick.script"
+LATE_VIEW="40 60 380 240" REMIX_TEST_SCRIPT="$out/pick.script" REMIX_MOBILE_CONF="$out/pick.conf" LD_PRELOAD="$build/libRemixPlusMobilePreload.so" "$build/late_core" "$build/liblate_scene.so" 90 "$out/pick.ppm" 2> "$out/pick.txt"
+picks=$(sed -n 's/.*picked //p' "$out/pick.txt" | tr '\n' ' '); echo "taps on the picture: $picks"; [ "$picks" = "0x0000000000000000 0x7A4ED846FC7C261B " ]
 # As from a core that projects the vertices on the CPU. The scene is rebuilt from their distances, and stays where it is while the camera moves.
 { cat "$out/core.conf"; echo "mobile.fieldOfView = 67"; } > "$out/screen.conf"
 for run in "" 1; do for see in on off; do

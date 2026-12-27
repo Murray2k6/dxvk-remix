@@ -1,6 +1,6 @@
 # Texture tags
 
-A tag tells the ray tracer what the surfaces with a texture are. Tap a texture on the menu's Textures page to tag it. The names of the settings are those of Remix Plus on the desktop, so the tags of an `rtx.conf` apply here too, as long as the texture has the same bytes.
+A tag tells the ray tracer what the surfaces with a texture are. Open the menu's Textures page and tap something in the picture, or a texture in the list. What was tapped lights up in orange, and the page shows its tags. While the page is open, taps next to it do not reach the game. **Tap the picture to choose** switches that off. The names of the settings are those of Remix Plus on the desktop, so the tags of an `rtx.conf` apply here too, as long as the texture has the same bytes.
 
 The four main tags are World, UI (`rtx.uiTextures`), Sky (`rtx.skyBoxTextures`) and Ignore (`rtx.ignoreTextures`). **More categories** holds the others:
 

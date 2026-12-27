@@ -496,14 +496,42 @@ bool Renderer::ready(bool wait) {
 }
 
 // The larger version of the tracing shaders is built when something needs it for the first time. Until then, such surfaces look plain.
-bool Renderer::readyTagged(bool wait) {
-  if (m_taggedTrace) return true;
-  if (m_taggedFailed) return false;
-  if (!m_taggedBuild) { m_taggedBuild = std::make_shared<PipelineBuild>(); PipelineBuild& b = *m_taggedBuild; RPM_JOB(kTraceTagged, -1); RPM_JOB(kDetailTagged, 0); RPM_JOB(kDetailTagged, 1); start(b); }
-  PipelineBuild& b = *m_taggedBuild; if (!wait && !b.finished) return false;
-  b.join(); m_taggedFailed = b.failed != 0; if (m_taggedFailed) logf("the shaders for marked surfaces were not built: %d", b.failed.load());
-  else { std::swap(m_taggedTrace, b.jobs[0].pipeline); std::swap(m_taggedDetail[0], b.jobs[1].pipeline); std::swap(m_taggedDetail[1], b.jobs[2].pipeline); logf("the shaders for marked surfaces are ready"); }
-  m_taggedBuild.reset(); return !m_taggedFailed;
+// The detail pass has shaders of its own, which take as long again to build. They are left out as long as nothing needs them.
+bool Renderer::readyTagged(bool detail, bool wait) {
+  if (m_taggedTrace && (!detail || m_taggedDetail[0])) {
+    return true;
+  }
+  if (m_taggedFailed) {
+    return false;
+  }
+  if (!m_taggedBuild) {
+    m_taggedBuild = std::make_shared<PipelineBuild>();
+    PipelineBuild& b = *m_taggedBuild;
+    if (!m_taggedTrace) {
+      RPM_JOB(kTraceTagged, -1);
+    }
+    if (detail) {
+      RPM_JOB(kDetailTagged, 0);
+      RPM_JOB(kDetailTagged, 1);
+    }
+    start(b);
+  }
+  PipelineBuild& b = *m_taggedBuild;
+  if (!wait && !b.finished) {
+    return false;
+  }
+  b.join();
+  m_taggedFailed = b.failed != 0;
+  if (m_taggedFailed) {
+    logf("the shaders for marked surfaces were not built: %d", b.failed.load());
+  } else {
+    for (PipelineBuild::Job& j : b.jobs) {
+      std::swap(j.constant < 0 ? m_taggedTrace : m_taggedDetail[j.constant], j.pipeline);
+    }
+    logf("the shaders for marked surfaces are ready");
+  }
+  m_taggedBuild.reset();
+  return m_taggedTrace && (!detail || m_taggedDetail[0]);
 }
 #undef RPM_JOB
 
@@ -760,6 +788,7 @@ void Renderer::finishFrame() {
     if (loseOnPurpose()) { check(VK_ERROR_DEVICE_LOST, "vkWaitForFences"); }
     m_inFlight = false; m_done = m_pending;
     if (const auto* sums = static_cast<const uint32_t*>(m_output[m_done.index & 1].map)) {
+      if (m_pickAt) { m_picked = sums[m_pickAt]; m_pickedFrame = m_done.index; }
       sums += size_t(m_done.width) * m_done.height; m_meter = {};
       m_meter.valid = sums[1] > 1024; if (m_meter.valid) m_meter.mean = std::exp2(float(double(sums[0]) / 64 / (double(sums[1]) / 1024)) - 20) / m_pendingScale;
       if (sums[3]) m_meter.coverage = float(double(sums[2]) / double(sums[3]));
@@ -1065,9 +1094,9 @@ uint32_t Renderer::piecesFor(const FrameInput& in) const {
 bool Renderer::render(FrameInput& in) {
   ScopedCpuProfileZoneN("Record the frame");
   if (!m_pipelinesReady || m_lost || !resize(in.width, in.height)) return false;
-  // The light meter's sums follow the pixels, and then two pictures of a quarter of the size for the bloom, then the one in full detail.
-  // The other buffer holds the picture that is on the screen.
-  const VkDeviceSize bytes = VkDeviceSize(in.width) * in.height * 4 + kMeterBytes + VkDeviceSize((in.width + 3) / 4) * ((in.height + 3) / 4) * 16 + VkDeviceSize(in.detailWidth) * in.detailHeight * 4;
+  // The light meter's sums follow the pixels, and then two pictures of a quarter of the size for the bloom, then the one in full detail,
+  // and the answer to a pick. The other buffer holds the picture that is on the screen.
+  const VkDeviceSize bytes = VkDeviceSize(in.width) * in.height * 4 + kMeterBytes + VkDeviceSize((in.width + 3) / 4) * ((in.height + 3) / 4) * 16 + VkDeviceSize(in.detailWidth) * in.detailHeight * 4 + 4;
   if (Buffer& b = m_output[m_next & 1]; m_outputBytes[m_next & 1] != bytes) {
     destroyBuffer(b);
     m_outputBytes[m_next & 1] = 0;
@@ -1077,6 +1106,7 @@ bool Renderer::render(FrameInput& in) {
   if (m_resetHistory) in.frame.counts[3] |= kFlagReset;
   in.frame.size[0] = in.width; in.frame.size[1] = in.height; in.frame.counts[2] = uint32_t(m_next);
   const uint32_t detailAt = in.detailWidth ? in.width * in.height + uint32_t(kMeterBytes / 4) + ((in.width + 3) / 4) * ((in.height + 3) / 4) * 4 : 0;
+  in.frame.pick[0] = in.pickX; in.frame.pick[1] = in.pickY; in.frame.pick[2] = m_pickAt = in.pick ? uint32_t(bytes / 4) - 1 : 0;
   in.frame.before[0] = m_oldWidth; in.frame.before[1] = m_oldHeight;
   in.frame.detail[0] = in.detailWidth; in.frame.detail[1] = in.detailHeight; in.frame.detail[2] = detailAt;
   VkCommandBufferBeginInfo bi{ VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, nullptr, VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT, nullptr };
@@ -1142,7 +1172,7 @@ bool Renderer::render(FrameInput& in) {
     barrier(C, VK_ACCESS_SHADER_WRITE_BIT, C, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
     return pieces == 1 || submitPiece();
   };
-  const bool tagged = in.tagged && readyTagged(in.sync);
+  const bool tagged = in.tagged && readyTagged(detailAt != 0, in.sync);
   if (!trace(tagged ? m_taggedTrace : m_trace, false, in.width, in.height)) return false;
   { ScopedGpuProfileZone(m_cmd, "Denoise over time"); dispatch(m_temporal); }
   uint32_t passes = std::min<uint32_t>(in.denoisePasses, uint32_t(m_atrous.size()));

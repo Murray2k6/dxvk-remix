@@ -62,6 +62,7 @@ struct GpuFrame {
   float lens[4], glow[4], surface[4], surface2[4]; uint32_t modes[4];   // see common.glsl
   uint32_t tables[4], soft[4];           // without ray tracing hardware: where things begin in the scene buffer
   uint32_t detail[4];                    // the picture in full detail: its size, and where it begins in the output
+  uint32_t pick[4];                      // the pixel whose material is asked for, and where the answer goes
   uint32_t before[4];                    // the traced size of the last frame, when it was another one
 };
 static_assert(sizeof(GpuSurface) == 80 && sizeof(GpuMaterial) == 128 && sizeof(GpuLight) == 96, "std430 layouts");
@@ -79,6 +80,7 @@ struct FrameInput {
   uint32_t width, height, denoisePasses;
   uint32_t detailWidth = 0, detailHeight = 0; // the size in which surfaces are drawn once more, with the light of the traced picture (0: not)
   bool sync;
+  bool pick = false; uint32_t pickX = 0, pickY = 0;   // asks which material the eye sees at this pixel
   bool tagged = false;                   // some material needs the larger version of the shaders
   uint32_t care = 0;                     // how often this GPU gave up before: the more, the smaller the jobs it gets
   bool numos = false; SkyInput sky;      // the sky's camera, settings and weather
@@ -130,6 +132,10 @@ public:
   uint32_t frameHeight() const { return m_done.detailAt ? m_done.detailHeight : m_done.height; }
   uint64_t frameIndex() const { return m_done.index; }
   uint64_t submittedFrame() const { return m_next - 1; }
+  // Returns whether the frame that asked for a pixel's material is done. The answer is the material's number in that frame plus one.
+  // It is 0 when nothing is there.
+  bool picked(uint64_t frame, uint32_t& material) const { material = m_picked; return m_pickedFrame == frame; }
+  bool buildingTagged() const { return m_taggedBuild != nullptr; }      // the shaders for marked surfaces are on their way
   uint32_t submittedDetail() const { return m_pending.detailWidth; }   // the width in which rays draw the surfaces of that frame once more, or 0
   void buildGently() { m_gentle = true; }                               // for a GPU that gave up: one tree after the other, and simple ones
   float gpuMs() const { return m_gpuMs; }
@@ -186,7 +192,7 @@ private:
   VkCommandPool m_cmdPool = VK_NULL_HANDLE; VkCommandBuffer m_cmd = VK_NULL_HANDLE; std::vector<VkCommandBuffer> m_cmds; size_t m_cmdUsed = 0; VkFence m_fence = VK_NULL_HANDLE; VkQueryPool m_queries = VK_NULL_HANDLE;
   VkDescriptorSetLayout m_setLayout = VK_NULL_HANDLE; VkPipelineLayout m_layout = VK_NULL_HANDLE; VkDescriptorPool m_descPool = VK_NULL_HANDLE; VkDescriptorSet m_sets[2]{};
   VkSampler m_samplers[8]{};
-  std::shared_ptr<PipelineBuild> m_build, m_taggedBuild; void start(PipelineBuild& build); bool readyTagged(bool wait); bool m_taggedFailed = false;
+  std::shared_ptr<PipelineBuild> m_build, m_taggedBuild; void start(PipelineBuild& build); bool readyTagged(bool detail, bool wait); bool m_taggedFailed = false;
   VkPipeline m_taggedTrace = VK_NULL_HANDLE, m_taggedDetail[2]{}; std::chrono::steady_clock::time_point m_submitted{}; bool m_pipelinesReady = false;
   VkPipeline m_trace = VK_NULL_HANDLE, m_temporal = VK_NULL_HANDLE, m_compose[2]{}, m_bloom[4]{}, m_detail[2]{}; std::array<VkPipeline, 5> m_atrous{};
 
@@ -200,6 +206,7 @@ private:
   VkAccelerationStructureKHR m_tlas = VK_NULL_HANDLE; VkDeviceSize m_tlasSize = 0;
 
   std::vector<Mesh*> m_unbuilt, m_building; std::vector<Upload> m_uploads; std::vector<uint32_t> m_freeSlots; std::vector<std::function<void()>> m_trash;
+  uint32_t m_picked = 0, m_pickAt = 0; uint64_t m_pickedFrame = 0;
   FrameId m_done, m_pending; uint64_t m_next = 1; bool m_inFlight = false, m_lost = false, m_resetHistory = true; float m_gpuMs = 0; std::string m_error;
 };
 

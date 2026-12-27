@@ -80,6 +80,7 @@ struct State {
   struct GameLight { float place[4], color[3], falloff[3]; };
   std::vector<GameLight> gameLights; std::unordered_map<uint64_t, std::array<float, 12>> screens;   // what the wrapper found in the game's shaders and its other pictures
   std::unordered_map<uint64_t, Culled> culled;                         // with rtx.antiCulling.antiCullingTextures
+  struct { int stage = 0; float x = 0, y = 0; uint64_t frame = 0, name = 0; std::vector<uint64_t> names; std::chrono::steady_clock::time_point since; } pick;   // stage: 1 asked for, 2 on the GPU, 3 answered
   struct Particle { float place[3], speed[3], age, life; };
   struct Emitter { std::vector<Particle> particles; float owed = 0; };
   std::unordered_map<const remixapi_MaterialHandle_T*, Emitter> emitters; remixapi_MeshHandle particleMesh = nullptr; uint32_t random = 1;
@@ -678,10 +679,23 @@ void takeCapture() {
   g.capturing = std::thread([c, to] { std::string error; const std::string path = usd::writeCapture(to, *c, error); captureState(path.empty() ? 3 : 2, path.empty() ? error : path.substr(path.find_last_of('/') + 1)); logf("capture: %s", path.empty() ? error.c_str() : path.c_str()); });
 }
 
-float resolutionScale() {
+float chosenResolution() {
   const float set = g.opt.resolutionScale;
   // Without a value of the player's: full detail makes up for a low one, and that needs ray tracing hardware.
   return std::clamp(set > 0 ? set : g.renderer && g.renderer->hardware() ? 0.35f : 0.5f, 0.1f, 1.0f);
+}
+
+// A share of a small picture, such as that of an old console, leaves too few rays for the light. So it is traced with at least this many lines,
+// unless the load control finds that to be too slow.
+float resolutionScale() {
+  constexpr float kFewestLines = 240;
+  const Options& o = g.opt;
+  const float chosen = chosenResolution();
+  const uint32_t lines = std::min(g.outWidth, g.outHeight);
+  if (o.syncPresent || o.autoResolution <= 0 || (o.autoResolution == 1 && g.renderer && g.renderer->hardware()) || !lines) {
+    return chosen;
+  }
+  return std::max(chosen, std::min(kFewestLines / float(lines), 1.0f));
 }
 
 // How long the GPU may trace a frame, in milliseconds. A GPU with ray tracing hardware has to do it in half of the time.
@@ -908,6 +922,10 @@ remixapi_ErrorCode renderFrame() {
   static const auto epoch = std::chrono::steady_clock::now();
   const float seconds = std::chrono::duration<float>(std::chrono::steady_clock::now() - epoch).count();
   std::map<std::tuple<const void*, uint32_t, uint32_t, bool>, uint32_t> materialIds;
+  const uint64_t flashing = g.pick.stage == 3 && std::chrono::steady_clock::now() - g.pick.since < std::chrono::milliseconds(600) ? g.pick.name : 0;
+  if (g.pick.stage == 1) {
+    g.pick.names.clear();
+  }
   const uint32_t skip = REMIXAPI_INSTANCE_CATEGORY_BIT_IGNORE | REMIXAPI_INSTANCE_CATEGORY_BIT_HIDDEN;
   int cutoutBudget = 20000;                                            // triangles that may be divided in one frame
   uint32_t paint = 0;                                                  // layers of a terrain, in the order that the game drew them
@@ -962,6 +980,12 @@ remixapi_ErrorCode renderFrame() {
         std::memcpy(gm.uvRow0, r0, 16); std::memcpy(gm.uvRow1, r1, 16);
         if (isScreen) { std::memcpy(gm.albedo, &screen->second[0], 16); std::memcpy(gm.tint, &screen->second[4], 16); std::memcpy(gm.emissive, &screen->second[8], 16); gm.texAlbedo = gm.texEmissive = kNoTexture; }
         gm.seconds = std::fmod(seconds, 3600.0f); gm.hexCells = 1 / std::clamp(o.hexCell, 0.02f, 50.0f);
+        if (g.pick.stage == 1) g.pick.names.push_back(tex);
+        if (flashing && tex == flashing) {                     // what was picked lights up for a moment
+          const float orange[4] = { 1, 0.45f, 0.05f, 1 };
+          if (mode == kAlphaOpaque) { std::memcpy(gm.albedo, orange, 16); gm.texAlbedo = kNoTexture; }
+          std::memcpy(gm.tint, orange, 12);
+        }
         in.materials.push_back(gm);
       }
       const SurfaceRange& r = d.mesh->gpu->surfaces[s]; const Mesh& b = *d.mesh->gpu;
@@ -989,7 +1013,15 @@ remixapi_ErrorCode renderFrame() {
     }
   }
   g.stats.instances = uint32_t(in.instances.size()); g.stats.surfaces = uint32_t(in.surfaces.size());
-  if (g.renderer->render(in)) return OK;
+  if (g.pick.stage == 1) {
+    in.pick = true;
+    in.pickX = std::min(uint32_t(g.pick.x * float(in.width)), in.width - 1);
+    in.pickY = std::min(uint32_t(g.pick.y * float(in.height)), in.height - 1);
+  }
+  if (g.renderer->render(in)) {
+    if (in.pick) { g.pick.stage = 2; g.pick.frame = g.renderer->submittedFrame(); }
+    return OK;
+  }
   g.failure = g.renderer->error(); return FAIL;
 }
 
@@ -1067,7 +1099,7 @@ remixapi_ErrorCode REMIXAPI_CALL remixapi_GetConfigValue(const char* key, char* 
   if (!key || !*key || !size) return BAD_ARGS;
   Lock l(g.lock); std::string out;
   if (const numos::SettingInfo* i = numos::findSetting(key); i && !numos::isDeprecated(*i)) out = numos::formatSetting(g.opt.sky, *i);
-  else if (std::string_view(key) == "rtx.resolutionScale") out = text(resolutionScale());   // what is in use, also when nobody chose it
+  else if (std::string_view(key) == "rtx.resolutionScale") out = text(chosenResolution());   // what is in use, also when nobody chose it
   else if (!withOption(key, [&](auto& field) { out = text(field); })) {
     if (!isTextureSet(key)) return FAIL;
     if (auto it = g.textureSets.find(key); it != g.textureSets.end()) { std::set<uint64_t> sorted(it->second.begin(), it->second.end()); for (uint64_t h : sorted) { char b[24]; std::snprintf(b, sizeof(b), "%s0x%016llX", out.empty() ? "" : ", ", static_cast<unsigned long long>(h)); out += b; } }
@@ -1149,6 +1181,24 @@ uint64_t frameWithoutDetail() {
   Lock l(g.lock);
   return g.renderer && g.opt.fullDetail && !g.opt.debugView && g.renderer->submittedDetail() < g.outWidth * 0.99f * std::min(1.0f, 1080.0f / float(std::max(std::min(g.outWidth, g.outHeight), 1u))) ? g.renderer->submittedFrame() : 0;
 }
+// Asks what the picture shows at a place, from 0 to 1 and from the top left.
+void pickAt(float x, float y) { Lock l(g.lock); g.pick.stage = 1; g.pick.x = std::clamp(x, 0.0f, 1.0f); g.pick.y = std::clamp(y, 0.0f, 1.0f); }
+// Returns true once, when the answer is there. The name is that of the texture, or 0 where there is only sky.
+bool picked(uint64_t& name) {
+  Lock l(g.lock);
+  uint32_t material = 0;
+  if (g.pick.stage != 2 || !g.renderer || !g.renderer->picked(g.pick.frame, material)) {
+    return false;
+  }
+  name = material && material <= g.pick.names.size() ? g.pick.names[material - 1] : 0;
+  g.pick.stage = 3;
+  logf("picked 0x%016llX", static_cast<unsigned long long>(name));
+  g.pick.name = name;
+  g.pick.since = std::chrono::steady_clock::now();
+  return true;
+}
+// Whether the shaders for marked surfaces are being built, so that a mark does not show yet.
+bool buildingTagged() { Lock l(g.lock); return g.renderer && g.renderer->buildingTagged(); }
 // The game's own picture cannot be used for the details.
 void detailWithoutPicture() { Lock l(g.lock); g.detailWithoutPicture = true; }
 // Whether Present() would start a frame without keeping its caller for much longer than this.

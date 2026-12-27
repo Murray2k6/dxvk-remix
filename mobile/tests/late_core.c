@@ -188,7 +188,9 @@ static GLuint makeShader(GLenum type, const char* text) {
 static void show(GLuint texture) {
   static const float quad[] = { -1, -1, 1, -1, -1, 1, 1, 1 };
   glBindFramebuffer(GL_FRAMEBUFFER, 0);
-  glViewport(0, 0, kWidth, kHeight);
+  int view[4] = { 0, 0, kWidth, kHeight };                            // LATE_VIEW="X Y WIDTH HEIGHT": where the picture goes on the screen
+  if (getenv("LATE_VIEW")) sscanf(getenv("LATE_VIEW"), "%d %d %d %d", &view[0], &view[1], &view[2], &view[3]);
+  glViewport(view[0], view[1], view[2], view[3]);
   glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
   glUseProgram(program);
   glBindTexture(GL_TEXTURE_2D, texture);

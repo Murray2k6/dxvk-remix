@@ -9,7 +9,7 @@ struct ImDrawData;
 namespace rpm_menu {
 
 enum Tag { kWorld, kUi, kSky, kIgnore };
-struct TextureItem { uint64_t hash; uint32_t glTexture, width, height; Tag tag; uint32_t color = 0; };   // glTexture 0: an object without a texture, and its color
+struct TextureItem { uint64_t hash; uint32_t glTexture, width, height; Tag tag; uint32_t color = 0; bool around = false, traced = false; };   // glTexture 0: an object without a texture, and its color; around: not the game's, but of the emulator around it
 struct Stats { std::string gpu; float gpuMs = 0, waitMs = 0, memoryMb = 0; uint32_t traced = 0, meshes = 0, textures = 0, instanced = 0, otherCamera = 0, noData = 0, noMatrix = 0, failed = 0;
   uint32_t width = 0, height = 0; bool hardware = true; int sky = 0; uint32_t skyDone = 0, skyTotal = 0; std::string skyProblem, missing; };   // sky: remixapi_MobileStats::skyState
 
@@ -20,6 +20,9 @@ struct Mods { bool loading = false; uint32_t mods = 0, materials = 0, meshes = 0
 struct Host {
   virtual ~Host() = default;
   virtual bool preparing() { return false; }                         // whether the shaders are still being built, so that nothing is traced yet
+  virtual void pick(float x, float y) = 0;                           // asks which texture the picture shows at this place, from 0 to 1
+  virtual bool picked(uint64_t& hash) = 0;                           // true once, when the answer is there; 0: only sky
+  virtual bool building() { return false; }                          // whether the shaders for a new mark are still being built
   virtual int profiler() { return 0; }                              // rpm::profile::State
   virtual std::string problem() = 0;                                  // why ray tracing cannot run, empty when it can
   virtual bool get(const char* key, std::string& value) = 0;

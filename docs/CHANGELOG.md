@@ -30,6 +30,15 @@ Entry format:
 
 ## 2026-12-27
 
+### Remix Plus Mobile 0.8.8: tap the picture to tag a texture, and light in small pictures
+As in the desktop's menu, the texture of an object can be chosen in the picture itself. The rest was found by running a RetroArch core on an Android emulator with 0.8.7.
+- With the Textures page open, a tap on the picture selects the texture there, and the objects with it light up for a moment. The ray tracer answers what the eye sees at that spot, so see-through surfaces count too. Emulators that show their picture smaller or turned are measured first. For such an emulator on Vulkan the place is estimated from the picture's shape.
+- A picture of an old console is small, so a share of it left too few rays: 25% of 480 lines are 120. At least 240 lines are traced now, or the whole picture when it is smaller. The load control still goes below that when the GPU is too slow, and with `mobile.autoResolution = 0` the setting is taken literally.
+- The list on the Textures page starts with the textures of the 3D scene. The buttons and menus of an emulator have a section of their own at the end, closed at first.
+- A core can have built-in settings in `mobile/games/core.<name>.conf`. The Craft core uses this to split its sheet of blocks, so each block has a texture of its own to tag.
+- "More categories" closed itself when the first mark was set.
+- The first mark that needs its own shaders built three of them, and the emulator's driver stood still for about 20 seconds. Only the one that is needed is built, and the menu says what is going on.
+
 ### Remix Plus Mobile 0.8.7: every texture category of the desktop, and settings for each emulator core
 The Textures page now has all 27 categories of the desktop menu, and each does something on a phone. An emulator with cores shares one app between many games, so tags and switches of one core also reached the others.
 - New categories: Lightmap, Ignore Lights, World Space UI Background, Hair Cards, Hide Texture Repetition, Terrain, Water, Anti-Culling, Motion Blur Mask-Out, Opacity Micromap Ignore, Raytraced Render Target, Particle Emitters and Smooth Normals.

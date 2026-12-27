@@ -38,9 +38,9 @@
 #include <GLES3/gl32.h>
 #include <GLES2/gl2ext.h>
 
-constexpr const char* kWrapperVersion = "0.8.7";
+constexpr const char* kWrapperVersion = "0.8.8";
 namespace rpm { void logf(const char* fmt, ...) __attribute__((format(printf, 1, 2))); void markPosedMesh(remixapi_MeshHandle mesh); void setGameLights(const std::vector<std::array<float, 10>>& lights); void setScreenCamera(uint64_t picture, const float* camera); void leaveRayHardware(); bool canPresentWithin(uint32_t milliseconds); std::string presentError(); void askLessOfGpu(); void detailWithoutPicture(); }
-namespace rpm { uint64_t frameWithoutDetail(); }
+namespace rpm { uint64_t frameWithoutDetail(); bool buildingTagged(); void pickAt(float x, float y); bool picked(uint64_t& name); }
 using rpm::logf;
 
 namespace {
@@ -127,7 +127,7 @@ struct TextureObj {
   Sampling sampling;
   struct Layer { uint64_t hash = 0, sent = 0; bool failed = false; }; // what the game uploaded last, and what Remix has
   std::vector<Layer> layers = std::vector<Layer>(1); uint32_t width = 0, height = 0; GLenum internal = 0, target = 0; uint64_t renderedFrame = 0; bool keyed = false; uint8_t key[3] = {};   // keyed: this color stands for nothing
-  uint64_t usedFrame = 0, shownHash = 0, shownSince = 0;              // for the menu, while its list of textures is open
+  uint64_t usedFrame = 0, sceneFrame = 0, shownHash = 0, shownSince = 0;              // for the menu, while its list of textures is open. sceneFrame: used by the game itself and not only by an emulator around it
 };
 struct Attrib { bool on = false, norm = false, integer = false; GLuint buffer = 0, divisor = 0; GLint size = 4; GLenum type = GL_FLOAT; GLsizei stride = 0; const void* ptr = nullptr; GLuint binding = 0, relative = 0; };
 constexpr GLuint kAttribs = 16; constexpr GLuint kUnits = 32;
@@ -209,6 +209,8 @@ std::shared_ptr<Objects> g_scene; std::chrono::steady_clock::time_point g_sceneS
 uint64_t g_gameFrames = 0, g_androidFrames = 0, g_tracedFrames = 0; std::string g_glName;  // for the report
 // With mobile.pictureInScene: the image that the game draws its scene into, the part of it that the scene covers, and how many 3D draws came before
 // the game's display in the last frame.
+// A tap on the picture that asks for the texture there. The game may show the scene's image in any place and size, so it waits for that draw.
+struct { bool waits = false, shown = false, missed = false; float x = 0, y = 0; uint64_t since = 0; } g_pick;
 struct SceneTarget { GLuint fbo = 0; GLint area[4] = {}; } g_target; size_t g_lastRecords = 0;
 uint64_t g_frame = 1, g_listOpen = 0; bool g_injected = false, g_configLoaded = false; EGLint g_surfaceW = 0, g_surfaceH = 0;
 Stats g_lastTotals, g_lastFrame; uint32_t g_traced = 0, g_tracedNow = 0; bool g_kept = false, g_keptNow = false; bool g_cutNext = false; std::string g_problem; bool g_havePicture = false, g_preparing = false;
@@ -1477,6 +1479,22 @@ struct MenuHost final : rpm_menu::Host {
     if (core.empty()) {
       return;
     }
+    // What every player of a core needs is in games/core.<name>.conf. The player's own values come after it.
+    for (const GameSettings& g : kGameSettings) {
+      if (g.game != "core." + core) {
+        continue;
+      }
+      logf("settings made for the core %s", core.c_str());
+      std::string line;
+      for (const char* c = g.text; *c; ++c) {
+        if (*c == '\n') {
+          useLine(line);
+          line.clear();
+        } else {
+          line += *c;
+        }
+      }
+    }
     const std::string path = corePath();
     FILE* const f = path.empty() ? nullptr : std::fopen(path.c_str(), "r");
     logf("core %s: %s %s", core.c_str(), f ? "settings from" : "no settings of its own in", path.c_str());
@@ -1485,21 +1503,26 @@ struct MenuHost final : rpm_menu::Host {
     }
     char line[8192];
     while (std::fgets(line, sizeof(line), f)) {
-      const std::string s = trim(std::string(line).substr(0, std::string(line).find('#')));
-      const size_t eq = s.find('=');
-      if (eq == std::string::npos) {
-        continue;
-      }
-      const std::string k = trim(s.substr(0, eq));
-      std::string old;
-      if (!get(k.c_str(), old)) {
-        logf("setting ignored: %s", s.c_str());
-        continue;
-      }
-      shared.emplace(k, old);
-      apply(k, trim(s.substr(eq + 1)));
+      useLine(line);
     }
     std::fclose(f);
+  }
+
+  // Uses one line of a core's settings, and remembers the shared value that it replaces.
+  void useLine(const std::string& line) {
+    const std::string s = trim(line.substr(0, line.find('#')));
+    const size_t eq = s.find('=');
+    if (eq == std::string::npos) {
+      return;
+    }
+    const std::string k = trim(s.substr(0, eq));
+    std::string old;
+    if (!get(k.c_str(), old)) {
+      logf("setting ignored: %s", s.c_str());
+      return;
+    }
+    shared.emplace(k, old);
+    apply(k, trim(s.substr(eq + 1)));
   }
   static const char* setName(rpm_menu::Tag t) { static const char* const n[] = { "", "rtx.uiTextures", "rtx.skyBoxTextures", "rtx.ignoreTextures" }; return n[t]; }
   std::vector<uint64_t> hashes(rpm_menu::Tag t) { std::vector<uint64_t> out; std::string v; if (get(setName(t), v)) for (auto& h : split(v)) out.push_back(std::strtoull(h.c_str(), nullptr, 16)); return out; }
@@ -1523,7 +1546,7 @@ struct MenuHost final : rpm_menu::Host {
     std::vector<rpm_menu::TextureItem> out; std::unordered_set<uint64_t> seen;
     for (auto& [hash, t] : g_thumbnails) { // marked ones stay in the list, although nothing draws with them any more
       auto sent = g_remixTextures.find(hash); auto tag = tags.find(hash); if (tag == tags.end() && (sent == g_remixTextures.end() || sent->second.second + 120 < g_frame)) continue;
-      seen.insert(hash); out.push_back({ hash, t.texture, t.width, t.height, tag == tags.end() ? rpm_menu::kWorld : tag->second });
+      seen.insert(hash); out.push_back({ hash, t.texture, t.width, t.height, tag == tags.end() ? rpm_menu::kWorld : tag->second, 0, false, true });
     }
     for (auto& [mark, u] : g_untextured) { auto tag = tags.find(mark); if (tag == tags.end() && u.frame + 120 < g_frame) continue; if (seen.insert(mark).second) out.push_back({ mark, 0, 0, 0, tag == tags.end() ? rpm_menu::kWorld : tag->second, u.color }); }
     // The rest of what the game draws with. A texture with new content all the time, such as a video, has no name that stays.
@@ -1531,10 +1554,10 @@ struct MenuHost final : rpm_menu::Host {
     for (auto& [id, t] : allTextures()) {
       const uint64_t hash = t.renderedFrame ? pictureName(id, t) : t.layers[0].hash; if (t.target != GL_TEXTURE_2D || !t.width || !hash || t.sheet) continue;
       if (t.shownHash != hash) { t.shownHash = hash; t.shownSince = g_frame; }
-      if (t.usedFrame + 120 > g_frame && t.shownSince + 15 < g_frame && seen.insert(hash).second) { auto tag = tags.find(hash); out.push_back({ hash, id, t.width, t.height, tag == tags.end() ? rpm_menu::kWorld : tag->second }); }
+      if (t.usedFrame + 120 > g_frame && t.shownSince + 15 < g_frame && seen.insert(hash).second) { auto tag = tags.find(hash); out.push_back({ hash, id, t.width, t.height, tag == tags.end() ? rpm_menu::kWorld : tag->second, 0, t.sceneFrame + 120 < g_frame || !t.sceneFrame }); }
     }
     for (auto& [id, t] : allTextures()) if (t.target == GL_TEXTURE_2D && t.width) if (auto tag = tags.find(t.layers[0].hash); tag != tags.end() && seen.insert(tag->first).second) out.push_back({ tag->first, id, t.width, t.height, tag->second });
-    std::sort(out.begin(), out.end(), [](auto& a, auto& b) { return a.width * a.height != b.width * b.height ? a.width * a.height > b.width * b.height : a.hash < b.hash; }); // a stable order, so nothing moves under the finger
+    std::sort(out.begin(), out.end(), [](auto& a, auto& b) { return a.traced != b.traced ? a.traced : a.width * a.height != b.width * b.height ? a.width * a.height > b.width * b.height : a.hash < b.hash; }); // a stable order, so nothing moves under the finger
     return out;
   }
   rpm_menu::Stats stats() override {
@@ -1550,6 +1573,22 @@ struct MenuHost final : rpm_menu::Host {
   void reloadMods() override { apply("mobile.reloadReplacements", "1"); }
   int profiler() override { return int(rpm::profile::state()); }
   bool preparing() override { return g_preparing; }
+  void pick(float x, float y) override {
+    g_pick = { g_config.pictureInScene, false, false, x, y, g_frame };
+    if (!g_pick.waits) {
+      const int turn = g_mirror.on ? g_mirror.turn : 0;               // as in overlay.frag, the other way round
+      rpm::pickAt(turn == 1 ? 1 - y : turn == 2 ? 1 - x : turn == 3 ? y : x, turn == 1 ? x : turn == 2 ? 1 - y : turn == 3 ? 1 - x : y);
+    }
+  }
+  bool picked(uint64_t& hash) override {
+    if (g_pick.missed) {
+      g_pick.missed = false;
+      hash = 0;
+      return true;
+    }
+    return rpm::picked(hash);
+  }
+  bool building() override { return rpm::buildingTagged(); }
   std::string problem() override { return g_state == kRunning ? "" : g_state == kUntried ? "Waiting for the game to draw." : g_problem.empty() ? "Ray tracing is switched off in remix_mobile.conf (mobile.enable)." : g_problem; }
   int uiState() override { return g_remix.GetUIState ? int(g_remix.GetUIState()) : 0; }
   void setUiState(int s) override { if (g_remix.SetUIState) g_remix.SetUIState(remixapi_UIState(s)); }
@@ -1626,11 +1665,27 @@ void drawMenu() {
   GLR(glScissor)(scissor[0], scissor[1], scissor[2], scissor[3]); next_glBlendFuncSeparate(GLenum(blend[0]), GLenum(blend[1]), GLenum(blend[2]), GLenum(blend[3])); GLR(glBlendEquationSeparate)(GLenum(equation[0]), GLenum(equation[1]));
 }
 
+// Without such a draw, the scene is taken to fill the screen as far as its shape allows.
+void guessPick() {
+  g_pick.waits = false;
+  if (g_pick.shown) {                                                 // the scene is on the screen, but not under the finger
+    g_pick.missed = true;
+    return;
+  }
+  EGLint w = 0, h = 0;
+  surfaceSize(w, h);
+  const float wide = float(std::max(g_target.area[2], 1)) / float(std::max(g_target.area[3], 1)) * float(std::max(h, 1)) / float(std::max(w, 1));   // 1: the same shape
+  rpm::pickAt((g_pick.x - 0.5f) / std::min(wide, 1.0f) + 0.5f, (g_pick.y - 0.5f) * std::max(wide, 1.0f) + 0.5f);
+}
+
 void endFrame() {
   // A game can load a library or look a function up at any time. Most do it at the start.
   if (rpm::isTranslated() && (rpm::librariesChanged() || !(g_gameFrames & (g_gameFrames - 1)))) catchGameCalls();
   if (g_state == kRunning) {
     g_menuHost.switchCore(loadedCore());
+    if (g_pick.waits && g_frame > g_pick.since + 4) {
+      guessPick();
+    }
   }
   Context& c = ctx(); EGLint w, h; surfaceSize(w, h);
   arrivedFromVulkan();
@@ -1723,7 +1778,12 @@ void aimAtPicture(const Context& c) { g_target.fbo = c.drawFbo; std::memcpy(g_ta
 // The menu lists every texture that the game draws with, also those of its display and those that no object shows.
 void noteTextures(Context& c) {
   const auto p = programs().find(c.program); if (p == programs().end()) return;
-  for (int s : p->second.samplers) if (auto u = p->second.units.find(s); u != p->second.units.end() && u->second >= 0 && u->second < GLint(kUnits)) if (const GLuint id = c.tex2D[u->second]) if (auto t = allTextures().find(id); t != allTextures().end()) t->second.usedFrame = g_frame;
+  for (int s : p->second.samplers) if (auto u = p->second.units.find(s); u != p->second.units.end() && u->second >= 0 && u->second < GLint(kUnits)) if (const GLuint id = c.tex2D[u->second]) if (auto t = allTextures().find(id); t != allTextures().end()) {
+    t->second.usedFrame = g_frame;
+    if (c.drawFbo || !g_config.pictureInScene) {
+      t->second.sceneFrame = g_frame;
+    }
+  }
 }
 
 // Such vertices say nothing about the lens, so the field of view is a setting.
@@ -1761,12 +1821,104 @@ void noteLights(GLuint id, Program& p) {
   }
 }
 
+void repeat(const DrawCall& d) {
+  if (!d.indexType) {
+    if (d.instances > 1) {
+      next_glDrawArraysInstanced(d.mode, d.first, d.count, d.instances);
+    } else {
+      next_glDrawArrays(d.mode, d.first, d.count);
+    }
+  } else if (d.baseVertex) {
+    next_glDrawElementsBaseVertex(d.mode, d.count, d.indexType, d.indices, d.baseVertex);
+  } else {
+    next_glDrawElements(d.mode, d.count, d.indexType, d.indices);
+  }
+}
+
+const char* const kPlaceFs = "precision highp float; varying highp vec2 uv; void main() { gl_FragColor = vec4(uv.x, 1.0 - uv.y, 0.5, 1.0); }";
+
+// Finds the place in the scene that shows up under the finger, when the game puts the image with the scene onto the screen. The draw runs once
+// with colors that stand for places, and the pixel under the finger is read. Then the image gets its content back and the game draws as usual.
+void placePick(Context& c, const DrawCall& d) {
+  const auto program = programs().find(c.program);
+  if (program == programs().end()) {
+    return;
+  }
+  const Program& p = program->second;
+  const GLint* area = g_target.area;
+  GLuint image = 0;
+  for (int s : p.samplers) {
+    const auto unit = p.units.find(s);
+    if (unit == p.units.end() || unit->second < 0 || unit->second >= GLint(kUnits)) {
+      continue;
+    }
+    const GLuint id = c.tex2D[unit->second];
+    const auto t = allTextures().find(id);
+    if (t != allTextures().end() && t->second.renderedFrame && t->second.renderedFrame + 3 >= g_frame && GLint(t->second.width) >= area[0] + area[2] && GLint(t->second.height) >= area[1] + area[3]) {
+      image = id;
+      break;
+    }
+  }
+  EGLint w = 0, h = 0;
+  surfaceSize(w, h);
+  if (!image || area[2] <= 0 || area[3] <= 0 || w <= 0 || h <= 0) {
+    return;
+  }
+  static std::map<Context*, std::pair<GLuint, GLuint>> programsOf;    // the one with the places, and the one that copies
+  auto& [places, copies] = programsOf[&c];
+  GLuint target = 0, kept = 0;
+  bool ready = false;
+  {
+    StateGuard guard(c);
+    if (!places) {
+      places = buildProgram(kPlaceFs);
+      copies = buildProgram(kCopyFs);
+    }
+    while (GLR(glGetError)() != GL_NO_ERROR) {}
+    GLR(glGenFramebuffers)(1, &target);
+    GLR(glGenTextures)(1, &kept);
+    next_glBindFramebuffer(GL_FRAMEBUFFER, target);
+    next_glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, image, 0);
+    next_glBindTexture(GL_TEXTURE_2D, kept);
+    next_glCopyTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, area[0], area[1], area[2], area[3], 0);
+    for (auto [k, v] : { std::pair{ GL_TEXTURE_MIN_FILTER, GL_NEAREST }, { GL_TEXTURE_MAG_FILTER, GL_NEAREST }, { GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE }, { GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE } }) {
+      next_glTexParameteri(GL_TEXTURE_2D, GLenum(k), v);
+    }
+    ready = GLR(glGetError)() == GL_NO_ERROR;
+    if (ready) {
+      next_glViewport(area[0], area[1], area[2], area[3]);
+      next_glUseProgram(places);
+      guard.quad();
+    }
+  }
+  if (ready) {
+    g_pick.shown = true;
+    repeat(d);
+    StateGuard guard(c);
+    uint8_t seen[4] = {};
+    next_glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    GLR(glReadPixels)(std::clamp(GLint(g_pick.x * float(w)), 0, w - 1), std::clamp(GLint((1 - g_pick.y) * float(h)), 0, h - 1), 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, seen);
+    next_glBindFramebuffer(GL_FRAMEBUFFER, target);
+    next_glViewport(area[0], area[1], area[2], area[3]);
+    next_glUseProgram(copies);
+    next_glBindTexture(GL_TEXTURE_2D, kept);
+    guard.quad();
+    if (seen[2] > 96 && seen[2] < 160) {                             // else something other than the scene is there
+      g_pick.waits = false;
+      rpm::pickAt(float(seen[0]) / 255, float(seen[1]) / 255);
+    }
+  }
+  GLR(glDeleteFramebuffers)(1, &target);
+  GLR(glDeleteTextures)(1, &kept);
+}
+
 // Looks at one draw before it runs. Returns false when the game's own draw should be skipped.
 bool onDraw(const DrawCall& d) {
   ScopedCpuProfileZoneN("Read a draw");
   Lock l(g_lock); Context& c = ctx();
   if (c.drawFbo) if (auto f = c.fbos.find(c.drawFbo); f != c.fbos.end() && f->second.texture) allTextures()[f->second.texture].renderedFrame = g_frame;
   if (g_listOpen + 2 > g_frame) noteTextures(c);
+  if (g_pick.waits && !c.drawFbo && !g_mirror.on && c.version >= 3 && d.count > 0 && d.instances) placePick(c, d);
   if ((g_injected && c.objects == g_scene) || d.count <= 0 || d.instances == 0 || !c.program || !startRuntime() || !g_config.rayTracing) return true;
   auto found = programs().find(c.program); if (found == programs().end() || !found->second.linked) return true;
   Program& p = found->second;

@@ -34,7 +34,7 @@ Settings cannot interfere: every game on a phone has a `remix_mobile.conf` of it
 
 What every player of a game needs goes into `games/<the game's ID>.conf`, with `+` between the IDs when several versions need the same. The library carries these files. It reads the one of the game that it runs in, also in a copy made by the app, and then the player's own `remix_mobile.conf`, which wins.
 
-An emulator with cores, such as RetroArch, is one app for many games. Each core has a `remix_mobile.<core>.conf` of its own next to the shared file, for example `remix_mobile.mupen64plus_next_gles3.conf`. Its values apply while the core is loaded. The menu saves to it when a core runs.
+An emulator with cores, such as RetroArch, is one app for many games. Each core has a `remix_mobile.<core>.conf` of its own next to the shared file, for example `remix_mobile.mupen64plus_next_gles3.conf`. Its values apply while the core is loaded. The menu saves to it when a core runs. What every player of a core needs goes into `games/core.<core>.conf`, which comes before that file.
 
 When a game needs new code, put it behind a setting that is off, and turn that on in the game's file. No other game runs the code then.
 

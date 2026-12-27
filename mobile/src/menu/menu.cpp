@@ -24,9 +24,10 @@ constexpr ImU32 kPanel = IM_COL32(19, 21, 26, 245), kRow = IM_COL32(36, 40, 49, 
 float g_dp = 1; unsigned g_fontVersion = 0; ImFont *g_body = nullptr, *g_title = nullptr;
 bool g_open = false, g_right = true, g_loaded = false; float g_slide = 0, g_tabY = 0.38f, g_panel = 1, g_panelAt = 1; int g_page = 0, g_lastUi = 0;
 // g_panel: where the open panel is, from 0 at the left edge to 1 at the right one. g_panelAt follows it.
-struct { bool tab = false, tabMoved = false, panel = false, header = false, moving = false; float from = 0; int axis = 0; ImVec2 start, pos; float scroll = 0, velocity = 0, time = 0; } g_touch; // axis: 0 a tap so far, 1 sideways, 2 up and down
+struct { bool scene = false, tab = false, tabMoved = false, panel = false, header = false, moving = false; float from = 0; int axis = 0; ImVec2 start, pos; float scroll = 0, velocity = 0, time = 0; } g_touch; // axis: 0 a tap so far, 1 sideways, 2 up and down
 uint64_t g_picked = 0; std::string g_message; float g_messageTime = 0; const char* g_held = nullptr; float g_heldValue = 0; Host* g_host = nullptr;
-float g_segmentHeight = 46; bool g_prompt = false; int g_copied = 0; // the export's prompt is open, and whether its path was copied: 1 yes, 2 no
+float g_segmentHeight = 46; bool g_tapPicks = true, g_toTop = false; int g_picking = 0; ImVec2 g_tapped; float g_tappedTime = 0;   // on the Textures page, a tap on the picture chooses what is there. g_picking: 1 asked, 2 nothing was there
+bool g_prompt = false; int g_copied = 0; // the export's prompt is open, and whether its path was copied: 1 yes, 2 no
 int g_dimmed = 0; std::vector<ImVec2> g_dimFrom; std::map<ImGuiID, bool> g_sections;
 
 ImVec2 operator+(ImVec2 a, ImVec2 b) { return { a.x + b.x, a.y + b.y }; }
@@ -77,14 +78,15 @@ void undim() {
   --g_dimmed; const ImVec2 to = ImGui::GetCursorScreenPos(); ImGui::GetWindowDrawList()->AddRectFilled(from, { from.x + rowWidth(), to.y }, (kPanel & 0x00ffffffu) | 0xa0000000u);
 }
 // A heading that folds its rows away. Call endSection() only when it returns true. With a color, that is shown on the right.
-bool section(const char* name, const float* color = nullptr) {
-  const int faded = g_dimmed; g_dimmed = g_prompt; ImGui::PushID("section"); Item i = item(name, rowWidth(), dp(44)); ImGui::PopID(); g_dimmed = faded;
-  bool& open = g_sections[ImGui::GetID(name)]; if (i.tapped) open = !open;
+// The ID is for sections whose name changes. They would close otherwise.
+bool section(const char* name, const float* color = nullptr, const char* id = nullptr) {
+  const int faded = g_dimmed; g_dimmed = g_prompt; ImGui::PushID("section"); Item i = item(id ? id : name, rowWidth(), dp(44)); ImGui::PopID(); g_dimmed = faded;
+  bool& open = g_sections[ImGui::GetID(id ? id : name)]; if (i.tapped) open = !open;
   auto* d = ImGui::GetWindowDrawList(); if (i.held) d->AddRectFilled(i.a, i.b, kPressed, dp(8));
   const float y = (i.a.y + i.b.y) / 2, k = dp(4), x = i.a.x + dp(7); const ImVec2 arrow[3] = { open ? ImVec2(x - k, y - k * 0.5f) : ImVec2(x - k * 0.5f, y - k), open ? ImVec2(x, y + k * 0.5f) : ImVec2(x + k * 0.5f, y), open ? ImVec2(x + k, y - k * 0.5f) : ImVec2(x - k * 0.5f, y + k) };
   d->AddPolyline(arrow, 3, kAccent, 0, dp(2)); label({ i.a.x + dp(22), y - g_body->FontSize / 2 }, open ? kAccent : kText, name);
   if (color) { const float high = std::max({ 1.0f, color[0], color[1], color[2] }); d->AddRectFilled({ i.b.x - dp(46), y - dp(11) }, { i.b.x, y + dp(11) }, ImGui::ColorConvertFloat4ToU32({ color[0] / high, color[1] / high, color[2] / high, 1 }), dp(6)); }
-  if (open) ImGui::PushID(name);
+  if (open) ImGui::PushID(id ? id : name);
   return open;
 }
 void endSection() { ImGui::PopID(); gap(4); ImVec2 a = ImGui::GetCursorScreenPos(); ImGui::GetWindowDrawList()->AddLine(a, a + ImVec2(rowWidth(), 0), kLine); gap(4); }
@@ -158,6 +160,7 @@ void qualityPage() {
   if (int k = segments("preset", names, 3, now); k >= 0) { set("rtx.resolutionScale", presets[k].scale); set("rtx.pathMaxBounces", presets[k].bounces); set("mobile.samplesPerPixel", presets[k].samples); set("mobile.denoisePasses", presets[k].passes); set("mobile.fullDetail", true); g_host->set("rtx.atmosphere.qualityLevel", std::to_string(2 - k)); return; }
   gap(6);
   if (slider("Resolution", format("%.0f%%", double(shownValue("Resolution", scale) * 100)), 0.1f, 1, 0.05f, scale, true)) set("rtx.resolutionScale", scale);
+  if (const Stats s = g_host->stats(); scale < 0.99f && std::min(s.width, s.height) == 240) note("This game draws a small picture. It is traced with 240 lines while the GPU keeps up.");
   if (toggle("Full detail at low resolution", flag("mobile.fullDetail"))) set("mobile.fullDetail", !flag("mobile.fullDetail"));
   note(g_host->stats().hardware || !flag("mobile.skipRaster") ? "Only the light has the low resolution. Textures and edges stay sharp." : "Has no effect while the game's own 3D draw is skipped, because the details come from there."); gap(4);
   if (slider("Light bounces", format("%.0f", double(bounces)), 0, 4, 1, bounces)) set("rtx.pathMaxBounces", int(bounces));
@@ -238,15 +241,16 @@ void texturePage() {
   static const char* const names[4] = { "World", "UI", "Sky", "Ignore" }; auto list = g_host->textures();
   if (list.empty()) { note("No textures yet. They appear here once the game draws a 3D scene."); return; }
   auto picked = std::find_if(list.begin(), list.end(), [](const TextureItem& t) { return t.hash == g_picked; });
-  if (picked == list.end()) { g_picked = 0; note("Tap a texture, then say what it is."); }
+  if (picked == list.end()) { g_picked = 0; note(g_tapPicks ? g_picking == 2 ? "Nothing that is traced lies there. Tap something else, or a texture below." : "Tap something in the picture or a texture below, then say what it is." : "Tap a texture, then say what it is."); }
   else { note(picked->glTexture ? format("%016llX  %u\xC3\x97%u", static_cast<unsigned long long>(picked->hash), picked->width, picked->height) : format("%016llX  objects without a texture", static_cast<unsigned long long>(picked->hash))); gap(4); if (int k = segments("tag", names, 4, picked->tag); k >= 0) g_host->tag(picked->hash, Tag(k));
+    if (g_host->building()) note("Preparing the shaders for this mark\xE2\x80\xA6 The game can stand still meanwhile. This happens once.");
     static const std::pair<const char*, const char*> more[] = { { "rtx.worldSpaceUiTextures", "World Space UI Texture" }, { "rtx.worldSpaceUiBackgroundTextures", "World Space UI Background Texture" }, { "rtx.hideInstanceTextures", "Hide Texture Instance" }, { "rtx.lightmapTextures", "Lightmap Texture" }, { "rtx.ignoreLights", "Ignore Lights" },
       { "rtx.particleTextures", "Particle Texture" }, { "rtx.hairCardTextures", "Hair Cards Texture" }, { "rtx.hexTilingTextures", "Hide Texture Repetition" }, { "rtx.beamTextures", "Beam Texture" }, { "rtx.decalTextures", "Decal Texture" },
       { "rtx.terrainTextures", "Terrain Texture" }, { "rtx.animatedWaterTextures", "Water Texture" }, { "rtx.antiCulling.antiCullingTextures", "Anti-Culling Texture" }, { "rtx.postfx.motionBlurMaskOutTextures", "Motion Blur Mask-Out Texture" }, { "rtx.opacityMicromapIgnoreTextures", "Opacity Micromap Ignore Texture" }, { "rtx.raytracedRenderTargetTextures", "Raytraced Render Target Texture" },
       { "rtx.glowTextures", "Glow Texture, bright parts emit" }, { "rtx.lightConverter", "Add Light to Textures" }, { "rtx.playerModelTextures", "Player Model Texture" }, { "rtx.playerModelBodyTextures", "Player Model Body Texture" },
       { "rtx.particleEmitterTextures", "Particle Emitters" }, { "rtx.smoothNormalsTextures", "Smooth Normals" }, { "rtx.ignoreAlphaOnTextures", "Ignore Alpha Channel" }, { "rtx.ignoreBakedLightingTextures", "Ignore Baked Lighting" } };
     int marks = 0; for (auto& [key, name] : more) marks += g_host->in(key, picked->hash);
-    if (section(marks ? "More categories (in use)" : "More categories")) {
+    if (section(marks ? "More categories (in use)" : "More categories", nullptr, "categories")) {
       for (auto& [key, name] : more) { const bool on = g_host->in(key, picked->hash); if (toggle(name, on)) g_host->put(key, picked->hash, !on); }
       auto value = [](const char* key, const char* name, const char* shown, float low, float high, float step) { float v = number(key); char t[48]; shownNumber(t, sizeof(t), shown, v); if (wideSlider(name, t, low, high, step, v)) set(key, v); };
       if (g_host->in("rtx.ignoreLights", picked->hash) && !flag("mobile.gameLights")) note("Needs \"Lights of the game\" under Stats, How this game draws.");
@@ -259,9 +263,13 @@ void texturePage() {
       }
       endSection();
     } }
+  if (toggle("Tap the picture to choose", g_tapPicks)) g_tapPicks = !g_tapPicks;
+  if (!g_tapPicks) note("The game gets the taps next to this menu.");
   gap(8);
-  const float width = rowWidth(), space = dp(8); const int columns = std::max(2, int((width + space) / (dp(88) + space))); const float cell = std::floor((width - space * float(columns - 1)) / float(columns)); int n = 0; auto* d = ImGui::GetWindowDrawList();
-  for (const TextureItem& t : list) {
+  const float width = rowWidth(), space = dp(8); const int columns = std::max(2, int((width + space) / (dp(88) + space))); const float cell = std::floor((width - space * float(columns - 1)) / float(columns)); auto* d = ImGui::GetWindowDrawList();
+  // An emulator's own buttons come last, so that they do not bury the game's textures.
+  const auto around = std::stable_partition(list.begin(), list.end(), [](const TextureItem& t) { return !t.around; });
+  auto tiles = [&](auto from, auto to) { int n = 0; for (auto it = from; it != to; ++it) { const TextureItem& t = *it;
     if (n++ % columns) ImGui::SameLine(0, space);
     ImGui::PushID(int(t.hash)); ImGui::PushID(int(t.hash >> 32)); Item i = item("t", cell, cell); ImGui::PopID(); ImGui::PopID();
     d->AddRectFilled(i.a, i.b, kRow, dp(6)); if (!t.glTexture) { d->AddRectFilled(i.a + ImVec2(dp(3), dp(3)), i.b - ImVec2(dp(3), dp(3)), t.color, dp(4)); } else d->AddImage(ImTextureID(t.glTexture), i.a + ImVec2(dp(3), dp(3)), i.b - ImVec2(dp(3), dp(3)), { 0, 1 }, { 1, 0 });
@@ -269,6 +277,15 @@ void texturePage() {
     if (t.hash == g_picked) d->AddRect(i.a, i.b, kAccent, dp(6), 0, dp(3));
     if (i.tapped) g_picked = t.hash;
     if (n % columns == 0) ImGui::SetCursorPosY(ImGui::GetCursorPosY() + space);
+  } };
+  tiles(list.begin(), around);
+  if (list.begin() == around) note("Nothing of the game yet. A core that only hands over finished pictures has no textures to mark.");
+  if (around != list.end()) {
+    gap(8);
+    if (section("Buttons and menus of the emulator")) {
+      tiles(around, list.end());
+      endSection();
+    }
   }
 }
 
@@ -407,14 +424,21 @@ ImDrawData* frame(Host& host, int width, int height, float seconds) {
   auto panelX = [&] { return g_panelAt >= 1 ? W - panelWidth() : g_panelAt <= 0 ? 0.0f : insetL + g_panelAt * room; };
   auto tabTop = [&] { return insetT + g_tabY * std::max(0.0f, H - insetT - insetB - tabH); };
   auto hit = [&] { const float w = dp(44) + (g_right ? insetR : insetL), y = tabTop(); return g_right ? ImVec4(W - w, y - dp(4), W, y + tabH + dp(4)) : ImVec4(0, y - dp(4), w, y + tabH + dp(4)); };
+  auto picks = [&] { return g_open && !g_prompt && g_tapPicks && g_page == 3 && host.problem().empty(); };
+  if (uint64_t found = 0; host.picked(found)) { g_picking = found ? 0 : 2; g_picked = found; g_toTop = true; }
   auto close = [&] { g_open = false; g_held = nullptr; };
   g_touch.scroll = 0; g_touch.time += seconds;
   for (const Event& e : events) {
     const ImVec2 p = { e.x * W, e.y * H }; const float slop = dp(9);
     if (e.action == kDown) {
-      g_touch.tab = g_touch.panel = g_touch.tabMoved = g_touch.header = g_touch.moving = false; g_touch.axis = 0; g_touch.start = g_touch.pos = p; g_touch.velocity = 0; g_touch.time = 0; const ImVec4 r = hit();
-      if (g_open || g_prompt) { g_touch.panel = g_prompt || (p.x >= panelX() && p.x <= panelX() + panelWidth()); g_touch.header = g_touch.panel && !g_prompt && p.y < insetT + dp(56); g_touch.from = g_panelAt; if (g_touch.panel) { io.AddMouseSourceEvent(ImGuiMouseSource_TouchScreen); io.AddMousePosEvent(p.x, p.y); io.AddMouseButtonEvent(0, true); } }
+      g_touch.scene = g_touch.tab = g_touch.panel = g_touch.tabMoved = g_touch.header = g_touch.moving = false; g_touch.axis = 0; g_touch.start = g_touch.pos = p; g_touch.velocity = 0; g_touch.time = 0; const ImVec4 r = hit();
+      if (g_open || g_prompt) { g_touch.panel = g_prompt || (p.x >= panelX() && p.x <= panelX() + panelWidth()); g_touch.header = g_touch.panel && !g_prompt && p.y < insetT + dp(56); g_touch.from = g_panelAt; g_touch.scene = !g_touch.panel && picks(); if (g_touch.panel) { io.AddMouseSourceEvent(ImGuiMouseSource_TouchScreen); io.AddMousePosEvent(p.x, p.y); io.AddMouseButtonEvent(0, true); } }
       else if (shown && p.x >= r.x && p.x <= r.z && p.y >= r.y && p.y <= r.w) g_touch.tab = true;
+      continue;
+    }
+    if (g_touch.scene) {
+      if (e.action == kUp && std::fabs(p.x - g_touch.start.x) + std::fabs(p.y - g_touch.start.y) < slop * 2) { host.pick(e.x, e.y); g_picking = 1; g_tapped = p; g_tappedTime = 0.5f; }
+      if (e.action != kMove) g_touch.scene = false;
       continue;
     }
     const ImVec2 total = p - g_touch.start; const float dy = p.y - g_touch.pos.y;
@@ -468,6 +492,7 @@ ImDrawData* frame(Host& host, int width, int height, float seconds) {
     const float bodyH = std::max(dp(60), H - insetB - y - footer);
     ImGui::SetCursorScreenPos({ left + pad, y }); ImGui::PushID(g_page); ImGui::BeginChild("body", { inner, bodyH }, 0, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse | ImGuiWindowFlags_NoBackground); ImGui::PopID();
     if (g_touch.scroll != 0 && !g_prompt) ImGui::SetScrollY(std::clamp(ImGui::GetScrollY() + g_touch.scroll, 0.0f, ImGui::GetScrollMaxY()));
+    if (g_toTop) { ImGui::SetScrollY(0); g_toTop = false; g_touch.velocity = 0; }
     if (!running) note(problem);
     g_dimFrom.clear();
     gap(4); if (running) switch (g_page) { case 0: qualityPage(); break; case 1: lightPage(); break; case 2: skyPage(); break; case 3: texturePage(); break; case 4: modsPage(); break; default: statsPage(); break; } gap(10);
@@ -480,6 +505,10 @@ ImDrawData* frame(Host& host, int width, int height, float seconds) {
       if (button(!g_message.empty() ? g_message.c_str() : "Save", ImGui::GetWindowPos().x + (left - x) + panelW - pad - ImGui::GetCursorScreenPos().x, true, dirty)) { host.save(g_message); g_messageTime = 3; }
     }
     ImGui::End(); ImGui::PopStyleVar(); ImGui::PopStyleColor(2);
+  }
+  if (g_tappedTime > 0) {                                             // a ring that grows where the finger was
+    g_tappedTime -= seconds; const float t = 1 - std::max(g_tappedTime, 0.0f) / 0.5f;
+    ImGui::GetBackgroundDrawList()->AddCircle(g_tapped, dp(8 + 20 * t), (kAccent & 0x00ffffffu) | ImU32(255 * (1 - t)) << 24, 0, dp(3));
   }
   if (g_prompt) { g_dimmed = 0; prompt(W, H); }
   if (g_messageTime > 0 && (g_messageTime -= seconds) <= 0) g_message.clear();
@@ -494,7 +523,7 @@ ImDrawData* frame(Host& host, int width, int height, float seconds) {
   if (g_open != (g_lastUi != 0)) { g_lastUi = g_open ? 1 : 0; host.setUiState(g_lastUi); }
 
   Region r{}; const ImVec4 t = hit();
-  if (g_prompt) r = { true, 0, 0, 1, 1 }; else if (g_open) r = { true, panelX() / W, 0, std::min(1.0f, (panelX() + panelWidth()) / W), 1 }; else if (shown) r = { true, t.x / W, std::max(0.0f, t.y / H), t.z / W, std::min(1.0f, t.w / H) };
+  if (g_prompt || picks()) r = { true, 0, 0, 1, 1 }; else if (g_open) r = { true, panelX() / W, 0, std::min(1.0f, (panelX() + panelWidth()) / W), 1 }; else if (shown) r = { true, t.x / W, std::max(0.0f, t.y / H), t.z / W, std::min(1.0f, t.w / H) };
   { std::lock_guard<std::mutex> l(g_lock); g_region = r; }
   return ImGui::GetDrawData();
 }

@@ -74,8 +74,9 @@ struct Hit {
   vec3 pos, prevPos, geoNormal, normal, albedo, emission;
   float t, roughness, metallic, alpha;
   bool water, sharp;
+  uint material;
 #ifdef TAGGED_SURFACES
-  uint material; vec2 uv;                            // for screens
+  vec2 uv;                            // for screens
 #endif
 };
 
@@ -240,8 +241,9 @@ void describe(uint s, uint prim, vec2 bary, mat4x3 toWorld, mat4x3 toObject, flo
 
   vec4 v = unpackUnorm4x8(a.color) * w.x + unpackUnorm4x8(b.color) * w.y + unpackUnorm4x8(c.color) * w.z;
   vec4 base = (m.flags & MAT_SCREEN) != 0u ? vec4(0.1, 0.1, 0.1, 1.0) : baseColor(m, uv, packUnorm4x8(v), lod);
+  h.material = surf.material;
 #ifdef TAGGED_SURFACES
-  h.material = surf.material; h.uv = uv;
+  h.uv = uv;
 #endif
   h.albedo = min(base.rgb, vec3(0.95)); h.alpha = base.a;
   h.roughness = clamp(m.texRoughness != NO_TEXTURE ? sampleMaterial(m, m.texRoughness, uv, lod).r : m.roughness, 0.05, 1.0);
@@ -305,7 +307,7 @@ vec3 skyAmbient() {
 // What the camera sees, in order. Randomly keeping or dropping a see-through layer would be noise that no filter removes, since it is
 // part of the picture and not of the light. So the camera ray collects the layers and blends them. All other rays do choose at random.
 const int LAYERS = 6;
-struct Layer { float t; vec4 color; vec3 normal, emission; uint flags; };
+struct Layer { float t; vec4 color; vec3 normal, emission; uint flags; };   // the material's number lies above the 16 bits of its flags
 Layer layers[LAYERS];
 int layerCount = 0;
 
@@ -340,7 +342,7 @@ bool traceCamera(vec3 o, vec3 d, float coneWidth, out Hit h) {
       ng = ripple(m, dot(ng, d) > 0.0 ? -ng : ng, uv, 0.5 * log2(max(uvArea, 1e-12) / area2) + log2(max(coneWidth * t / max(abs(dot(ng, d)), 0.1), 1e-12)));
     }
 #endif
-    layers[at] = Layer(t, color, ng, m.emissive.rgb * m.emissive.w * F.params.w, m.flags);
+    layers[at] = Layer(t, color, ng, m.emissive.rgb * m.emissive.w * F.params.w, m.flags | surfaceMaterial(s) << 16);
   }
   if (rayQueryGetIntersectionTypeEXT(q, true) == RAY_NOTHING) return false;
   describe(HIT_SURFACE(q, true), rayQueryGetIntersectionPrimitiveIndexEXT(q, true), rayQueryGetIntersectionBarycentricsEXT(q, true),
@@ -566,6 +568,16 @@ void main() {
   pixels[F.detail.z + uint(p.y * size.x + p.x)] = packUnorm4x8(vec4(clamp(finish(c, middle, p), 0.0, 1.0), 1.0));
 }
 #else
+layout(set = 0, binding = 5, std430) buffer Output { uint pixels[]; };
+
+// Tells the wrapper which material the eye sees at a pixel, plus one. The nearest see-through layer counts unless it is almost invisible there.
+void answerPick(ivec2 p, bool hit, Hit h) {
+  if (F.pick.z == 0u || any(notEqual(uvec2(p), F.pick.xy))) return;
+  uint seen = hit ? h.material + 1u : 0u;
+  for (int i = layerCount - 1; i >= 0; --i) if (layers[i].color.a > 0.15 && (!hit || layers[i].t < h.t)) seen = (layers[i].flags >> 16) + 1u;
+  pixels[F.pick.z] = seen;
+}
+
 void main() {
   ivec2 p = ivec2(gl_GlobalInvocationID.xy) + ivec2(0, int(piece.firstRow));
   if (any(greaterThanEqual(p, ivec2(F.size.xy)))) return;
@@ -574,7 +586,9 @@ void main() {
   vec3 viewDir = viewRay((vec2(p) + 0.5) / vec2(F.size.xy)), o = F.camToWorld[3].xyz, d = normalize(mat3(F.camToWorld) * viewDir);
   float viewLen = length(viewDir), cone = 2.0 * F.camera.y;
   Hit h; vec3 base; float through;
-  if (!look(o, d, cone, h, base, through)) {
+  bool hit = look(o, d, cone, h, base, through);
+  answerPick(p, hit, h);
+  if (!hit) {
     // The Numos sky goes in after the noise filter, with its clouds and its haze. It needs to know how much of it is seen.
     bool later = (F.counts.w & FLAG_NUMOS) != 0u;
     imageStore(outLight, p, vec4(0.0)); imageStore(outAlbedo, p, vec4(0.0, 0.0, 0.0, later ? through : 0.0));
