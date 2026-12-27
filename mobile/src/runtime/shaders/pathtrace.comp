@@ -5,6 +5,8 @@
 #endif
 #include "common.glsl"
 layout(local_size_x = 8, local_size_y = 8) in;
+// A slow GPU gets the picture in several pieces, each a job of its own.
+layout(push_constant) uniform Piece { uint firstRow; } piece;
 
 #ifdef SOFT_RT
 #include "soft_trace.glsl"
@@ -437,7 +439,7 @@ float kinship(vec4 n, ivec2 q, Hit h, vec3 o) {
 }
 
 void main() {
-  ivec2 p = ivec2(gl_GlobalInvocationID.xy), size = ivec2(F.detail.xy), last = ivec2(F.size.xy) - 1;
+  ivec2 p = ivec2(gl_GlobalInvocationID.xy) + ivec2(0, int(piece.firstRow)), size = ivec2(F.detail.xy), last = ivec2(F.size.xy) - 1;
   if (any(greaterThanEqual(p, size))) return;
   seedRng(uvec2(p), F.counts.z);
   vec2 at = (vec2(p) + 0.5) / vec2(size); vec3 viewDir = viewRay(at), o = F.camToWorld[3].xyz, d = normalize(mat3(F.camToWorld) * viewDir);
@@ -474,7 +476,7 @@ void main() {
 }
 #else
 void main() {
-  ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+  ivec2 p = ivec2(gl_GlobalInvocationID.xy) + ivec2(0, int(piece.firstRow));
   if (any(greaterThanEqual(p, ivec2(F.size.xy)))) return;
   seedRng(uvec2(p), F.counts.z);
 

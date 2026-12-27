@@ -80,7 +80,7 @@ struct State {
   PFN_remixapi_BridgeCallback beginScene = nullptr, endScene = nullptr, present = nullptr;
   std::string dataFolders, game; usd::Mods mods; bool modsAsked = false; std::unordered_map<std::string, uint64_t> modTextures; std::unordered_map<uint64_t, std::vector<remixapi_MeshHandle>> modMeshes; std::vector<std::unique_ptr<remixapi_MaterialHandle_T>> modMaterials;
   std::thread capturing; std::mutex captureLock; remixapi_MobileCapture capture{}; bool captureWanted = false;
-  remixapi_MobileStats stats{}; float autoScale = 1, slowness = 0; int sinceResize = 0;
+  remixapi_MobileStats stats{}; float autoScale = 1, slowness = 0; int sinceResize = 0; bool measured = false; uint32_t care = 0; std::string failure;
 };
 State& g = *new State;                                                // never destroyed: a game that ends does not wait for our threads
 
@@ -249,7 +249,7 @@ remixapi_ErrorCode REMIXAPI_CALL Startup(const remixapi_StartupInfo* info) {
 remixapi_ErrorCode REMIXAPI_CALL Shutdown() {
   Lock l(g.lock);
   if (!g.renderer) return OK;
-  g.renderer->waitIdle(); destroyAll(); g.renderer->shutdown(); g.renderer.reset(); g.stats = {};
+  g.renderer->waitIdle(); destroyAll(); g.renderer->shutdown(); g.renderer.reset(); g.stats = {}; g.autoScale = 1; g.measured = false; g.sinceResize = 0; g.slowness = 0;
   return OK;
 }
 
@@ -620,7 +620,16 @@ float resolutionScale() {
 // Lowers the traced resolution until a frame takes no longer than asked for. A change of size starts the light over, so changes are rare.
 float adaptResolution(float wanted) {
   const Options& o = g.opt; const float ms = g.renderer->gpuMs();
+  wanted = std::max(wanted * std::pow(0.6f, float(g.care)), std::min(wanted, 0.1f));   // this GPU gave up before
   if (o.syncPresent || o.autoResolution <= 0 || (o.autoResolution == 1 && g.renderer->hardware())) { g.autoScale = 1; return wanted; }
+  // Nobody knows yet how fast this GPU is, and a first frame that takes seconds could make its driver give up. So it starts small.
+  constexpr float kStart = 0.2f;
+  if (!g.measured) {
+    g.autoScale = kStart;
+    if (ms <= 0 || ++g.sinceResize < 4) return std::min(wanted, kStart);
+    g.measured = true; g.sinceResize = 0; g.slowness = 0; g.autoScale = std::clamp(kStart * std::sqrt(0.8f * std::max(o.autoResolutionMs, 1.0f) / ms), 0.05f, 1.0f);
+    return std::min(g.autoScale, wanted);
+  }
   float now = std::min(g.autoScale, wanted); if (ms <= 0) return now;
   g.slowness = g.sinceResize ? g.slowness + (ms - g.slowness) * 0.2f : ms;
   if (++g.sinceResize < 12) return now;
@@ -671,7 +680,7 @@ remixapi_ErrorCode renderFrame() {
   four(f.surface, o.roughnessScale, o.roughnessBias, o.metallicScale, o.metallicBias); four(f.surface2, o.albedoScale, o.albedoBias, o.viewDistanceMode ? std::max(o.viewDistance, 1e-3f) : 0.0f, std::clamp(o.rouletteMax, 0.0f, 1.0f));
   f.modes[0] = (o.directLight ? kModeDirect : 0u) | (o.bounces ? kModeIndirect : 0u) | (o.roulette ? kModeRoulette : 0u) | (o.whiteMaterial ? kModeWhite : 0u);
   f.modes[1] = uint32_t(std::max(o.debugView, 0)); f.modes[2] = uint32_t(std::clamp(o.minBounces, 0, 15)); f.modes[3] = in.height / 4 * uint32_t(1u << std::clamp(o.bloomSteps, 1, 8)) / 64 / 4 + 2;
-  in.numos = o.skyMode == 1;
+  in.numos = o.skyMode == 1 && g.care < 2; in.care = g.care;
   if (in.numos) {
     SkyInput& s = in.sky; s.rightHanded = f.camera[0] < 0; s.zUp = o.zUp; s.unitsPerMeter = 100 * std::max(o.sceneScale, 1e-6f); s.deltaSeconds = std::min(elapsed, 0.25f);
     s.outputWidth = g.outWidth; s.outputHeight = g.outHeight; s.settings = o.sky; s.weather = o.weather; s.weatherSeconds = o.weatherSeconds; s.lightningStrike = std::exchange(g.lightning, false);
@@ -772,7 +781,8 @@ remixapi_ErrorCode renderFrame() {
     in.instances.push_back(i);
   }
   g.stats.instances = uint32_t(in.instances.size()); g.stats.surfaces = uint32_t(in.surfaces.size());
-  return g.renderer->render(in) ? OK : FAIL;
+  if (g.renderer->render(in)) return OK;
+  g.failure = g.renderer->error(); return FAIL;
 }
 
 remixapi_ErrorCode REMIXAPI_CALL Present(const remixapi_PresentInfo*) {
@@ -914,6 +924,10 @@ remixapi_ErrorCode REMIXAPI_CALL remixapi_mobile_GetStats(remixapi_MobileStats* 
 
 } // extern "C"
 namespace rpm {
+// Why the last Present() failed.
+std::string presentError() { Lock l(g.lock); return g.failure; }
+// The next Startup() asks less of the GPU: a smaller picture in smaller jobs, and the second time also the simple sky.
+void askLessOfGpu() { Lock l(g.lock); ++g.care; }
 void markPosedMesh(remixapi_MeshHandle h) { markPosed(h); }
 // The number of the frame that Present() has just started, if its picture will need the details of the game's own. Otherwise 0.
 // With ray tracing hardware, the renderer draws the details itself.

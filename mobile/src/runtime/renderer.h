@@ -78,6 +78,7 @@ struct FrameInput {
   uint32_t width, height, denoisePasses;
   uint32_t detailWidth = 0, detailHeight = 0; // the size in which surfaces are drawn once more, with the light of the traced picture (0: not)
   bool sync;
+  uint32_t care = 0;                     // how often this GPU gave up before: the more, the smaller the jobs it gets
   bool numos = false; SkyInput sky;      // the sky's camera, settings and weather
   float exposure = 1;                    // the picture is multiplied by this
   int fallbackLight = -1;                // index of a distant light to leave out when the sky has a sun of its own
@@ -126,6 +127,7 @@ public:
   uint64_t frameIndex() const { return m_done.index; }
   uint64_t submittedFrame() const { return m_next - 1; }
   float gpuMs() const { return m_gpuMs; }
+  const std::string& error() const { return m_error; }   // the last call that failed, and with what
   uint64_t memoryBytes() const { return m_memoryBytes; }
   uint32_t pendingBuilds() const { return uint32_t(m_unbuilt.size()); }
   uint32_t maxTextures() const { return m_maxTextures; }
@@ -159,6 +161,7 @@ private:
   // Without ray tracing hardware, two large buffers hold the whole scene. These hand out parts of them, in words. ~0u when it is full.
   struct Arena { Buffer buffer; std::vector<std::pair<uint32_t, uint32_t>> free; uint32_t words = 0; };
   uint32_t take(Arena& a, uint32_t words); void give(Arena& a, uint32_t at, uint32_t words); uint32_t* wordsOf(Arena& a) { return static_cast<uint32_t*>(a.buffer.map); }
+  bool submitPiece(); uint32_t piecesFor(const FrameInput& input) const;
   void buildTrees(uint32_t triangleBudget); Texture* createTexels(uint32_t w, uint32_t h, VkFormat format, const uint8_t* data); bool fillTables(FrameInput& input);
   void barrier(VkPipelineStageFlags src, VkAccessFlags srcAccess, VkPipelineStageFlags dst, VkAccessFlags dstAccess);
 
@@ -173,7 +176,7 @@ private:
   PFN_vkGetAccelerationStructureDeviceAddressKHR m_asAddress = nullptr;
   PFN_vkGetBufferDeviceAddress m_bufferAddress = nullptr; // not exported by libvulkan.so before Android 13
 
-  VkCommandPool m_cmdPool = VK_NULL_HANDLE; VkCommandBuffer m_cmd = VK_NULL_HANDLE; VkFence m_fence = VK_NULL_HANDLE; VkQueryPool m_queries = VK_NULL_HANDLE;
+  VkCommandPool m_cmdPool = VK_NULL_HANDLE; VkCommandBuffer m_cmd = VK_NULL_HANDLE; std::vector<VkCommandBuffer> m_cmds; size_t m_cmdUsed = 0; VkFence m_fence = VK_NULL_HANDLE; VkQueryPool m_queries = VK_NULL_HANDLE;
   VkDescriptorSetLayout m_setLayout = VK_NULL_HANDLE; VkPipelineLayout m_layout = VK_NULL_HANDLE; VkDescriptorPool m_descPool = VK_NULL_HANDLE; VkDescriptorSet m_sets[2]{};
   VkSampler m_samplers[8]{};
   std::shared_ptr<PipelineBuild> m_build; std::chrono::steady_clock::time_point m_submitted{}; bool m_pipelinesReady = false;

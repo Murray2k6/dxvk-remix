@@ -27,6 +27,17 @@ awk '/longest frame/ { found = 1; if ($3 > 1500) slow = 1 } END { if (!found || 
 if cmp -s "$out/paced.ppm" "$out/unity-raster.ppm"; then echo "nothing was traced without waiting"; exit 1; fi
 # Every box has a texture that arrives in another way, or a shader that flips, turns or seems to cut it. Each must keep its hue, and the
 # bright and dark corners must stay where the game's own picture has them.
+# The GPU gives up twice: ray tracing comes back with nearly the same picture. When it never stops doing that, the game goes on without it.
+lost() { REMIX_MOBILE_LOSE_GPU=$1 REMIX_MOBILE_CONF="$out/remix_mobile.conf" LD_PRELOAD="$build/libRemixPlusMobilePreload.so" "$build/gles_demo" textures 40 "$2" > "$out/lost.log" 2>&1 || { cat "$out/lost.log"; exit 1; }; grep -c "the GPU gave up" "$out/lost.log" || true; }
+"$build/gles_demo" textures 40 "$out/lost-raster.ppm" > /dev/null 2>&1
+got="$(lost 0 "$out/lost-0.ppm") $(lost 10,8 "$out/lost-2.ppm") $(lost 5,5,5,5 "$out/lost-4.ppm")"; [ "$got" = "0 2 4" ] || { echo "lost GPU WRONG: gave up $got times"; exit 1; }
+python3 - "$out"/lost-0.ppm "$out"/lost-2.ppm "$out"/lost-4.ppm "$out"/lost-raster.ppm <<'PY'
+import sys
+a, b, c, d = (open(f, 'rb').read()[-640 * 360 * 3:] for f in sys.argv[1:])
+def far(x, y): return sum(abs(p - q) for p, q in zip(x, y)) / len(x)
+ok = far(a, b) < 3 and far(c, d) == 0 and far(a, d) > 3
+print(f"lost GPU: back after two failures, error {far(a, b):.1f}; the game's own picture after four" if ok else f'lost GPU WRONG: {far(a, b):.2f} {far(c, d):.2f} {far(a, d):.2f}'); sys.exit(not ok)
+PY
 "$build/shader_reader_test"
 # The Vulkan layer: what is not a game keeps Vulkan. A game with OpenGL ES gets there on every start, one without gets Vulkan on the third.
 vk="$out/vulkan"; rm -rf "$vk"; mkdir -p "$vk"; cp "$build/libVkLayer_RemixPlus.so" "$vk/"

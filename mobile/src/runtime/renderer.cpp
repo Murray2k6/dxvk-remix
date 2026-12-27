@@ -327,7 +327,7 @@ bool Renderer::init(std::string& error) {
   VkCommandPoolCreateInfo pi{ VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO, nullptr, VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT, m_family };
   bool ok = check(vkCreateCommandPool(m_dev, &pi, nullptr, &m_cmdPool), "vkCreateCommandPool");
   VkCommandBufferAllocateInfo ci{ VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, nullptr, m_cmdPool, VK_COMMAND_BUFFER_LEVEL_PRIMARY, 1 };
-  ok = ok && check(vkAllocateCommandBuffers(m_dev, &ci, &m_cmd), "vkAllocateCommandBuffers");
+  ok = ok && check(vkAllocateCommandBuffers(m_dev, &ci, &m_cmd), "vkAllocateCommandBuffers"); m_cmds = { m_cmd };
   VkFenceCreateInfo fi{ VK_STRUCTURE_TYPE_FENCE_CREATE_INFO, nullptr, 0 };
   ok = ok && check(vkCreateFence(m_dev, &fi, nullptr, &m_fence), "vkCreateFence");
   if (ok && m_props.limits.timestampComputeAndGraphics) {
@@ -363,7 +363,8 @@ bool Renderer::createLayouts() {
   VkDescriptorSetLayoutBindingFlagsCreateInfo bf{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_BINDING_FLAGS_CREATE_INFO, nullptr, uint32_t(flags.size()), flags.data() };
   VkDescriptorSetLayoutCreateInfo li{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, m_soft ? nullptr : &bf, 0, uint32_t(b.size()), b.data() };
   if (!check(vkCreateDescriptorSetLayout(m_dev, &li, nullptr, &m_setLayout), "vkCreateDescriptorSetLayout")) return false;
-  VkPipelineLayoutCreateInfo pl{ VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, nullptr, 0, 1, &m_setLayout, 0, nullptr };
+  const VkPushConstantRange firstRow{ VK_SHADER_STAGE_COMPUTE_BIT, 0, 4 };
+  VkPipelineLayoutCreateInfo pl{ VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, nullptr, 0, 1, &m_setLayout, 1, &firstRow };
   if (!check(vkCreatePipelineLayout(m_dev, &pl, nullptr, &m_layout), "vkCreatePipelineLayout")) return false;
   VkDescriptorPoolSize sizes[] = { { VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 2 }, { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 8 },
     { VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 2 * kStorageImages }, { VK_DESCRIPTOR_TYPE_SAMPLER, 16 }, { VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 2 * textures + 4 }, { VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, 2 } };
@@ -682,6 +683,14 @@ bool Renderer::fillTables(FrameInput& in) {
 
 // ---------------------------------------------------------------- frame
 
+// For the tests: REMIX_MOBILE_LOSE_GPU=20,8 loses the GPU in the 20th frame, and again 8 frames later.
+static bool loseOnPurpose() {
+  static const char* plan = std::getenv("REMIX_MOBILE_LOSE_GPU"); static long left = plan ? std::strtol(plan, const_cast<char**>(&plan), 10) : 0;
+  if (!left || --left) return false;
+  left = *plan == ',' ? std::strtol(plan + 1, const_cast<char**>(&plan), 10) : 0;
+  return true;
+}
+
 // How long the frame on the GPU may still take, in nanoseconds, before the GPU counts as stuck.
 uint64_t Renderer::frameTimeLeft() const {
   // The first frames can include work that the driver put off, such as compiling shaders. A software driver is slow at everything.
@@ -698,8 +707,9 @@ void Renderer::finishFrame() {
   ScopedCpuProfileZoneN("Wait for the GPU");
   if (m_inFlight) {
     VkResult r = vkWaitForFences(m_dev, 1, &m_fence, VK_TRUE, frameTimeLeft());
-    if (r == VK_TIMEOUT) { logf("the GPU did not finish a frame in %.0f s", std::chrono::duration<double>(std::chrono::steady_clock::now() - m_submitted).count()); m_lost = true; vkDeviceWaitIdle(m_dev); }
+    if (r == VK_TIMEOUT) { char why[80]; std::snprintf(why, sizeof(why), "the GPU did not finish a frame in %.0f s", std::chrono::duration<double>(std::chrono::steady_clock::now() - m_submitted).count()); m_error = why; logf("%s", why); m_lost = true; vkDeviceWaitIdle(m_dev); }
     else if (!check(r, "vkWaitForFences")) m_lost = true;
+    if (loseOnPurpose()) { check(VK_ERROR_DEVICE_LOST, "vkWaitForFences"); }
     m_inFlight = false; m_done = m_pending;
     if (const auto* sums = static_cast<const uint32_t*>(m_output[m_done.index & 1].map)) {
       sums += size_t(m_done.width) * m_done.height; m_meter = {};
@@ -953,6 +963,33 @@ bool Renderer::beginSky(FrameInput& in) {
   return true;
 }
 
+// Sends what was recorded so far to the GPU and goes on in another command buffer. Drivers stop a job that runs for some seconds, and the
+// phone's own screen has to wait for each job.
+bool Renderer::submitPiece() {
+  if (!check(vkEndCommandBuffer(m_cmd), "vkEndCommandBuffer")) return false;
+  VkSubmitInfo si{ VK_STRUCTURE_TYPE_SUBMIT_INFO }; si.commandBufferCount = 1; si.pCommandBuffers = &m_cmd;
+  if (!check(vkQueueSubmit(m_queue, 1, &si, VK_NULL_HANDLE), "vkQueueSubmit")) { m_lost = true; return false; }
+  if (++m_cmdUsed == m_cmds.size()) {
+    VkCommandBufferAllocateInfo ci{ VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, nullptr, m_cmdPool, VK_COMMAND_BUFFER_LEVEL_PRIMARY, 1 }; VkCommandBuffer more;
+    if (!check(vkAllocateCommandBuffers(m_dev, &ci, &more), "vkAllocateCommandBuffers")) { m_lost = true; return false; }
+    m_cmds.push_back(more);
+  }
+  m_cmd = m_cmds[m_cmdUsed];
+  VkCommandBufferBeginInfo bi{ VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, nullptr, VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT, nullptr };
+  if (!check(vkBeginCommandBuffer(m_cmd, &bi), "vkBeginCommandBuffer")) { m_lost = true; return false; }
+  vkCmdBindDescriptorSets(m_cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_layout, 0, 1, &m_sets[m_next & 1], 0, nullptr);
+  return true;
+}
+
+// In how many jobs to trace the picture, so that none takes long. One, once the GPU has shown that it is fast enough.
+uint32_t Renderer::piecesFor(const FrameInput& in) const {
+  constexpr float kPieceMs = 60; constexpr uint32_t kMost = 64;
+  const float pixels = float(m_done.width) * float(m_done.height), ms = pixels > 0 ? m_gpuMs * float(in.width) * float(in.height) / pixels : 0;
+  uint32_t pieces = m_soft ? 16 : 4;                               // the speed is not known yet
+  if (m_next > 3 && ms > 0) pieces = uint32_t(std::clamp(std::ceil(ms / kPieceMs), 1.0f, float(kMost)));
+  return std::min({ pieces << std::min(in.care, 3u), kMost, (in.height + 7) / 8 });
+}
+
 bool Renderer::render(FrameInput& in) {
   ScopedCpuProfileZoneN("Record the frame");
   if (!m_pipelinesReady || m_lost || !resize(in.width, in.height, in.detailWidth, in.detailHeight)) return false;
@@ -961,6 +998,7 @@ bool Renderer::render(FrameInput& in) {
   const uint32_t detailAt = in.detailWidth ? in.width * in.height + uint32_t(kMeterBytes / 4) + ((in.width + 3) / 4) * ((in.height + 3) / 4) * 4 : 0;
   in.frame.detail[0] = in.detailWidth; in.frame.detail[1] = in.detailHeight; in.frame.detail[2] = detailAt;
   VkCommandBufferBeginInfo bi{ VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, nullptr, VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT, nullptr };
+  m_cmdUsed = 0; m_cmd = m_cmds[0];
   if (m_queries) profile::beginGpu(m_phys, m_dev, m_queue, m_cmd);
   if (!check(vkBeginCommandBuffer(m_cmd, &bi), "vkBeginCommandBuffer")) return false;
   profile::collectGpu(m_cmd);
@@ -994,25 +1032,40 @@ bool Renderer::render(FrameInput& in) {
   writeFrameDescriptors();
 
   vkCmdBindDescriptorSets(m_cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_layout, 0, 1, &m_sets[m_next & 1], 0, nullptr);
+  const uint32_t none = 0; vkCmdPushConstants(m_cmd, m_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, 4, &none);
   auto dispatch = [&](VkPipeline p, uint32_t w = 0, uint32_t h = 0) {
     vkCmdBindPipeline(m_cmd, VK_PIPELINE_BIND_POINT_COMPUTE, p);
     vkCmdDispatch(m_cmd, ((w ? w : in.width) + 7) / 8, ((h ? h : in.height) + 7) / 8, 1);
     barrier(C, VK_ACCESS_SHADER_WRITE_BIT, C, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
   };
-  { ScopedGpuProfileZone(m_cmd, "Path trace"); dispatch(m_trace); }
+  const uint32_t pieces = piecesFor(in);
+  // One tracing pass over a picture of this size, in as many jobs.
+  auto trace = [&](VkPipeline p, bool detail, uint32_t w, uint32_t h) {
+    const uint32_t rows = (h + 7) / 8;
+    for (uint32_t i = 0; i < pieces; ++i) {
+      if (pieces > 1 && !submitPiece()) return false;
+      const uint32_t from = rows * i / pieces, to = rows * (i + 1) / pieces, firstRow = from * 8;
+      vkCmdBindPipeline(m_cmd, VK_PIPELINE_BIND_POINT_COMPUTE, p); vkCmdPushConstants(m_cmd, m_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, 4, &firstRow);
+      if (detail) { ScopedGpuProfileZone(m_cmd, "Full detail"); vkCmdDispatch(m_cmd, (w + 7) / 8, to - from, 1); }
+      else { ScopedGpuProfileZone(m_cmd, "Path trace"); vkCmdDispatch(m_cmd, (w + 7) / 8, to - from, 1); }
+    }
+    barrier(C, VK_ACCESS_SHADER_WRITE_BIT, C, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
+    return pieces == 1 || submitPiece();
+  };
+  if (!trace(m_trace, false, in.width, in.height)) return false;
   { ScopedGpuProfileZone(m_cmd, "Denoise over time"); dispatch(m_temporal); }
   uint32_t passes = std::min<uint32_t>(in.denoisePasses, uint32_t(m_atrous.size()));
   { ScopedGpuProfileZone(m_cmd, "Denoise"); for (uint32_t i = 0; i < passes; ++i) dispatch(m_atrous[i]); }
   if (sky) {
     ScopedGpuProfileZone(m_cmd, "Numos clouds and haze");
-    m_sky->finish(uint32_t(m_next & 1), passes & 1);
+    m_sky->finish(m_cmd, uint32_t(m_next & 1), passes & 1);
     vkCmdBindDescriptorSets(m_cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_layout, 0, 1, &m_sets[m_next & 1], 0, nullptr);
   }
   if (in.frame.glow[1] > 0) { ScopedGpuProfileZone(m_cmd, "Bloom"); for (uint32_t stage : { passes & 1, 2u, 3u }) dispatch(m_bloom[stage], (in.width + 3) / 4, (in.height + 3) / 4); }
   vkCmdFillBuffer(m_cmd, m_output[m_next & 1].handle, VkDeviceSize(in.width) * in.height * 4, kMeterBytes, 0);
   barrier(VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, C, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
   { ScopedGpuProfileZone(m_cmd, "Compose"); dispatch(m_compose[passes & 1]); }
-  if (detailAt) { ScopedGpuProfileZone(m_cmd, "Full detail"); dispatch(m_detail[passes & 1], in.detailWidth, in.detailHeight); }
+  if (detailAt && !trace(m_detail[passes & 1], true, in.detailWidth, in.detailHeight)) return false;
   barrier(C, VK_ACCESS_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_HOST_BIT, VK_ACCESS_HOST_READ_BIT);
   if (m_queries) vkCmdWriteTimestamp(m_cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, m_queries, 1);
   if (!check(vkEndCommandBuffer(m_cmd), "vkEndCommandBuffer")) return false;

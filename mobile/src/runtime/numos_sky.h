@@ -53,7 +53,8 @@ public:
   // Records the sky's tables, the environment map and the cloud shadows, before the scene is traced. False when the GPU gave up on it.
   bool begin(VkCommandBuffer cmd, const SkyInput& input, const SkyImages& images, SkyOutput& output);
   // Records the clouds, the haze and the composite, after the noise filter. The result is in the base image.
-  void finish(uint32_t normalIndex, bool lightInPong);
+  // cmd can be another one than begin() had, if that one was submitted before.
+  void finish(VkCommandBuffer cmd, uint32_t normalIndex, bool lightInPong);
   // The shared images were made again.
   void forgetImages() { m_imagesChanged = true; }
 
