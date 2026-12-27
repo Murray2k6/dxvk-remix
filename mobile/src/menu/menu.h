@@ -22,6 +22,7 @@ struct Host {
   virtual bool preparing() { return false; }                         // whether the shaders are still being built, so that nothing is traced yet
   virtual void pick(float x, float y) = 0;                           // asks which texture the picture shows at this place, from 0 to 1
   virtual bool picked(uint64_t& hash) = 0;                           // true once, when the answer is there; 0: only sky
+  virtual bool heldBack() { return false; }                          // ray tracing starts switched off, because the GPU got stuck in the last runs
   virtual bool building() { return false; }                          // whether the shaders for a new mark are still being built
   virtual int profiler() { return 0; }                              // rpm::profile::State
   virtual std::string problem() = 0;                                  // why ray tracing cannot run, empty when it can

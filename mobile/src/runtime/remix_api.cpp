@@ -267,7 +267,17 @@ remixapi_ErrorCode REMIXAPI_CALL Startup(const remixapi_StartupInfo* info) {
 remixapi_ErrorCode REMIXAPI_CALL Shutdown() {
   Lock l(g.lock);
   if (!g.renderer) return OK;
-  g.renderer->waitIdle(); destroyAll(); g.renderer->shutdown(); g.renderer.reset(); g.stats = {}; g.autoScale = 1; g.measured = false; g.sinceResize = 0; g.slowness = 0;
+  if (g.renderer->stuck()) {
+    // Everything that cleans up would wait for the GPU, so it stays as it is until the game ends.
+    destroyAll();
+    g.renderer.release();
+  } else {
+    g.renderer->waitIdle();
+    destroyAll();
+    g.renderer->shutdown();
+    g.renderer.reset();
+  }
+  g.stats = {}; g.autoScale = 1; g.measured = false; g.sinceResize = 0; g.slowness = 0;
   return OK;
 }
 
@@ -1165,6 +1175,7 @@ remixapi_ErrorCode REMIXAPI_CALL remixapi_mobile_GetStats(remixapi_MobileStats* 
 } // extern "C"
 namespace rpm {
 // Why the last Present() failed.
+bool gpuStuck() { Lock l(g.lock); return g.renderer && g.renderer->stuck(); }
 std::string presentError() { Lock l(g.lock); return g.failure; }
 // The next Startup() asks less of the GPU: a smaller picture in smaller jobs, and the second time also the simple sky.
 void askLessOfGpu() { Lock l(g.lock); ++g.care; }

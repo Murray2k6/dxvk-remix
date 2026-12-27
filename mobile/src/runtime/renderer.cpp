@@ -1,5 +1,6 @@
 #include "profile.h"
 #include "renderer.h"
+#include "recorder.h"
 #include <algorithm>
 #include <atomic>
 #include <cmath>
@@ -315,6 +316,7 @@ bool Renderer::init(std::string& error) {
   Features have; const bool v12 = m_props.apiVersion >= VK_API_VERSION_1_2 && instanceVersion() >= VK_API_VERSION_1_2;
   if (v12) { if (m_soft) have.v12.pNext = nullptr; vkGetPhysicalDeviceFeatures2(m_phys, &have.core); } else vkGetPhysicalDeviceFeatures(m_phys, &have.core.features);
   Features f;
+  f.core.features.robustBufferAccess = have.core.features.robustBufferAccess;   // a read past the end of a buffer can reset a phone's GPU
   f.core.features.textureCompressionASTC_LDR = have.core.features.textureCompressionASTC_LDR;
   f.core.features.textureCompressionETC2 = have.core.features.textureCompressionETC2;
   f.core.features.textureCompressionBC = have.core.features.textureCompressionBC;
@@ -759,6 +761,13 @@ bool Renderer::fillTables(FrameInput& in) {
 
 // ---------------------------------------------------------------- frame
 
+// For the tests: REMIX_MOBILE_STUCK_GPU=20 acts as if the 20th frame never came back.
+static bool stuckOnPurpose() {
+  static const char* const frame = std::getenv("REMIX_MOBILE_STUCK_GPU");
+  static long left = frame ? std::strtol(frame, nullptr, 10) : 0;
+  return left && !--left;
+}
+
 // For the tests: REMIX_MOBILE_LOSE_GPU=20,8 loses the GPU in the 20th frame, and again 8 frames later.
 static bool loseOnPurpose() {
   static const char* plan = std::getenv("REMIX_MOBILE_LOSE_GPU"); static long left = plan ? std::strtol(plan, const_cast<char**>(&plan), 10) : 0;
@@ -770,7 +779,7 @@ static bool loseOnPurpose() {
 // How long the frame on the GPU may still take, in nanoseconds, before the GPU counts as stuck.
 uint64_t Renderer::frameTimeLeft() const {
   // The first frames can include work that the driver put off, such as compiling shaders. A software driver is slow at everything.
-  const std::chrono::seconds limit(m_props.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU ? 600 : m_next < 8 ? 60 : 6);
+  const std::chrono::seconds limit(m_props.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU ? 600 : m_next < 8 ? 20 : 5);
   return uint64_t(std::max<int64_t>(0, std::chrono::nanoseconds(m_submitted + limit - std::chrono::steady_clock::now()).count()));
 }
 
@@ -783,10 +792,12 @@ void Renderer::finishFrame() {
   ScopedCpuProfileZoneN("Wait for the GPU");
   if (m_inFlight) {
     VkResult r = vkWaitForFences(m_dev, 1, &m_fence, VK_TRUE, frameTimeLeft());
-    if (r == VK_TIMEOUT) { char why[80]; std::snprintf(why, sizeof(why), "the GPU did not finish a frame in %.0f s", std::chrono::duration<double>(std::chrono::steady_clock::now() - m_submitted).count()); m_error = why; logf("%s", why); m_lost = true; vkDeviceWaitIdle(m_dev); }
+    if (stuckOnPurpose()) r = VK_TIMEOUT;
+    if (r == VK_TIMEOUT) { char why[80]; std::snprintf(why, sizeof(why), "the GPU did not finish a frame in %.0f s", std::chrono::duration<double>(std::chrono::steady_clock::now() - m_submitted).count()); m_error = why; logf("%s", why); m_lost = m_stuck = true; return; }
     else if (!check(r, "vkWaitForFences")) m_lost = true;
     if (loseOnPurpose()) { check(VK_ERROR_DEVICE_LOST, "vkWaitForFences"); }
     m_inFlight = false; m_done = m_pending;
+    recorder::finished();
     if (const auto* sums = static_cast<const uint32_t*>(m_output[m_done.index & 1].map)) {
       if (m_pickAt) { m_picked = sums[m_pickAt]; m_pickedFrame = m_done.index; }
       sums += size_t(m_done.width) * m_done.height; m_meter = {};
@@ -920,8 +931,26 @@ bool Renderer::recordBlasBuilds() {
   }
   if (!reserve(m_scratch, total, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, MemKind::Gpu, m_scratchAlign)) return false;
   for (size_t i = 0; i < n; ++i) infos[i].scratchData.deviceAddress = m_scratch.address + scratch[i];
-  if (!m_gentle) m_buildAS(m_cmd, uint32_t(n), infos.data(), rangePtrs.data());
-  else for (size_t i = 0; i < n; ++i) {
+  if (!m_gentle) {
+    // In several jobs when there is much to build, such as at the start of a level.
+    constexpr uint64_t kTrianglesPerJob = 100000;
+    uint64_t triangles = 0;
+    size_t first = 0;
+    for (size_t i = 0; i < n; ++i) {
+      for (const auto& r : ranges[i]) {
+        triangles += r.primitiveCount;
+      }
+      if (triangles < kTrianglesPerJob && i + 1 < n) {
+        continue;
+      }
+      m_buildAS(m_cmd, uint32_t(i + 1 - first), &infos[first], &rangePtrs[first]);
+      first = i + 1;
+      triangles = 0;
+      if (first < n && !submitPiece(false)) {
+        return false;
+      }
+    }
+  } else for (size_t i = 0; i < n; ++i) {
     m_buildAS(m_cmd, 1, &infos[i], &rangePtrs[i]);
     barrier(VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR, VK_ACCESS_ACCELERATION_STRUCTURE_WRITE_BIT_KHR,
             VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR, VK_ACCESS_ACCELERATION_STRUCTURE_READ_BIT_KHR | VK_ACCESS_ACCELERATION_STRUCTURE_WRITE_BIT_KHR);
@@ -1066,7 +1095,7 @@ bool Renderer::beginSky(FrameInput& in) {
 
 // Sends what was recorded so far to the GPU and goes on in another command buffer. Drivers stop a job that runs for some seconds, and the
 // phone's own screen has to wait for each job.
-bool Renderer::submitPiece() {
+bool Renderer::submitPiece(bool bindSet) {
   if (!check(vkEndCommandBuffer(m_cmd), "vkEndCommandBuffer")) return false;
   VkSubmitInfo si{ VK_STRUCTURE_TYPE_SUBMIT_INFO }; si.commandBufferCount = 1; si.pCommandBuffers = &m_cmd;
   if (!check(vkQueueSubmit(m_queue, 1, &si, VK_NULL_HANDLE), "vkQueueSubmit")) { m_lost = true; return false; }
@@ -1078,15 +1107,17 @@ bool Renderer::submitPiece() {
   m_cmd = m_cmds[m_cmdUsed];
   VkCommandBufferBeginInfo bi{ VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, nullptr, VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT, nullptr };
   if (!check(vkBeginCommandBuffer(m_cmd, &bi), "vkBeginCommandBuffer")) { m_lost = true; return false; }
+  if (!bindSet) return true;
   vkCmdBindDescriptorSets(m_cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_layout, 0, 1, &m_sets[m_next & 1], 0, nullptr);
   return true;
 }
 
 // In how many jobs to trace the picture, so that none takes long. One, once the GPU has shown that it is fast enough.
 uint32_t Renderer::piecesFor(const FrameInput& in) const {
-  constexpr float kPieceMs = 60; constexpr uint32_t kMost = 64;
+  // The screen is drawn by the same GPU, and it only gets a turn between two jobs.
+  constexpr float kPieceMs = 16; constexpr uint32_t kMost = 64;
   const float pixels = float(m_done.width) * float(m_done.height), ms = pixels > 0 ? m_gpuMs * float(in.width) * float(in.height) / pixels : 0;
-  uint32_t pieces = m_soft ? 16 : 4;                               // the speed is not known yet
+  uint32_t pieces = 16;                               // the speed is not known yet
   if (m_next > 3 && ms > 0) pieces = uint32_t(std::clamp(std::ceil(ms / kPieceMs), 1.0f, float(kMost)));
   return std::min({ pieces << std::min(in.care, 3u), kMost, (in.height + 7) / 8 });
 }
@@ -1183,6 +1214,7 @@ bool Renderer::render(FrameInput& in) {
     vkCmdBindDescriptorSets(m_cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_layout, 0, 1, &m_sets[m_next & 1], 0, nullptr);
   }
   if (in.frame.glow[1] > 0) { ScopedGpuProfileZone(m_cmd, "Bloom"); for (uint32_t stage : { passes & 1, 2u, 3u }) dispatch(m_bloom[stage], (in.width + 3) / 4, (in.height + 3) / 4); }
+  barrier(C, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
   vkCmdFillBuffer(m_cmd, m_output[m_next & 1].handle, VkDeviceSize(in.width) * in.height * 4, kMeterBytes, 0);
   barrier(VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, C, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
   { ScopedGpuProfileZone(m_cmd, "Compose"); dispatch(m_compose[passes & 1]); }
@@ -1193,6 +1225,7 @@ bool Renderer::render(FrameInput& in) {
   vkResetFences(m_dev, 1, &m_fence);
   VkSubmitInfo si{ VK_STRUCTURE_TYPE_SUBMIT_INFO }; si.commandBufferCount = 1; si.pCommandBuffers = &m_cmd;
   if (!check(vkQueueSubmit(m_queue, 1, &si, m_fence), "vkQueueSubmit")) { m_lost = true; return false; }
+  recorder::submitted(m_next, in.width, in.height, in.detailWidth, in.instances.size(), pieces, m_gpuMs);
   m_pendingScale = sky ? m_radianceScale : 1.0f; m_inFlight = true; m_submitted = std::chrono::steady_clock::now(); m_pending = { m_next++, in.width, in.height, in.detailWidth, in.detailHeight, detailAt }; m_resetHistory = m_resized = false;
   ProfilerFrameN("Traced frame"); ProfilerPlotValueI64("Traced pixels", int64_t(in.width) * in.height); ProfilerPlotValueI64("Traced objects", in.instances.size()); ProfilerPlotValueI64("Lights", in.lights.size());
   if (in.sync) finishFrame();

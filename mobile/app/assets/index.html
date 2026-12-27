@@ -275,7 +275,7 @@ function lastRun(g) {
   const result = g.report.split('\n')[0], problem = (g.report.match(/^problem: (.*)$/m) || [])[1];
   if (!g.report) return Date.now() - g.played < 25000 ? '' : 'Remix Plus did not load in the last run. If the game closed, start it again: after two tries it gets Vulkan back.';
   return { traced: 'Ray tracing ran in the last run.', 'nothing-traced': 'In the last run, Remix Plus loaded but could not follow how this game draws its 3D scene.', 'no-3d': 'In the last run, Remix Plus loaded but found no 3D scene.',
-    'no-opengl': 'In the last run, Remix Plus loaded, but the game does not draw with OpenGL ES. It may draw with Vulkan in a way that Remix Plus cannot follow yet.', off: 'Ray tracing was off in the last run. ' + (problem || '') }[result] || '';
+    'no-opengl': 'In the last run, Remix Plus loaded, but the game does not draw with OpenGL ES. It may draw with Vulkan in a way that Remix Plus cannot follow yet.', off: 'Ray tracing was off in the last run. ' + (problem || ''), busy: 'The game stopped answering in the last run. Please copy the report and send it.' }[result] || '';
 }
 
 function openGame(p, update) {

@@ -190,6 +190,20 @@ REMIX_DEMO_PACE=25 REMIX_DEMO_TOUCH="3 tap 0.985 0.4; 16 tap 0.94 0.79; 24 tap 0
 cmp "$out/cores/remix_mobile.conf" "$out/cores/before.conf"; grep -q "mobile.fullDetail = False" "$out/cores/remix_mobile.other.conf"
 { cat "$out/core.conf"; echo "mobile.otherCameras = True"; } > "$out/cameras.conf"; sed -i "s/^mobile.matrix.find.*//" "$out/cameras.conf"
 LATE_CAMERAS=1 REMIX_MOBILE_CONF="$out/cameras.conf" LD_PRELOAD="$build/libRemixPlusMobilePreload.so" "$build/late_core" "$build/liblate_scene.so" 24 "$out/core-cameras.ppm"
+# A GPU that never comes back from a frame: the game goes on, and the next starts know about it. After two such runs, ray tracing starts switched off.
+rm -rf "$out/stuck"; mkdir -p "$out/stuck"; printf "rtx.resolutionScale = 0.3\n" > "$out/stuck/remix_mobile.conf"
+for run in 1 2 3; do
+  if [ $run != 3 ]; then export REMIX_MOBILE_STUCK_GPU=12; fi
+  REMIX_DEMO_PACE=30 REMIX_MOBILE_CONF="$out/stuck/remix_mobile.conf" LD_PRELOAD="$build/libRemixPlusMobilePreload.so" timeout 60 "$build/gles_demo" textures 80 "$out/stuck/$run.ppm" > "$out/stuck/$run.txt" 2>&1; unset REMIX_MOBILE_STUCK_GPU
+done
+grep -q "ray tracing is off" "$out/stuck/1.txt"; grep -q "the last run had trouble with the GPU" "$out/stuck/2.txt"; grep -q "the last run had trouble with the GPU" "$out/stuck/3.txt"
+"$build/gles_demo" textures 80 "$out/stuck/game.ppm" > /dev/null
+python3 - "$out/stuck" <<'PY'
+import sys
+third, game = [open(f'{sys.argv[1]}/{n}.ppm', 'rb').read()[-640 * 360 * 3:] for n in ('3', 'game')]
+other = sum(abs(a - b) > 8 for a, b in zip(third, game)) / len(game)
+print(f'stuck GPU: the game goes on, and the third start shows it without ray tracing ({other:.1%} of the picture is other, the menu button)'); sys.exit(other > 0.02)
+PY
 # A tap on the picture finds the texture there, also when the game shows its picture smaller and off the center: above the horizon, below it, and on the border.
 { sed 's/resolutionScale = 1/resolutionScale = 0.2/' "$out/core.conf"; echo "mobile.menuButton = right, 0.38"; } > "$out/pick.conf"
 { printf "2 touch 0 0.985 0.46\n3 touch 1 0.985 0.46\n40 touch 0 0.57 0.33\n41 touch 1 0.57 0.33\n"; for at in "52 0.18 0.5" "62 0.18 0.55" "72 0.03 0.95"; do set -- $at; printf "%d touch 0 %s %s\n%d touch 1 %s %s\n" $1 $2 $3 $(($1 + 1)) $2 $3; done; } > "$out/pick.script"

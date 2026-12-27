@@ -108,6 +108,8 @@ public:
   // Returns whether the GPU is done with the last frame, after waiting for it for up to this long.
   bool idleWithin(uint32_t milliseconds);
   bool lost() const { return m_lost; }
+  // Returns whether the GPU never came back from a frame. Nothing may wait for it any more, not even to clean up.
+  bool stuck() const { return m_stuck; }
   bool hardware() const { return !m_soft; }
 
   Mesh* createMesh(const std::vector<Vertex>& vertices, const std::vector<uint32_t>& indices, std::vector<SurfaceRange> surfaces);
@@ -174,7 +176,7 @@ private:
   // Without ray tracing hardware, two large buffers hold the whole scene. These hand out parts of them, in words. ~0u when it is full.
   struct Arena { Buffer buffer; std::vector<std::pair<uint32_t, uint32_t>> free; uint32_t words = 0; };
   uint32_t take(Arena& a, uint32_t words); void give(Arena& a, uint32_t at, uint32_t words); uint32_t* wordsOf(Arena& a) { return static_cast<uint32_t*>(a.buffer.map); }
-  bool submitPiece(); uint32_t piecesFor(const FrameInput& input) const;
+  bool submitPiece(bool bindSet = true); uint32_t piecesFor(const FrameInput& input) const;
   void buildTrees(uint32_t triangleBudget); Texture* createTexels(uint32_t w, uint32_t h, VkFormat format, const uint8_t* data); bool fillTables(FrameInput& input);
   void barrier(VkPipelineStageFlags src, VkAccessFlags srcAccess, VkPipelineStageFlags dst, VkAccessFlags dstAccess);
 
@@ -207,7 +209,7 @@ private:
 
   std::vector<Mesh*> m_unbuilt, m_building; std::vector<Upload> m_uploads; std::vector<uint32_t> m_freeSlots; std::vector<std::function<void()>> m_trash;
   uint32_t m_picked = 0, m_pickAt = 0; uint64_t m_pickedFrame = 0;
-  FrameId m_done, m_pending; uint64_t m_next = 1; bool m_inFlight = false, m_lost = false, m_resetHistory = true; float m_gpuMs = 0; std::string m_error;
+  FrameId m_done, m_pending; uint64_t m_next = 1; bool m_inFlight = false, m_lost = false, m_stuck = false, m_resetHistory = true; float m_gpuMs = 0; std::string m_error;
 };
 
 void logf(const char* fmt, ...) __attribute__((format(printf, 1, 2)));

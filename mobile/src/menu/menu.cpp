@@ -495,6 +495,7 @@ ImDrawData* frame(Host& host, int width, int height, float seconds) {
     if (g_toTop) { ImGui::SetScrollY(0); g_toTop = false; g_touch.velocity = 0; }
     if (!running) note(problem);
     g_dimFrom.clear();
+    if (host.heldBack()) note("The GPU got stuck in the last two runs, so ray tracing starts switched off in this game. The switch at the top turns it on, with a small picture at first. Please copy the report in the Remix Plus app and send it.");
     gap(4); if (running) switch (g_page) { case 0: qualityPage(); break; case 1: lightPage(); break; case 2: skyPage(); break; case 3: texturePage(); break; case 4: modsPage(); break; default: statsPage(); break; } gap(10);
     const float maxScroll = ImGui::GetScrollMaxY(), at = ImGui::GetScrollY(); ImGui::EndChild();
     if (maxScroll > 1) { auto* d = ImGui::GetWindowDrawList(); const float h = std::max(dp(24), bodyH * bodyH / (bodyH + maxScroll)), t = y + (bodyH - h) * at / maxScroll, bx = left + panelW - dp(6); d->AddRectFilled({ bx, t }, { bx + dp(3), t + h }, kLine, dp(2)); }

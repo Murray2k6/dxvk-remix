@@ -30,6 +30,16 @@ Entry format:
 
 ## 2026-12-27
 
+### Remix Plus Mobile 0.8.9: a GPU that stops answering no longer freezes the game
+A PSP game on a phone with an Adreno 750 showed up and then stood still, and no report came out. One cause is certain from the code: after a frame took too long, the wrapper waited for the GPU without a limit, with the lock that the game, the menu and the report need. Why that GPU stalls is not known yet, so the next run now tells.
+- No wait is without a limit. A stuck GPU costs ray tracing for this run, and the game goes on. The limits are 20 s for the first frames and 5 s later (60 s and 6 s before).
+- While a frame takes long, the game waits for it once, up to 0.25 s, and then goes on at its own speed.
+- The GPU gets jobs of 16 ms at most as far as the speed is known (60 ms before), and 16 small ones for the first frames. Large amounts of geometry are built in several jobs. The phone's screen gets its turn between them.
+- Reads past the end of a buffer are caught by the driver (`robustBufferAccess`).
+- A small file, `remix_last_run`, holds what the ray tracer did last. After a stuck GPU or a reset, the next start is a careful one, with ray tracing hardware as before. After two stuck runs in a row, ray tracing starts switched off, and the menu says why.
+- The report has the app's version and the record of the last run, and comes out while the game stands still.
+- Checked by simulating a stuck GPU and lost devices on the desktop. Not confirmed on the phone yet.
+
 ### Remix Plus Mobile 0.8.8: tap the picture to tag a texture, and light in small pictures
 As in the desktop's menu, the texture of an object can be chosen in the picture itself. The rest was found by running a RetroArch core on an Android emulator with 0.8.7.
 - With the Textures page open, a tap on the picture selects the texture there, and the objects with it light up for a moment. The ray tracer answers what the eye sees at that spot, so see-through surfaces count too. Emulators that show their picture smaller or turned are measured first. For such an emulator on Vulkan the place is estimated from the picture's shape.

@@ -6,6 +6,7 @@
 #include "mirror.h"
 #include "../runtime/profile.h"
 #include "remix_mobile.h"
+#include "recorder.h"
 #include "camera_motion.h"
 #include "shader_reader.h"
 #include "translated.h"
@@ -38,8 +39,8 @@
 #include <GLES3/gl32.h>
 #include <GLES2/gl2ext.h>
 
-constexpr const char* kWrapperVersion = "0.8.8";
-namespace rpm { void logf(const char* fmt, ...) __attribute__((format(printf, 1, 2))); void markPosedMesh(remixapi_MeshHandle mesh); void setGameLights(const std::vector<std::array<float, 10>>& lights); void setScreenCamera(uint64_t picture, const float* camera); void leaveRayHardware(); bool canPresentWithin(uint32_t milliseconds); std::string presentError(); void askLessOfGpu(); void detailWithoutPicture(); }
+constexpr const char* kWrapperVersion = "0.8.9";
+namespace rpm { void logf(const char* fmt, ...) __attribute__((format(printf, 1, 2))); void markPosedMesh(remixapi_MeshHandle mesh); void setGameLights(const std::vector<std::array<float, 10>>& lights); void setScreenCamera(uint64_t picture, const float* camera); void leaveRayHardware(); bool canPresentWithin(uint32_t milliseconds); std::string presentError(); void askLessOfGpu(); bool gpuStuck(); void detailWithoutPicture(); }
 namespace rpm { uint64_t frameWithoutDetail(); bool buildingTagged(); void pickAt(float x, float y); bool picked(uint64_t& name); }
 using rpm::logf;
 
@@ -214,6 +215,7 @@ struct { bool waits = false, shown = false, missed = false; float x = 0, y = 0; 
 struct SceneTarget { GLuint fbo = 0; GLint area[4] = {}; } g_target; size_t g_lastRecords = 0;
 uint64_t g_frame = 1, g_listOpen = 0; bool g_injected = false, g_configLoaded = false; EGLint g_surfaceW = 0, g_surfaceH = 0;
 Stats g_lastTotals, g_lastFrame; uint32_t g_traced = 0, g_tracedNow = 0; bool g_kept = false, g_keptNow = false; bool g_cutNext = false; std::string g_problem; bool g_havePicture = false, g_preparing = false;
+bool g_heldBack = false;                                               // the last runs ended with a stuck GPU, so ray tracing starts switched off
 int g_gpuFailures = 0, g_failuresInARow = 0; uint64_t g_failedAt = 0; std::string g_gpuFailure;                             // how often the GPU gave up in this run, and what it said last
 
 // A Vulkan game, see mirror.h.
@@ -323,6 +325,18 @@ bool startRuntime() {
   g_state = kOff; loadConfig();
   if (!g_config.enable) return false;
   if (g_config.softwareRays) rpm::leaveRayHardware();
+  // A run that ended with a stuck GPU: the next one starts small. After two in a row, the player has to switch ray tracing on.
+  rpm::recorder::open(g_config.folder, kWrapperVersion);
+  rpm::recorder::stage("starting");
+  if (rpm::recorder::freezes() || rpm::recorder::hadResets()) {
+    rpm::askLessOfGpu();
+  }
+  if (rpm::recorder::freezes()) {
+    rpm::askLessOfGpu();
+    if (rpm::recorder::freezes() > 1) {
+      g_heldBack = true;
+    }
+  }
   remixapi_InitializeLibraryInfo init{ REMIXAPI_STRUCT_TYPE_INITIALIZE_LIBRARY_INFO, nullptr, REMIXAPI_VERSION_MAKE(REMIXAPI_VERSION_MAJOR, REMIXAPI_VERSION_MINOR, REMIXAPI_VERSION_PATCH) };
   remixapi_StartupInfo start{}; start.sType = REMIXAPI_STRUCT_TYPE_STARTUP_INFO;
   if (remixapi_InitializeLibrary(&init, &g_remix) != REMIXAPI_ERROR_CODE_SUCCESS) return false;
@@ -339,6 +353,11 @@ bool startRuntime() {
   g_remix.SetConfigVariable("mobile.dataFolders", folders.c_str()); g_remix.SetConfigVariable("mobile.gameName", name.c_str());
   g_remix.SetConfigVariable("mobile.cacheFolder", g_config.folder.c_str()); // the sky takes a while to prepare the first time
   for (auto& [k, v] : g_config.runtime) if (g_remix.SetConfigVariable(k.c_str(), v.c_str()) != REMIXAPI_ERROR_CODE_SUCCESS) logf("setting ignored: %s = %s", k.c_str(), v.c_str());
+  if (g_heldBack) {
+    g_config.rayTracing = false;
+    g_remix.SetConfigVariable("rtx.enableRaytracing", "False");
+  }
+  rpm::recorder::stage("building the shaders");
   if (g_config.rayTracing) rpm::canPresentWithin(0);   // starts building the shaders, often while the game still shows its own menu
   g_state = kRunning;
   return true;
@@ -1248,14 +1267,16 @@ void restartAfterFailure() {
   constexpr int kTries = 4;
   remixapi_MobileStats s{}; s.structSize = sizeof(s); remixapi_mobile_GetStats(&s); remixapi_MobileCaps caps{}; caps.structSize = sizeof(caps); remixapi_mobile_GetCaps(&caps); char at[480];
   std::snprintf(at, sizeof(at), " at %u x %u with %u objects, %.0f MB, %.0f ms, %s, %s", s.tracedWidth, s.tracedHeight, s.instances, double(s.deviceMemoryBytes) / 1048576, double(s.gpuMilliseconds), caps.deviceName, s.rayTracingHardware ? "with its own ray tracing" : "with a compute shader");
+  const bool stuck = rpm::gpuStuck();
+  rpm::recorder::gaveUp(stuck);
   g_gpuFailure = rpm::presentError() + at; ++g_gpuFailures; g_failuresInARow = g_frame - g_failedAt > 1800 ? 1 : g_failuresInARow + 1; g_failedAt = g_frame; logf("the GPU gave up, %d of %d: %s", g_failuresInARow, kTries, g_gpuFailure.c_str());
   g_remix.Shutdown(); g_meshes.clear(); g_remixTextures.clear(); g_materials.clear(); g_wanted.clear(); g_havePicture = false; g_preparing = true; g_cutNext = true;
-  if (g_failuresInARow < kTries) {
+  if (!stuck && g_failuresInARow < kTries) {
     rpm::askLessOfGpu();
     remixapi_StartupInfo start{}; start.sType = REMIXAPI_STRUCT_TYPE_STARTUP_INFO;
     if (g_remix.Startup(&start) == REMIXAPI_ERROR_CODE_SUCCESS) return;
   }
-  g_problem = "The GPU gave up on ray tracing " + std::to_string(g_gpuFailures) + (g_gpuFailures == 1 ? " time" : " times") + ", so it is off until the game starts again. Copy the report in the Remix Plus app and send it, it says why.";
+  g_problem = (stuck ? "The GPU stopped answering while it traced a frame" : "The GPU gave up on ray tracing " + std::to_string(g_gpuFailures) + (g_gpuFailures == 1 ? " time" : " times")) + ", so it is off until the game starts again. Copy the report in the Remix Plus app and send it, it says why.";
   logf("ray tracing is off"); g_state = kOff; g_preparing = false;
 }
 
@@ -1313,7 +1334,11 @@ void submitScene(Context& c) {
   { std::vector<std::array<float, 10>> lights; for (auto& [name, a] : g_lights) lights.push_back(a); rpm::setGameLights(lights); g_lights.clear(); }
   // The game runs on this thread, and Android closes one that does not react to a touch for five seconds.
   // So a frame that the GPU is slow with, such as the first one, is left to finish, and the last picture stays.
-  if (!rpm::canPresentWithin(g_havePicture ? 250 : 15)) { g_preparing = !g_havePicture; if (g_havePicture) showPicture(c); g_keptNow = g_havePicture; return; }
+  // It waits only once for the same frame, so that the game keeps its speed when the GPU is much slower than usual.
+  static bool waited = false;
+  const bool ready = rpm::canPresentWithin(!g_havePicture ? 15 : waited ? 1 : 250);
+  waited = !ready;
+  if (!ready) { g_preparing = !g_havePicture; if (g_havePicture) showPicture(c); g_keptNow = g_havePicture; return; }
   auto became = [](const Record& r, Outcome o) { if (auto p = programs().find(r.program); p != programs().end()) p->second.outcomes[o] += r.triangles; };
   if (!pickCamera(view, proj, viewProj, cut) || !invert(viewProj, inverse)) { for (const Record& r : g_records) became(r, kNoCamera); g_stats.unresolved += uint32_t(g_records.size()); return; }
   remixapi_CameraInfo cam{}; cam.sType = REMIXAPI_STRUCT_TYPE_CAMERA_INFO; cam.type = REMIXAPI_CAMERA_TYPE_WORLD; std::memcpy(cam.view, view, 64); std::memcpy(cam.projection, proj, 64);
@@ -1588,6 +1613,7 @@ struct MenuHost final : rpm_menu::Host {
     }
     return rpm::picked(hash);
   }
+  bool heldBack() override { return g_heldBack && !g_config.rayTracing; }
   bool building() override { return rpm::buildingTagged(); }
   std::string problem() override { return g_state == kRunning ? "" : g_state == kUntried ? "Waiting for the game to draw." : g_problem.empty() ? "Ray tracing is switched off in remix_mobile.conf (mobile.enable)." : g_problem; }
   int uiState() override { return g_remix.GetUIState ? int(g_remix.GetUIState()) : 0; }
@@ -1694,7 +1720,8 @@ void endFrame() {
   else if (g_scene && std::chrono::steady_clock::now() - g_sceneSeen < std::chrono::seconds(2)) return;
   else { if (g_scene) leaveScene(); if (w * h < g_largest) return; g_largest = w * h; }
   if (!g_injected && !g_records.empty()) inject();
-  if (g_tracedNow) ++g_tracedFrames;
+  if (g_tracedNow && ++g_tracedFrames == 1) rpm::recorder::stage("tracing");
+  if (g_tracedNow && g_tracedFrames % 1800 == 0 && g_frame - g_failedAt > 1800) rpm::recorder::steady();
   g_traced = g_tracedNow; g_tracedNow = 0; g_kept = g_keptNow; g_keptNow = false;   // kept: the GPU was busy, and the last picture stays
   g_lastFrame.instanced = g_stats.instanced - g_lastTotals.instanced; g_lastFrame.otherCamera = g_stats.otherCamera - g_lastTotals.otherCamera; g_lastFrame.noShadow = g_stats.noShadow - g_lastTotals.noShadow;
   g_lastFrame.noPosition = g_stats.noPosition - g_lastTotals.noPosition; g_lastFrame.notTriangles = g_stats.notTriangles - g_lastTotals.notTriangles; g_lastFrame.unresolved = g_stats.unresolved - g_lastTotals.unresolved; g_lastTotals = g_stats;
@@ -1729,6 +1756,7 @@ std::string reportText() {
   auto line = [&](const char* f, auto... v) { std::snprintf(b, sizeof(b), f, v...); out += b; out += '\n'; };
   const char* result = g_state == kOff ? "off" : g_tracedFrames ? "traced" : !g_gameFrames ? "no-opengl" : g_state == kRunning && g_scene ? "nothing-traced" : "no-3d";
   line("%s", result); line("wrapper %s", kWrapperVersion);
+  if (!rpm::recorder::lastRun().empty()) line("the last run had trouble with the GPU (%d in a row): %s", rpm::recorder::freezes(), rpm::recorder::lastRun().c_str());
   if (g_state == kOff) line("problem: %s", g_problem.empty() ? "switched off in the settings file" : g_problem.c_str());
   line("frames: %llu by the game, %llu by Android's windows, %llu traced", static_cast<unsigned long long>(g_gameFrames), static_cast<unsigned long long>(g_androidFrames), static_cast<unsigned long long>(g_tracedFrames));
   if (!g_glName.empty()) line("OpenGL: %s", g_glName.c_str());
@@ -2357,7 +2385,17 @@ void endFrame(int width, int height, int turn, Menu& menu) {
 
 extern "C" __attribute__((visibility("default"))) int remixVulkanWanted(void) { Lock l(g_lock); loadConfig(); return g_config.enable && g_config.traceVulkan; }
 
-std::string rpm_menu::report() { return reportText(); }
+// Comes from the thread of Android's windows, which must not stand still because the game does.
+std::string rpm_menu::report() {
+  for (int i = 0; i < 20; ++i) {
+    if (g_lock.try_lock()) {
+      const Lock l(g_lock, std::adopt_lock);
+      return reportText();
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
+  return "busy\nthe game did not answer: " + rpm::recorder::now() + "\n";
+}
 #ifndef __ANDROID__
 extern "C" __attribute__((visibility("default"))) const char* remix_test_report() { static std::string text; text = reportText(); return text.c_str(); } // for preload.cpp
 #endif
