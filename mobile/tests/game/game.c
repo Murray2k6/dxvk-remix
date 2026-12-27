@@ -131,7 +131,7 @@ void gameStep(const Input* in, float seconds) {
   }
   if (!g.playing) {
     g.view += seconds * 0.12f;                            // the camera goes around until somebody plays
-    if (in->start || in->moveX || in->moveY) {
+    if (g.message < 2.5f && (in->start || in->moveX || in->moveY)) {
       g.playing = 1; g.score = 0; g.lives = 3; g.x = 0; g.z = 6; g.view = 0; g.hurt = 2;
       placeShells();
       placeRocks();
@@ -295,10 +295,15 @@ void gameScene(Scene* s, const char* api, float aspect) {
   }
   bar(s, 0.985f - 28 * unit / aspect, 0.035f, 28 * unit / aspect, 0.09f, 0.1f, 0.3f, 0.6f, 0.6f);
   text(s, api, 0.995f - 27 * unit / aspect, 0.052f, unit, aspect);
-  if (g.playing) {
+#ifdef __PSP__
+  const int buttons = 1;
+#else
+  const int buttons = 0;
+#endif
+  if (g.playing && !buttons) {
     bar(s, 0.05f, 0.62f, 0.3f / aspect, 0.3f, 1, 1, 1, 0.12f);
-  } else {
-    const char* const t = g.message > 0 ? "GAME OVER" : "TOUCH TO START";
+  } else if (!g.playing) {
+    const char* const t = g.message > 0 ? "GAME OVER" : buttons ? "PRESS START" : "TOUCH TO START";
     text(s, t, 0.5f - (float)strlen(t) * 2 * 0.018f / aspect, 0.42f, 0.018f, aspect);
   }
 }

@@ -15,7 +15,7 @@ def find(text):
         if tap(text, 5): return True
         sh(f'input swipe {w // 2} {h * 3 // 4} {w // 2} {h // 3} 500'); time.sleep(1)
     return False
-sh(f'am start -n {APP}/.MainActivity'); time.sleep(8); find('Shell Beach') or sys.exit(1); time.sleep(1); shot('sheet'); find('Install a copy') or sys.exit(1); until(lambda: any(t == 'Install' for t, _ in nodes()), 60)
+sh(f'am start -n {APP}/.MainActivity'); time.sleep(8); find('Shell Beach.*Install') or sys.exit(1); time.sleep(1); shot('sheet'); find('Install a copy') or sys.exit(1); until(lambda: any(t == 'Install' for t, _ in nodes()), 60)
 tap('Install|Continue', 60, True); until(lambda: COPY in sh(f'pm list packages {COPY}'), 90); time.sleep(4); shot('installed')
 uid = sh(f'stat -c %u /data/data/{COPY}').strip(); sh(f'printf "rtx.resolutionScale = 0.5\\nmobile.logDraws = True\\n" > /data/data/{COPY}/remix_mobile.conf; chown {uid}:{uid} /data/data/{COPY}/remix_mobile.conf; restorecon /data/data/{COPY}/remix_mobile.conf')
 adb('logcat', '-c'); find('Shell Beach.*Remix.*'); time.sleep(1); shot('copy-sheet'); find('Play with Remix Plus') or sys.exit(1); turn(True); time.sleep(60); shot('vulkan-remix'); walk(4000); time.sleep(20); shot('vulkan-remix-walked')
