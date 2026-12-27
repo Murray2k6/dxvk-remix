@@ -70,6 +70,18 @@ ShaderText shaderText(const ShaderInput& input, ShaderSlots& slots) try {
       }
     }
   }
+  // A second color for blending needs an extension that phones rarely have for OpenGL ES. Only the first color matters here.
+  if (input.fragment) {
+    for (const Resource& v : r.stage_outputs) {
+      if (c.has_decoration(v.id, spv::DecorationIndex)) {
+        const bool second = c.get_decoration(v.id, spv::DecorationIndex) != 0;
+        c.unset_decoration(v.id, spv::DecorationIndex);
+        if (second) {
+          c.set_decoration(v.id, spv::DecorationLocation, 1);
+        }
+      }
+    }
+  }
   auto block = [&](const Resource& b, const std::string& fallback) {
     const std::string name = c.get_name(b.base_type_id);
     c.set_name(b.base_type_id, stage + "_" + (isNamed(name) ? clean(name) : fallback));

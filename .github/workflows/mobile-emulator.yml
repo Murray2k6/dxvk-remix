@@ -8,7 +8,7 @@ jobs:
   emulator:
     runs-on: ubuntu-latest
     timeout-minutes: 45
-    strategy: { fail-fast: false, matrix: { include: [{ game: ppsspp-2_0_2, device: new }] } }
+    strategy: { fail-fast: false, matrix: { include: [{ game: ppsspp-2_0_2, device: new }, { game: ppsspp-legacy, device: new }] } }
     # All of them: strategy: { fail-fast: false, matrix: { game: [luanti, ppsspp-2_0_2, ppsspp-1_20_4], device: [new], include: [{ game: ppsspp-2_0_2, device: older }, { game: ppsspp-2_0_2, device: budget }] } }
     env:
       GH_TOKEN: ${{ github.token }}
@@ -54,7 +54,9 @@ jobs:
       - name: PPSSPP, from its own site
         if: startsWith(matrix.game, 'ppsspp')
         run: |
-          game=${{ matrix.game }}; curl -fsSL -A 'Mozilla/5.0' -o ppsspp.apk "https://www.ppsspp.org/files/${game#ppsspp-}/ppsspp.apk"; ls -la ppsspp.apk; sha256sum ppsspp.apk; unzip -l ppsspp.apk | grep 'lib/'
+          game=${{ matrix.game }}; B=https://buildbot.orphis.net/ppsspp
+          if [ "$game" = ppsspp-legacy ]; then curl -fsSL -A 'Mozilla/5.0' "$B/index.php?m=fulllist" -o list.html; grep -oi 'href="[^"]*legacy[^"]*"' list.html | head -5; L=$(grep -oi 'href="[^"]*legacy[^"]*"' list.html | head -1 | sed 's/^href="//I; s/"$//; s/&amp;/\&/g'); case "$L" in http*) ;; /*) L="https://buildbot.orphis.net$L";; *) L="$B/${L#./}";; esac; echo "from $L"; curl -fsSL -A 'Mozilla/5.0' -e "$B/" -o ppsspp.apk "$L"
+          else curl -fsSL -A 'Mozilla/5.0' -o ppsspp.apk "https://www.ppsspp.org/files/${game#ppsspp-}/ppsspp.apk"; fi; ls -la ppsspp.apk; sha256sum ppsspp.apk; unzip -l ppsspp.apk | grep 'lib/'
           cp mobile/tests/emulator/EBOOT.PBP .
       - name: Game
         if: matrix.game == 'luanti'
@@ -69,4 +71,4 @@ jobs:
           adb root; sleep 3; adb wait-for-device; adb shell setprop debug.remixplus.device ${{ matrix.device }}; adb shell 'setenforce 0; getenforce; wm size ${{ (matrix.game == 'luanti' || matrix.game == 'translated') && '540x1170; wm density 220' || '1080x2400; wm density 440' }}; settings put global window_animation_scale 0; settings put system screen_off_timeout 1800000; input keyevent 82; getprop ro.hardware.egl'
           if [ -d lvp ]; then adb push lvp /data/local/tmp/ | tail -1; adb shell chmod -R 755 /data/local/tmp/lvp; fi
           sleep 5; adb shell 'settings put global hide_error_dialogs 1; settings put global anr_show_background 0; settings put secure immersive_mode_confirmations confirmed; am force-stop com.google.android.apps.nexuslauncher'
-          game=${{ matrix.game }}; python3 mobile/tests/emulator/test_${game%%-*}.py
+          game=${{ matrix.game }}; export GAME=$game; python3 mobile/tests/emulator/test_${game%%-*}.py
