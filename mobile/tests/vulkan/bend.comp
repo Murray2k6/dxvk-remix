@@ -1,0 +1,13 @@
+#version 450
+layout(local_size_x = 24) in;
+layout(set = 0, binding = 0, std430) readonly buffer From { float from[]; };
+layout(set = 0, binding = 1, std430) writeonly buffer To { float to[]; };
+layout(push_constant) uniform Time { float time; } now;
+void main() {
+  uint at = gl_GlobalInvocationID.x * 9u;
+  for (uint k = 0u; k < 9u; ++k) {
+    to[at + k] = from[at + k];
+  }
+  to[at] = from[at] + 0.6 * from[at + 1u] * now.time;      // leans over
+  to[at + 1u] = from[at + 1u] * 1.5 + 0.5;
+}

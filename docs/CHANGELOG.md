@@ -30,8 +30,13 @@ Entry format:
 
 ## 2026-12-27
 
+### Remix Plus Mobile 0.8.0: PPSSPP Legacy and VR get PPSSPP's settings
+A player reported that PPSSPP looks the same with the wrapper. The settings that PPSSPP needs were only for the normal and the Gold edition, and the other two have package names of their own. Not confirmed to be that player's case.
+- Options: none.
+- Commits: the commit that adds this entry.
+
 ### Remix Plus Mobile 0.8.0: games that draw with Vulkan are traced
-Until now the wrapper only read OpenGL ES, so a game with nothing but Vulkan stayed as it was. Now a Vulkan layer follows what the game records, turns its shaders into GLSL with SPIRV-Cross, hands the draws to the code that reads OpenGL ES games, and draws the traced picture inside the game's own render pass, below its display. Shaders without names are run on the CPU to find the matrices and the material's color. Skinned characters, instances and geometry made by the GPU are left out or in their rest pose so far.
+Until now the wrapper only read OpenGL ES, so a game with nothing but Vulkan stayed as it was. Now a Vulkan layer follows what the game records, turns its shaders into GLSL with SPIRV-Cross, hands the draws to the code that reads OpenGL ES games, and draws the traced picture inside the game's own render pass, below its display. Shaders without names are run on the CPU to find the matrices and the material's color. Vertices from compute shaders are copied back from the GPU. Instances are left out so far, and characters that a vertex shader bends stand in their rest pose.
 - Options: added `mobile.traceVulkan` (default off): a game that has both Vulkan and OpenGL ES keeps Vulkan. Not a quality setting, so no graphics preset changes it.
 - Commits: the commit that adds this entry.
 - Docs: [Vulkan.md](../mobile/docs/Vulkan.md)

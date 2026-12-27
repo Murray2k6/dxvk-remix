@@ -1,6 +1,8 @@
 // A small Vulkan game without a window: a floor, boxes and a display, with a depth buffer, a moving camera and memory that only the GPU can read.
 // usage: vulkan_demo FRAMES OUT.ppm [SHOWN.ppm]     OUT is the last frame as the game drew it, SHOWN the same one after vkQueuePresentKHR
 // REMIX_DEMO_ENGINE names the engine. REMIX_DEMO_REVERSED=1 has depths from 1 to 0, REMIX_DEMO_FLIPPED=1 a viewport upside down.
+// REMIX_DEMO_IMAGE=1 draws scene and display into an image of its own and copies that to the screen. REMIX_DEMO_COMPUTE=1 bends one box in a
+// compute shader, so that only the GPU knows its shape.
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -22,6 +24,10 @@ static const uint32_t kHudVert[] = {
 };
 static const uint32_t kHudFrag[] = {
 #include "demo_hud.frag.inc"
+};
+
+static const uint32_t kBend[] = {
+#include "demo_bend.comp.inc"
 };
 
 static VkPhysicalDevice g_gpu;
@@ -171,7 +177,7 @@ static VkPipeline pipeline(VkRenderPass pass, VkPipelineLayout layout, VkShaderM
 }
 
 int main(int argc, char** argv) {
-  const int frames = argc > 1 ? atoi(argv[1]) : 60, reversed = getenv("REMIX_DEMO_REVERSED") != NULL, flipped = getenv("REMIX_DEMO_FLIPPED") != NULL;
+  const int frames = argc > 1 ? atoi(argv[1]) : 60, reversed = getenv("REMIX_DEMO_REVERSED") != NULL, flipped = getenv("REMIX_DEMO_FLIPPED") != NULL, own = getenv("REMIX_DEMO_IMAGE") != NULL, bend = getenv("REMIX_DEMO_COMPUTE") != NULL;
   const char* const pace = getenv("REMIX_DEMO_PACE");
   const VkApplicationInfo app = { .sType = VK_STRUCTURE_TYPE_APPLICATION_INFO, .pApplicationName = "demo", .pEngineName = getenv("REMIX_DEMO_ENGINE") ? getenv("REMIX_DEMO_ENGINE") : "DemoEngine", .apiVersion = VK_API_VERSION_1_1 };
   const char* const instanceExtensions[] = { "VK_KHR_surface", "VK_EXT_headless_surface" };
@@ -199,7 +205,7 @@ int main(int argc, char** argv) {
   CHECK(vkGetPhysicalDeviceSurfaceSupportKHR(g_gpu, 0, surface, &presents));
   VkSurfaceCapabilitiesKHR caps;
   CHECK(vkGetPhysicalDeviceSurfaceCapabilitiesKHR(g_gpu, surface, &caps));
-  const VkSwapchainCreateInfoKHR sci = { .sType = VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR, .surface = surface, .minImageCount = caps.minImageCount < 3 ? 3 : caps.minImageCount, .imageFormat = VK_FORMAT_B8G8R8A8_UNORM, .imageColorSpace = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR, .imageExtent = { W, H }, .imageArrayLayers = 1, .imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT, .preTransform = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR, .compositeAlpha = caps.supportedCompositeAlpha & -caps.supportedCompositeAlpha, .presentMode = VK_PRESENT_MODE_FIFO_KHR, .clipped = VK_TRUE };
+  const VkSwapchainCreateInfoKHR sci = { .sType = VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR, .surface = surface, .minImageCount = caps.minImageCount < 3 ? 3 : caps.minImageCount, .imageFormat = VK_FORMAT_B8G8R8A8_UNORM, .imageColorSpace = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR, .imageExtent = { W, H }, .imageArrayLayers = 1, .imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, .preTransform = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR, .compositeAlpha = caps.supportedCompositeAlpha & -caps.supportedCompositeAlpha, .presentMode = VK_PRESENT_MODE_FIFO_KHR, .clipped = VK_TRUE };
   VkSwapchainKHR swapchain;
   CHECK(vkCreateSwapchainKHR(g_device, &sci, NULL, &swapchain));
   VkImage images[8];
@@ -208,7 +214,7 @@ int main(int argc, char** argv) {
 
   VkImageView depthView;
   makeImage(W, H, VK_FORMAT_D32_SFLOAT, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT, VK_IMAGE_ASPECT_DEPTH_BIT, &depthView);
-  const VkAttachmentDescription attachments[2] = { { 0, VK_FORMAT_B8G8R8A8_UNORM, VK_SAMPLE_COUNT_1_BIT, VK_ATTACHMENT_LOAD_OP_CLEAR, VK_ATTACHMENT_STORE_OP_STORE, VK_ATTACHMENT_LOAD_OP_DONT_CARE, VK_ATTACHMENT_STORE_OP_DONT_CARE, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR },
+  const VkAttachmentDescription attachments[2] = { { 0, VK_FORMAT_B8G8R8A8_UNORM, VK_SAMPLE_COUNT_1_BIT, VK_ATTACHMENT_LOAD_OP_CLEAR, VK_ATTACHMENT_STORE_OP_STORE, VK_ATTACHMENT_LOAD_OP_DONT_CARE, VK_ATTACHMENT_STORE_OP_DONT_CARE, VK_IMAGE_LAYOUT_UNDEFINED, own ? VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL : VK_IMAGE_LAYOUT_PRESENT_SRC_KHR },
     { 0, VK_FORMAT_D32_SFLOAT, VK_SAMPLE_COUNT_1_BIT, VK_ATTACHMENT_LOAD_OP_CLEAR, VK_ATTACHMENT_STORE_OP_DONT_CARE, VK_ATTACHMENT_LOAD_OP_DONT_CARE, VK_ATTACHMENT_STORE_OP_DONT_CARE, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL } };
   const VkAttachmentReference color = { 0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL }, depth = { 1, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL };
   const VkSubpassDescription subpass = { .pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS, .colorAttachmentCount = 1, .pColorAttachments = &color, .pDepthStencilAttachment = &depth };
@@ -218,10 +224,13 @@ int main(int argc, char** argv) {
   VkRenderPass pass;
   CHECK(vkCreateRenderPass(g_device, &rpi, NULL, &pass));
   VkFramebuffer framebuffers[8];
+  VkImageView ownView = VK_NULL_HANDLE;
+  const VkImage ownImage = own ? makeImage(W, H, VK_FORMAT_B8G8R8A8_UNORM, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT, VK_IMAGE_ASPECT_COLOR_BIT, &ownView) : VK_NULL_HANDLE;
   for (uint32_t i = 0; i < imageCount; ++i) {
     VkImageView views[2] = { VK_NULL_HANDLE, depthView };
     const VkImageViewCreateInfo vi = { .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, .image = images[i], .viewType = VK_IMAGE_VIEW_TYPE_2D, .format = VK_FORMAT_B8G8R8A8_UNORM, .subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 } };
     CHECK(vkCreateImageView(g_device, &vi, NULL, &views[0]));
+    views[0] = own ? ownView : views[0];
     const VkFramebufferCreateInfo fi = { .sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO, .renderPass = pass, .attachmentCount = 2, .pAttachments = views, .width = W, .height = H, .layers = 1 };
     CHECK(vkCreateFramebuffer(g_device, &fi, NULL, &framebuffers[i]));
   }
@@ -251,7 +260,8 @@ int main(int argc, char** argv) {
     pixels[i * 4] = light ? 250 : 60; pixels[i * 4 + 1] = light ? 240 : 90; pixels[i * 4 + 2] = light ? 220 : 160; pixels[i * 4 + 3] = 255;
   }
   Buffer staging = makeBuffer(1 << 16, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, 1);
-  Buffer geometry = makeBuffer(1 << 13, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, 0);
+  Buffer geometry = makeBuffer(1 << 13, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, 0);
+  Buffer bent = makeBuffer(sizeof(Vertex) * 24, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, 0);
   Buffer uniforms = makeBuffer(kStep * 3 * (1 + kObjects), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, 1);
   Buffer out = makeBuffer(W * H * 4, VK_BUFFER_USAGE_TRANSFER_DST_BIT, 1);
   VkImageView pictureView;
@@ -302,6 +312,27 @@ int main(int argc, char** argv) {
   CHECK(vkCreatePipelineLayout(g_device, &pl0, NULL, &sceneLayout));
   CHECK(vkCreatePipelineLayout(g_device, &pl1, NULL, &hudLayout));
   const VkPipeline scene = pipeline(pass, sceneLayout, module(kSceneVert, sizeof(kSceneVert)), module(kSceneFrag, sizeof(kSceneFrag)), 0, reversed, flipped), hud = pipeline(pass, hudLayout, module(kHudVert, sizeof(kHudVert)), module(kHudFrag, sizeof(kHudFrag)), 1, reversed, flipped);
+  const VkDescriptorSetLayoutBinding cb[2] = { { 0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL }, { 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL } };
+  const VkDescriptorSetLayoutCreateInfo cl = { .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, .bindingCount = 2, .pBindings = cb };
+  VkDescriptorSetLayout bendSetLayout;
+  CHECK(vkCreateDescriptorSetLayout(g_device, &cl, NULL, &bendSetLayout));
+  const VkDescriptorPoolSize cs = { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 2 };
+  const VkDescriptorPoolCreateInfo cp = { .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, .maxSets = 1, .poolSizeCount = 1, .pPoolSizes = &cs };
+  VkDescriptorPool bendPool;
+  CHECK(vkCreateDescriptorPool(g_device, &cp, NULL, &bendPool));
+  const VkDescriptorSetAllocateInfo ca = { .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, .descriptorPool = bendPool, .descriptorSetCount = 1, .pSetLayouts = &bendSetLayout };
+  VkDescriptorSet bendSet;
+  CHECK(vkAllocateDescriptorSets(g_device, &ca, &bendSet));
+  const VkDescriptorBufferInfo cf[2] = { { geometry.buffer, 0, sizeof(Vertex) * 24 }, { bent.buffer, 0, VK_WHOLE_SIZE } };
+  const VkWriteDescriptorSet cw = { .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = bendSet, .descriptorCount = 2, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .pBufferInfo = cf };
+  vkUpdateDescriptorSets(g_device, 1, &cw, 0, NULL);
+  const VkPushConstantRange cr = { VK_SHADER_STAGE_COMPUTE_BIT, 0, 4 };
+  const VkPipelineLayoutCreateInfo ct = { .sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, .setLayoutCount = 1, .pSetLayouts = &bendSetLayout, .pushConstantRangeCount = 1, .pPushConstantRanges = &cr };
+  VkPipelineLayout bendLayout;
+  CHECK(vkCreatePipelineLayout(g_device, &ct, NULL, &bendLayout));
+  const VkComputePipelineCreateInfo cc = { .sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO, .stage = { .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_COMPUTE_BIT, .module = module(kBend, sizeof(kBend)), .pName = "main" }, .layout = bendLayout };
+  VkPipeline bending;
+  CHECK(vkCreateComputePipelines(g_device, VK_NULL_HANDLE, 1, &cc, NULL, &bending));
   VkSemaphore acquired[8], drawn[8];
   const VkSemaphoreCreateInfo semi = { .sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO };
   for (int i = 0; i < 8; ++i) {
@@ -327,6 +358,15 @@ int main(int argc, char** argv) {
     const VkCommandBuffer c = begin();
     const VkClearValue clear[2] = { { .color = { .float32 = { 0.2f, 0.3f, 0.5f, 1 } } }, { .depthStencil = { reversed ? 0.0f : 1.0f, 0 } } };
     const VkRenderPassBeginInfo bi = { .sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO, .renderPass = pass, .framebuffer = framebuffers[image], .renderArea = { { 0, 0 }, { W, H } }, .clearValueCount = 2, .pClearValues = clear };
+    if (bend) {
+      const float time = 1;
+      const VkMemoryBarrier made = { .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER, .srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT, .dstAccessMask = VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT };
+      vkCmdBindPipeline(c, VK_PIPELINE_BIND_POINT_COMPUTE, bending);
+      vkCmdBindDescriptorSets(c, VK_PIPELINE_BIND_POINT_COMPUTE, bendLayout, 0, 1, &bendSet, 0, NULL);
+      vkCmdPushConstants(c, bendLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, 4, &time);
+      vkCmdDispatch(c, 1, 1, 1);
+      vkCmdPipelineBarrier(c, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_VERTEX_INPUT_BIT, 0, 1, &made, 0, NULL, 0, NULL);
+    }
     vkCmdBeginRenderPass(c, &bi, VK_SUBPASS_CONTENTS_INLINE);
     const VkViewport view = { 0, flipped ? H : 0, W, flipped ? -H : H, 0, 1 };
     const VkRect2D all = { { 0, 0 }, { W, H } };
@@ -340,6 +380,7 @@ int main(int argc, char** argv) {
     for (int o = 0; o < kObjects; ++o) {
       const uint32_t at = (uint32_t)(kStep * ((1 + kObjects) * slot + 1 + o));
       vkCmdBindDescriptorSets(c, VK_PIPELINE_BIND_POINT_GRAPHICS, sceneLayout, 1, 1, &sets[3], 1, &at);
+      vkCmdBindVertexBuffers(c, 0, 1, bend && o == 1 ? &bent.buffer : &geometry.buffer, &zero);
       vkCmdDrawIndexed(c, 36, 1, 0, 0, 0);
     }
     // The display: a bar and a part of it. The second one needs the state that the first left behind.
@@ -353,6 +394,14 @@ int main(int argc, char** argv) {
       vkCmdDraw(c, 4, 1, 0, 0);
     }
     vkCmdEndRenderPass(c);
+    if (own) {
+      const VkImageCopy r = { .srcSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 }, .dstSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 }, .extent = { W, H, 1 } };
+      const VkMemoryBarrier made = { .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER, .srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, .dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT };
+      vkCmdPipelineBarrier(c, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &made, 0, NULL, 0, NULL);
+      turn(c, images[image], VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+      vkCmdCopyImage(c, ownImage, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, images[image], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &r);
+      turn(c, images[image], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
+    }
     copyOut(c, images[image], out.buffer);
     finish(c, acquired[frame % 8], drawn[image]);
     if (frame == frames - 1 && argc > 2) {

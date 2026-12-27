@@ -70,7 +70,7 @@ struct Next {
 // ---------------------------------------------------------------- what the game made
 
 struct Memory { VkDeviceSize size = 0; uint32_t type = 0; uint8_t* map = nullptr; };
-struct Buffer { uint64_t serial = 0; VkDeviceSize size = 0; VkBufferUsageFlags usage = 0; VkDeviceMemory memory = VK_NULL_HANDLE; VkDeviceSize offset = 0; std::vector<uint8_t> copy; uint32_t written = 0; };
+struct Buffer { uint64_t serial = 0; VkDeviceSize size = 0; VkBufferUsageFlags usage = 0; VkDeviceMemory memory = VK_NULL_HANDLE; VkDeviceSize offset = 0; std::vector<uint8_t> copy; uint32_t written = 0; bool readBack = false; uint64_t wantedAt = 0; };   // readBack: the GPU fills it, and it can be copied out
 struct Image { uint64_t serial = 0; VkFormat format = VK_FORMAT_UNDEFINED; uint32_t width = 0, height = 0, layers = 1; bool screen = false, plain = false; uint32_t texture = 0; bool failed = false, target = false; };
 struct View { VkImage image = VK_NULL_HANDLE; VkFormat format = VK_FORMAT_UNDEFINED; };
 struct Sampler { bool nearest = false, clampU = false, clampV = false; };
@@ -130,12 +130,16 @@ struct Device {
   // The picture on its way into the game's frame.
   VkDescriptorSetLayout ownSetLayout = VK_NULL_HANDLE; VkPipelineLayout ownLayout = VK_NULL_HANDLE; VkDescriptorPool ownPool = VK_NULL_HANDLE; VkShaderModule vert = VK_NULL_HANDLE, frag = VK_NULL_HANDLE; bool ownFailed = false;
   OwnBuffer picture; VkDescriptorSet pictureSet = VK_NULL_HANDLE; uint64_t shownFrame = 0; bool shown = false; VkCommandPool pool = VK_NULL_HANDLE; uint32_t poolFamily = ~0u; std::array<Slot, 4> uploads; uint32_t nextUpload = 0;
+  // What the GPU made itself, such as characters bent by a compute shader, comes back a frame later.
+  struct Reading { Slot slot; std::vector<std::pair<VkBuffer, uint64_t>> buffers; }; std::array<Reading, 3> readings; uint32_t nextReading = 0; std::set<VkBuffer> wanted;
   std::map<std::string, VkPipeline> overlays; VkRenderPass menuPass = VK_NULL_HANDLE; VkFormat menuFormat = VK_FORMAT_UNDEFINED; std::unordered_map<VkImage, Slot> menus; std::vector<std::pair<uint64_t, std::function<void()>>> later;
 };
 
 std::recursive_mutex g_lock; using Lock = std::lock_guard<std::recursive_mutex>;
 std::vector<std::unique_ptr<Device>> g_devices;
-uint64_t g_serial = 1, g_frame = 1; uint32_t g_sceneDraws = 0, g_lastSceneDraws = 0; bool g_injected = false, g_wantsPicture = false, g_inScene = false; int g_width = 0, g_height = 0;
+uint64_t g_serial = 1, g_frame = 1; uint32_t g_sceneDraws = 0, g_lastSceneDraws = 0; bool g_injected = false, g_wantsPicture = false, g_inScene = false;
+// Where the display goes: 3D objects by the image they are drawn into, and flat draws after them into the same image and on the screen.
+std::map<uint32_t, uint32_t> g_sceneIn, g_flatIn; int g_displayInScene = 0; int g_width = 0, g_height = 0;
 
 // Handles that the loader dispatches begin with a pointer that they share with their device.
 Device* deviceOf(const void* handle) {
@@ -238,7 +242,8 @@ TextureFormat textureFormat(VkFormat f) {
     default: return {};
   }
 }
-bool isSrgb(VkFormat f) { return f == VK_FORMAT_R8G8B8A8_SRGB || f == VK_FORMAT_B8G8R8A8_SRGB || f == VK_FORMAT_A8B8G8R8_SRGB_PACK32; }
+// Whether numbers in such an image stand for light, and not for what the eye sees.
+bool isLinear(VkFormat f) { return f == VK_FORMAT_R8G8B8A8_SRGB || f == VK_FORMAT_B8G8R8A8_SRGB || f == VK_FORMAT_A8B8G8R8_SRGB_PACK32 || f == VK_FORMAT_R16G16B16A16_SFLOAT || f == VK_FORMAT_B10G11R11_UFLOAT_PACK32 || f == VK_FORMAT_R16G16B16_SFLOAT || f == VK_FORMAT_R32G32B32A32_SFLOAT; }
 
 GLenum blendFactor(VkBlendFactor f) {
   static const GLenum k[] = { GL_ZERO, GL_ONE, GL_SRC_COLOR, GL_ONE_MINUS_SRC_COLOR, GL_DST_COLOR, GL_ONE_MINUS_DST_COLOR, GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_DST_ALPHA, GL_ONE_MINUS_DST_ALPHA, GL_CONSTANT_COLOR, GL_ONE_MINUS_CONSTANT_COLOR, GL_CONSTANT_ALPHA, GL_ONE_MINUS_CONSTANT_ALPHA, GL_SRC_ALPHA_SATURATE };
@@ -340,6 +345,7 @@ void handOver(Device& d, const Event& e) {
     const State::Vertices& v = s.vertices[number]; const uint32_t stride = v.stride >= 0 ? uint32_t(v.stride) : binding.stride; uint32_t end = 0; Buffer* b = find(d.buffers, v.buffer); if (!b) continue;
     for (const auto& a : p.attributes) if (a.binding == number) { const VertexFormat f = vertexFormat(a.format); end = std::max(end, a.offset + uint32_t(f.size) * (f.type == GL_FLOAT || f.type == GL_INT || f.type == GL_UNSIGNED_INT ? 4 : f.type == GL_UNSIGNED_BYTE || f.type == GL_BYTE ? 1 : 2)); }
     const VkDeviceSize from = v.offset + VkDeviceSize(low) * stride, to = std::min(v.offset + VkDeviceSize(high) * stride + end, b->size); if (to <= from) continue;
+    if (Memory* m = b->readBack ? find(d.memory, b->memory) : nullptr; m && !m->map) { b->wantedAt = g_frame; d.wanted.insert(v.buffer); }
     const uint8_t* bytes = bytesOf(d, v.buffer, from, to - from); if (!bytes) continue;
     const Range& r = look(*b, stride, from, bytes, size_t(to - from), changed); streams[number] = r.id; mirror::setBuffer(r.id, bytes - (from - v.offset), size_t(to - v.offset), r.version);
   }
@@ -362,7 +368,7 @@ void handOver(Device& d, const Event& e) {
   out.cull = p.cull != 0; out.cullFace = p.cull == VK_CULL_MODE_FRONT_BIT ? GL_FRONT : p.cull == VK_CULL_MODE_FRONT_AND_BACK ? GL_FRONT_AND_BACK : GL_BACK; out.frontFace = p.front == VK_FRONT_FACE_CLOCKWISE ? GL_CW : GL_CCW;
   std::copy(s.area, s.area + 4, out.viewport);
   Image* target = nullptr; out.target = targetOf(d, *e.pass, &target); out.hasColor = e.pass->hasColor; if (!out.hasColor && !out.target) out.target = 0x7fffffffu; else if (out.target && target) out.targetTexture = target->texture;
-  switch (mirror::draw(out)) { case mirror::Seen::kScene: p.seenAs = kScene; break; case mirror::Seen::kFlat: p.seenAs = kFlat; break; case mirror::Seen::kPostProcess: p.seenAs = kPostProcess; break; default: break; }
+  switch (mirror::draw(out)) { case mirror::Seen::kScene: p.seenAs = kScene; ++g_sceneIn[out.target]; break; case mirror::Seen::kFlat: p.seenAs = kFlat; if (!out.target || g_sceneIn.count(out.target)) ++g_flatIn[out.target]; break; case mirror::Seen::kPostProcess: p.seenAs = kPostProcess; break; default: break; }
 }
 
 void replay(Device& d, VkCommandBuffer handle, int depth = 0) {
@@ -486,6 +492,23 @@ void uploadPicture(Device& d, VkQueue queue) {
   VkSubmitInfo si{ VK_STRUCTURE_TYPE_SUBMIT_INFO }; si.commandBufferCount = 1; si.pCommandBuffers = &s.commands; if (d.n.QueueSubmit(queue, 1, &si, s.fence) == VK_SUCCESS) { s.busy = true; d.shown = have; d.shownFrame = f.frameIndex; }
 }
 
+// Copies what the last frames made out of the GPU, after the game's own commands. Nothing waits for it.
+void readBack(Device& d, VkQueue queue) {
+  auto family = d.families.find(queue); if (d.wanted.empty() || family == d.families.end() || !(d.queues[family->second].queueFlags & VK_QUEUE_GRAPHICS_BIT)) return;
+  for (auto& r : d.readings) if (r.slot.busy && !r.buffers.empty() && d.n.WaitForFences(d.handle, 1, &r.slot.fence, VK_TRUE, 0) == VK_SUCCESS) {
+    VkDeviceSize at = 0; for (auto& [handle, size] : r.buffers) { if (Buffer* b = find(d.buffers, handle); b && b->size == size) { b->copy.assign(r.slot.staging.map + at, r.slot.staging.map + at + size); ++b->written; } at += (size + 15) & ~uint64_t(15); }
+    r.buffers.clear();
+  }
+  auto& r = d.readings[d.nextReading % d.readings.size()]; if (r.slot.busy && !r.buffers.empty()) return;                     // the GPU is behind
+  VkDeviceSize total = 0; for (auto it = d.wanted.begin(); it != d.wanted.end();) { Buffer* b = find(d.buffers, *it); if (!b || b->wantedAt + 4 < g_frame || total + b->size > (32u << 20)) { it = d.wanted.erase(it); continue; } r.buffers.push_back({ *it, b->size }); total += (b->size + 15) & ~VkDeviceSize(15); ++it; }
+  if (r.buffers.empty() || !ownCommands(d, family->second, r.slot)) { r.buffers.clear(); return; }
+  if (!reserve(d, r.slot.staging, total, true)) { r.buffers.clear(); d.n.EndCommandBuffer(r.slot.commands); return; }
+  ++d.nextReading; VkMemoryBarrier b{ VK_STRUCTURE_TYPE_MEMORY_BARRIER, nullptr, VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT }; d.n.CmdPipelineBarrier(r.slot.commands, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &b, 0, nullptr, 0, nullptr);
+  VkDeviceSize at = 0; for (auto& [handle, size] : r.buffers) { const VkBufferCopy c{ 0, at, size }; d.n.CmdCopyBuffer(r.slot.commands, handle, r.slot.staging.handle, 1, &c); at += (size + 15) & ~uint64_t(15); }
+  b.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT; b.dstAccessMask = VK_ACCESS_HOST_READ_BIT; d.n.CmdPipelineBarrier(r.slot.commands, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &b, 0, nullptr, 0, nullptr); d.n.EndCommandBuffer(r.slot.commands);
+  VkSubmitInfo si{ VK_STRUCTURE_TYPE_SUBMIT_INFO }; si.commandBufferCount = 1; si.pCommandBuffers = &r.slot.commands; if (d.n.QueueSubmit(queue, 1, &si, r.slot.fence) == VK_SUCCESS) r.slot.busy = true; else r.buffers.clear();
+}
+
 // Everything that a game sends to the GPU passes here first.
 void submitted(Device& d, VkQueue queue, const std::vector<VkCommandBuffer>& all) {
   bool any = false; for (VkCommandBuffer c : all) if (auto it = d.commands.find(c); it != d.commands.end()) any |= !it->second->events.empty();
@@ -493,7 +516,7 @@ void submitted(Device& d, VkQueue queue, const std::vector<VkCommandBuffer>& all
     for (uint32_t t : g_deadTextures) mirror::deleteTexture(t); for (uint32_t p : g_deadPrograms) mirror::deleteProgram(p); g_deadTextures.clear(); g_deadPrograms.clear();
     if (g_width) mirror::size(g_width, g_height);
     for (VkCommandBuffer c : all) replay(d, c);
-    g_wantsPicture = mirror::wantsPicture(); g_inScene = mirror::pictureInScene();
+    g_wantsPicture = mirror::wantsPicture(); g_inScene = mirror::pictureInScene() || g_displayInScene > 8;
   });
   uploadPicture(d, queue);
 }
@@ -516,7 +539,7 @@ VkSemaphore drawMenu(Device& d, VkQueue queue, const Swapchain& chain, VkImage i
   if (s.staging.handle != before || !s.set) s.set = setFor(d, s.set, s.staging.handle); if (!s.set) return give();
   const Header h = { { int32_t(chain.width), int32_t(chain.height) }, { menu.x, menu.y }, { menu.width, menu.height }, { 0, 0 } }; std::memcpy(s.staging.map, &h, sizeof(h)); std::memcpy(s.staging.map + sizeof(h), menu.pixels.data(), menu.pixels.size());
   Pass p; p.renderPass = d.menuPass; const VkPipeline pipeline = overlayFor(d, p, VK_SAMPLE_COUNT_1_BIT, 1); if (!pipeline) return give();
-  VkRenderPassBeginInfo bi{ VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO, nullptr, d.menuPass, s.framebuffer, { { 0, 0 }, { chain.width, chain.height } }, 0, nullptr }; d.n.CmdBeginRenderPass(s.commands, &bi, VK_SUBPASS_CONTENTS_INLINE); drawOverlay(d, s.commands, pipeline, s.set, { { 0, 0 }, { chain.width, chain.height } }, isSrgb(chain.format)); d.n.CmdEndRenderPass(s.commands); d.n.EndCommandBuffer(s.commands);
+  VkRenderPassBeginInfo bi{ VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO, nullptr, d.menuPass, s.framebuffer, { { 0, 0 }, { chain.width, chain.height } }, 0, nullptr }; d.n.CmdBeginRenderPass(s.commands, &bi, VK_SUBPASS_CONTENTS_INLINE); drawOverlay(d, s.commands, pipeline, s.set, { { 0, 0 }, { chain.width, chain.height } }, isLinear(chain.format)); d.n.CmdEndRenderPass(s.commands); d.n.EndCommandBuffer(s.commands);
   const std::vector<VkPipelineStageFlags> stages(info.waitSemaphoreCount, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT);
   VkSubmitInfo si{ VK_STRUCTURE_TYPE_SUBMIT_INFO, nullptr, info.waitSemaphoreCount, info.pWaitSemaphores, stages.data(), 1, &s.commands, 1, &s.done }; if (d.n.QueueSubmit(queue, 1, &si, s.fence) != VK_SUCCESS) return VK_NULL_HANDLE;
   s.busy = true; return s.done;
@@ -546,7 +569,7 @@ extern "C" void remixVulkanDeviceGone(VkDevice device) {
   for (auto it = g_devices.begin(); it != g_devices.end(); ++it) if ((*it)->handle == device) {
     Device& d = **it; const Next& n = d.n; n.DeviceWaitIdle(device);
     auto drop = [&](Slot& s) { destroy(d, s.staging); if (s.fence) n.DestroyFence(device, s.fence, nullptr); if (s.done) n.DestroySemaphore(device, s.done, nullptr); if (s.framebuffer) n.DestroyFramebuffer(device, s.framebuffer, nullptr); if (s.view) n.DestroyImageView(device, s.view, nullptr); };
-    for (Slot& s : d.uploads) drop(s); for (auto& [image, s] : d.menus) drop(s); destroy(d, d.picture); for (auto& [key, p] : d.overlays) if (p) n.DestroyPipeline(device, p, nullptr);
+    for (Slot& s : d.uploads) drop(s); for (auto& r : d.readings) drop(r.slot); for (auto& [image, s] : d.menus) drop(s); destroy(d, d.picture); for (auto& [key, p] : d.overlays) if (p) n.DestroyPipeline(device, p, nullptr);
     if (d.menuPass) n.DestroyRenderPass(device, d.menuPass, nullptr); if (d.pool) n.DestroyCommandPool(device, d.pool, nullptr); if (d.ownPool) n.DestroyDescriptorPool(device, d.ownPool, nullptr); if (d.ownLayout) n.DestroyPipelineLayout(device, d.ownLayout, nullptr);
     if (d.ownSetLayout) n.DestroyDescriptorSetLayout(device, d.ownSetLayout, nullptr); if (d.vert) n.DestroyShaderModule(device, d.vert, nullptr); if (d.frag) n.DestroyShaderModule(device, d.frag, nullptr);
     g_devices.erase(it); return;

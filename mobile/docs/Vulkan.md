@@ -38,13 +38,16 @@ gets Vulkan, from the third start on. If the file cannot be written, the game ge
    pipelines are flat is known from the frame before. Then the game gets its state back. The menu goes over the finished frame, right before
    it is shown.
 
-With `mobile.pictureInScene`, the picture goes into the image that the game draws its scene into.
+A game can draw its display into the same image as the scene, and then only copy that to the screen. The wrapper notices this after some
+frames and puts the picture into that image. `mobile.pictureInScene` does it from the start.
+
+What a compute shader makes, such as the pose of a character, is copied back from the GPU without waiting for it, so it is a frame or two late.
 
 ## What does not work yet
 
-- Geometry that the GPU makes: skinning in compute shaders, indirect draws, and several instances in one draw.
+- Indirect draws, and several instances in one draw.
 - Characters that a vertex shader bends stand in their rest pose.
-- A display that is drawn with an image of its own and shown together with the scene by a single draw is covered by the picture.
+- A display that has an image of its own, and comes to the screen together with the scene in a single draw, is covered by the picture.
 - PC emulators such as LDPlayer. Their Vulkan driver cannot call into a library for ARM, so the app leaves the layer off there. Games on them
   are traced when they use OpenGL ES.
 
