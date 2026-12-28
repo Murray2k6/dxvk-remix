@@ -75,6 +75,7 @@ if far(part(traced, 140, 60, 310, 100), part(read('bent'), 140, 60, 310, 100)) <
 if far(part(read('traced-shown'), 620, 100, 640, 260), part(traced, 620, 100, 640, 260)) < 5: bad.append('there is no menu button')
 print('Vulkan game: traced in 12 ways, with its display and the menu' if not bad else 'Vulkan game WRONG: ' + ', '.join(bad)); sys.exit(bool(bad))
 PY
+"$build/particles_test"
 rm -rf "$out/usd"; mkdir -p "$out/usd"; "$build/usd_test" "$(cd "$(dirname "$0")/usd" && pwd)" "$(cd "$out/usd" && pwd)"
 "$build/gles_demo" textures 24 "$out/textures-raster.ppm"
 REMIX_MOBILE_CONF="$out/remix_mobile.conf" LD_PRELOAD="$build/libRemixPlusMobilePreload.so" "$build/gles_demo" textures 24 "$out/textures-traced.ppm"
@@ -135,12 +136,13 @@ menu "3 tap 0.985 0.4; 14 down 0.6 0.8; 15 move 0.6 0.5; 16 up 0.6 0.5; 18 tap 0
 menu "3 tap 0.015 0.4; 14 down 0.10 0.06; 15 move 0.3 0.07; 16 move 0.60 0.07; 17 up 0.60 0.07" "right, 0.38"
 # A block world that the game draws around a point near the player. Without the setting from games/, the ground is somewhere else.
 "$build/gles_demo" blocks 24 "$out/blocks-raster.ppm"
+white="rtx.fallbackLightDirection = -0.2, -1, 0.4\nrtx.fallbackLightRadiance = 1.6, 1.8, 2\nmobile.skyZenith = 0.20, 0.35, 0.65\nmobile.skyHorizon = 0.55, 0.62, 0.70\n"   # the colors tell the blocks apart
 for on in "" "mobile.movingOrigin = False"; do
-  printf "rtx.resolutionScale = 1\nmobile.syncPresent = True\nmobile.autoResolution = 0\n$on\n" > "$out/blocks.conf"
+  printf "rtx.resolutionScale = 1\nmobile.syncPresent = True\nmobile.autoResolution = 0\n$white$on\n" > "$out/blocks.conf"
   REMIX_MOBILE_GAME=com.candyrufusgames.survivalcraft2trial.remixplus REMIX_MOBILE_CONF="$out/blocks.conf" LD_PRELOAD="$build/libRemixPlusMobilePreload.so" "$build/gles_demo" blocks 24 "$out/blocks-traced${on:+-off}.ppm"
 done
 # Each block of the sheet has a name of its own that stays the same, so one of them can be left out. This one is the dirt.
-printf "rtx.resolutionScale = 1\nmobile.syncPresent = True\nmobile.autoResolution = 0\nmobile.logDraws = True\nrtx.ignoreTextures = 0xCDF88086C6E015E5\n" > "$out/blocks.conf"
+printf "rtx.resolutionScale = 1\nmobile.syncPresent = True\nmobile.autoResolution = 0\n${white}mobile.logDraws = True\nrtx.ignoreTextures = 0xCDF88086C6E015E5\n" > "$out/blocks.conf"
 REMIX_MOBILE_GAME=com.candyrufusgames.survivalcraft2trial.remixplus REMIX_MOBILE_CONF="$out/blocks.conf" LD_PRELOAD="$build/libRemixPlusMobilePreload.so" "$build/gles_demo" blocks 40 "$out/blocks-traced-tag.ppm" 2> "$out/blocks.txt"
 [ "$(grep -c 'of a sheet' "$out/blocks.txt")" = 3 ]
 python3 - "$out/blocks-raster.ppm" "$out/blocks-traced.ppm" "$out/blocks-traced-off.ppm" "$out/blocks-traced-tag.ppm" <<'PY'
@@ -171,7 +173,7 @@ off = max(abs(x - y) for x, y in zip(a, b)); print(f'{sys.argv[1]} through a tra
 PY
 done
 # An emulator's core: loaded late, drawn into an image, with a matrix whose name says nothing, a sky dome before the world, and holes marked by a color.
-{ sed 's/ *#.*//' games/com.retroarch*.conf; cat "$out/translated.conf"; } > "$out/core.conf"
+{ sed 's/ *#.*//' games/com.retroarch*.conf; cat "$out/translated.conf"; printf "$white"; } > "$out/core.conf"
 core() { REMIX_MOBILE_LATE_LIBRARY=late_scene REMIX_MOBILE_CONF="$out/core.conf" LD_PRELOAD="$2" "$build/late_core" "$build/liblate_scene.so" 24 "$out/core-$1.ppm"; }
 core game ""; core phone "$build/libRemixPlusMobilePreload.so"; REMIX_MOBILE_TRANSLATED=1 core emulator "$build/libRemixPlusMobilePreload.so" 2> "$out/core.txt"; grep "just loaded" "$out/core.txt"
 # A core has settings of its own next to the shared ones. Here they switch ray tracing off for this core alone.
@@ -187,8 +189,8 @@ print(f'cores: {far(some, plain):.1f} of 255 away with settings of its own, {far
 PY
 # The menu saves to the file of the core.
 printf "rtx.resolutionScale = 0.5\nmobile.autoResolution = 0\nmobile.menuButton = right, 0.38\n" > "$out/cores/remix_mobile.conf"; cp "$out/cores/remix_mobile.conf" "$out/cores/before.conf"
-REMIX_DEMO_PACE=25 REMIX_DEMO_TOUCH="3 tap 0.985 0.4; 16 tap 0.94 0.79; 24 tap 0.85 0.91" REMIX_MOBILE_CONF="$out/cores/remix_mobile.conf" LD_PRELOAD="$build/libRemixPlusMobilePreload.so $out/cores/other_libretro_android.so" "$build/gles_demo" mvp 34 "$out/menu.ppm" > /dev/null 2>&1
-cmp "$out/cores/remix_mobile.conf" "$out/cores/before.conf"; grep -q "mobile.fullDetail = False" "$out/cores/remix_mobile.other.conf"
+REMIX_DEMO_PACE=25 REMIX_DEMO_TOUCH="3 tap 0.985 0.4; 16 tap 0.57 0.48; 24 tap 0.85 0.91" REMIX_MOBILE_CONF="$out/cores/remix_mobile.conf" LD_PRELOAD="$build/libRemixPlusMobilePreload.so $out/cores/other_libretro_android.so" "$build/gles_demo" mvp 34 "$out/menu.ppm" > /dev/null 2>&1
+cmp "$out/cores/remix_mobile.conf" "$out/cores/before.conf"; grep -q "rtx.resolutionScale = 0.25" "$out/cores/remix_mobile.other.conf"
 { cat "$out/core.conf"; echo "mobile.otherCameras = True"; } > "$out/cameras.conf"; sed -i "s/^mobile.matrix.find.*//" "$out/cameras.conf"
 LATE_CAMERAS=1 REMIX_MOBILE_CONF="$out/cameras.conf" LD_PRELOAD="$build/libRemixPlusMobilePreload.so" "$build/late_core" "$build/liblate_scene.so" 24 "$out/core-cameras.ppm"
 # A GPU that never comes back from a frame: the game goes on, and the next starts know about it. After two such runs, ray tracing starts switched off.
@@ -206,15 +208,17 @@ other = sum(abs(a - b) > 8 for a, b in zip(third, game)) / len(game)
 print(f'stuck GPU: the game goes on, and the third start shows it without ray tracing ({other:.1%} of the picture is other, the menu button)'); sys.exit(other > 0.02)
 PY
 # The upscalers at half of the resolution, against the full one: OpenGL ES with and without ray tracing hardware, and on a GPU that has too few storage images for GSR 2.
-upscaled() { { grep -v resolutionScale "$out/translated.conf"; echo "rtx.resolutionScale = $2"; echo "mobile.upscaler = $3"; } > "$out/up.conf"; REMIX_MOBILE_CONF="$out/up.conf" LD_PRELOAD="$build/libRemixPlusMobilePreload.so" "$build/gles_demo" shapes 40 "$out/up-$1.ppm" 2> "$out/up-$1.txt"; }
-upscaled full 1 0; upscaled gsr1 0.5 1; upscaled gsr2 0.5 2; export REMIX_MOBILE_SOFT=1; upscaled soft-full 1 0; upscaled soft-gsr2 0.5 2; export REMIX_MOBILE_SOFT=2; upscaled screen-gsr2 0.5 2; unset REMIX_MOBILE_SOFT
+upscaled() { { grep -v resolutionScale "$out/translated.conf"; printf "$white"; echo "rtx.resolutionScale = $2"; echo "mobile.upscaler = $3"; echo "mobile.fullDetail = ${4:-False}"; } > "$out/up.conf"; REMIX_MOBILE_CONF="$out/up.conf" LD_PRELOAD="$build/libRemixPlusMobilePreload.so" "$build/gles_demo" shapes 40 "$out/up-$1.ppm" 2> "$out/up-$1.txt"; }
+upscaled full 1 0; upscaled gsr1 0.5 1; upscaled gsr2 0.5 2; upscaled fine1 0.5 1 True; upscaled fine2 0.5 2 True; export REMIX_MOBILE_SOFT=1; upscaled soft-full 1 0; upscaled soft-gsr2 0.5 2; upscaled soft-fine2 0.5 2 True; export REMIX_MOBILE_SOFT=2; upscaled screen-gsr2 0.5 2; unset REMIX_MOBILE_SOFT
 grep -q "GSR 2 is ready" "$out/up-gsr2.txt"
 python3 - "$out" <<'PY'
 import math, sys
 def read(n): return open(f'{sys.argv[1]}/up-{n}.ppm', 'rb').read()[-640 * 360 * 3:]
 def close(a, b): a, b = read(a), read(b); return 10 * math.log10(65025 * len(a) / sum((x - y) ** 2 for x, y in zip(a, b)))
 found = [close('gsr1', 'full'), close('gsr2', 'full'), close('soft-gsr2', 'soft-full'), close('screen-gsr2', 'soft-full')]
-print('upscalers: GSR 1 %.1f dB, GSR 2 %.1f dB, GSR 2 without ray tracing hardware %.1f dB, GSR 1 in its place %.1f dB' % tuple(found)); sys.exit(not (found[0] > 27.5 and found[1] > 31 and found[2] > 31 and found[3] > 27))
+fine = [close('fine1', 'full'), close('fine2', 'full'), close('soft-fine2', 'soft-full')]
+print('upscalers: GSR 1 %.1f dB, GSR 2 %.1f dB, GSR 2 without ray tracing hardware %.1f dB, GSR 1 in its place %.1f dB' % tuple(found))
+print('upscalers with full detail: GSR 1 %.1f dB, GSR 2 %.1f dB, without ray tracing hardware %.1f dB' % tuple(fine)); sys.exit(not (found[0] > 27.5 and found[1] > 31 and found[2] > 31 and found[3] > 27 and fine[0] > 38 and fine[1] > 31.8 and fine[2] > 31.6))
 PY
 # A tap on the picture finds the texture there, also when the game shows its picture smaller and off the center: above the horizon, below it, and on the border.
 { sed 's/resolutionScale = 1/resolutionScale = 0.2/' "$out/core.conf"; echo "mobile.menuButton = right, 0.38"; } > "$out/pick.conf"
@@ -254,7 +258,8 @@ sys.exit(same > 6 or sky > 0.08 or pink > 50 or floor < 5 or other > 3)
 PY
 # The texture categories, each in a scene of its own, with and without the mark.
 gold=0x4A61621B73CE8529
-category() { name=$1; scene=$2; shift 2; { cat "$out/translated.conf"; for line in "$@"; do echo "$line"; done; } > "$out/category.conf"
+light=$white
+category() { name=$1; scene=$2; shift 2; { cat "$out/translated.conf"; printf "$light"; for line in "$@"; do echo "$line"; done; } > "$out/category.conf"
   REMIX_MOBILE_CONF="$out/category.conf" LD_PRELOAD="$build/libRemixPlusMobilePreload.so" "$build/category_demo" $scene 40 "$out/category-$name.ppm" 2> "$out/category-$name.txt"; }
 for scene in lightmap terrain ball culled light cutout tiles; do category $scene-off $scene "mobile.logDraws = True"; done
 category screen-off screen "mobile.logDraws = True"; picture=$(sed -n 's/.*picture \(0x[0-9A-F]*\).*/\1/p' "$out/category-screen-off.txt" | head -1)
@@ -285,6 +290,51 @@ a, b = read('screen-off'), read('screen-on'); need(far(a, b, 340, 130, 470, 260)
 a, b, c = read('moving-off'), read('moving-on'), read('moving-sharp'); need(far(a, b, 290, 225, 365, 270) > 2 * far(a, c, 290, 225, 365, 270) + 0.5, 'motion blur')
 need(far(read('ball-off'), read('water-on'), 0, 240, 600, 350) > 4, 'water'); need(far(read('tiles-off'), read('tiles-on'), 0, 230, 600, 350) > 1, 'hidden repetition'); need(far(read('light-off'), read('sparks-on'), 250, 150, 400, 300) > 0.3, 'particles')
 print('categories: ' + ('all of them act' if not bad else 'WRONG: ' + ', '.join(bad))); sys.exit(bool(bad))
+PY
+# An export opens in the RTX Remix Toolkit. Needs the official USD library.
+if python3 -c "import pxr" 2> /dev/null; then
+  rm -rf "$out/export"; mkdir -p "$out/export"; { cat "$out/translated.conf"; echo "mobile.gameLights = True"; echo "mobile.dataFolders = $(cd "$out/export" && pwd)"; } > "$out/export.conf"; echo "20 export" > "$out/export.script"
+  REMIX_TEST_SCRIPT="$out/export.script" REMIX_MOBILE_CONF="$out/export.conf" LD_PRELOAD="$build/libRemixPlusMobilePreload.so" "$build/category_demo" light 40 "$out/export.ppm" 2> "$out/export.txt"
+  python3 "$(dirname "$0")/toolkit_check.py" "$out"/export/rtx-remix/captures/*.usda
+fi
+# The rest of the desktop's settings, each against the picture without it.
+"$build/free_camera_test"
+ground=0x8CFFAB42C5B72798
+light=
+look() { name=$1; scene=$2; shift 2; category look-$name $scene "mobile.menu = False" "$@"; }
+look plain ball; look light light "mobile.gameLights = True"; look nolamps light "mobile.gameLights = True" "rtx.ignoreGamePointLights = True"
+look blur ball "rtx.dof.dofEnable = True" "rtx.dof.focusDistance = 0.4" "rtx.dof.focalLength = 200" "rtx.sceneScale = 0.01"
+look focus ball "rtx.dof.dofEnable = True" "rtx.dof.autoFocusEnable = True" "rtx.dof.focalLength = 200" "rtx.sceneScale = 0.01"
+look amber ball "rtx.tonemap.gradePreset = Olive Green"
+look under ball "rtx.underwater.enable = True" "rtx.underwater.surfaceHeight = 6" "rtx.underwater.unitsPerMeter = 1"
+look eye ball "rtx.eyeTextures = $gold"; look hand ball "rtx.viewModelTextures = $gold" "rtx.viewModel.enable = True"
+look player ball "rtx.playerModelTextures = $gold"; look shown ball "rtx.playerModelTextures = $gold" "rtx.playerModel.enableInPrimarySpace = True"
+look metal ball "rtx.legacyMaterial.metallicConstant = 0.9" "rtx.legacyMaterial.roughnessConstant = 0.1"
+look lines light "mobile.gameLights = True" "rtx.lights.enableDebugMode = True"
+look bounces ball "rtx.pathMaxBounces = 4"; look one ball "rtx.pathMaxBounces = 1"; look cache ball "rtx.pathMaxBounces = 1" "rtx.sharc.indirectFromCache = True"
+look normals ball "rtx.debugView.debugViewIdx = 16"; look several ball "rtx.debugView.composite.compositeViewIdx = 1"; look waveform ball "rtx.debugView.debugViewIdx = 200" "rtx.debugView.displayType = 3"
+look fog ball "rtx.volumetrics.enable = True" "rtx.volumetrics.transmittanceMeasurementDistanceMeters = 5"
+printf "30 report\n" > "$out/between.script"; { cat "$out/translated.conf"; echo "rtx.frameGenerationType = 2"; } > "$out/between.conf"
+REMIX_TEST_SCRIPT="$out/between.script" REMIX_MOBILE_CONF="$out/between.conf" LD_PRELOAD="$build/libRemixPlusMobilePreload.so" "$build/category_demo" moving 30 "$out/between.ppm" > "$out/between.txt" 2>&1
+python3 - "$out" <<'PY'
+import sys
+W = 640; bad = []
+def read(n): return open(f'{sys.argv[1]}/category-look-{n}.ppm', 'rb').read()[-W * 360 * 3:]
+def far(a, b, x0=0, y0=0, x1=W, y1=360): return sum(abs(p - q) for y in range(y0, y1) for p, q in zip(a[(y * W + x0) * 3:(y * W + x1) * 3], b[(y * W + x0) * 3:(y * W + x1) * 3])) / (3 * (x1 - x0) * (y1 - y0))
+def at(d, x, y): return d[(y * W + x) * 3:(y * W + x) * 3 + 3]
+def edge(d, y=190, xs=range(380, 400)): return max(abs(at(d, x + 1, y)[k] - at(d, x, y)[k]) for x in xs for k in range(3))
+def need(ok, what): bad.append(what) if not ok else None
+plain, light = read('plain'), read('light')
+need(edge(read('blur')) < 0.6 * edge(plain), 'depth of field'); need(edge(read('focus'), 145, range(310, 330)) > 2 * edge(read('blur'), 145, range(310, 330)), 'auto focus')
+need(at(read('amber'), 500, 30)[2] < 0.8 * at(plain, 500, 30)[2], 'color grade')
+need(far(read('under'), plain, 0, 240, 600, 350) > 8, 'under water'); need(far(read('eye'), plain, 250, 110, 390, 270) > 4, 'eyes')
+shadow = (150, 300); need(sum(at(plain, *shadow)) < 250 < sum(at(read('hand'), *shadow)), 'hands without a shadow'); need(sum(at(read('player'), 320, 190)) != 0 and far(read('player'), plain, 250, 120, 390, 260) > 15 and sum(at(read('player'), *shadow)) < 250, 'player model')
+need(far(read('shown'), plain) < 1, 'player model in the picture'); need(far(read('metal'), plain, 0, 240, 600, 350) > 10, 'materials of the game')
+need(far(read('nolamps'), light) > 5, 'lights of the game ignored'); need(0.02 < far(read('lines'), light) < 6, 'light debug view')
+bounces = read('bounces'); need(far(read('cache'), bounces) <= far(read('one'), bounces) + 0.3, 'light cache')
+n = at(read('normals'), 100, 340); need(max(abs(n[0] - 128), abs(n[1] - 255), abs(n[2] - 128)) < 12, 'debug view'); need(far(read('several'), plain) > 20, 'several debug views'); need(max(read('waveform')) > 250, 'waveform')
+need(far(read('fog'), plain) > 2, 'fog'); need('frames made in between' in open(f'{sys.argv[1]}/between.txt').read(), 'frame generation')
+print('settings of the desktop: ' + ('all of them act' if not bad else 'WRONG: ' + ', '.join(bad))); sys.exit(bool(bad))
 PY
 # A change of the resolution keeps the light that was collected, and the picture that is shown until the next one is ready.
 sharpness() { name=$1; from=$2; change=$3; shift 3; { grep -v resolutionScale "$out/translated.conf"; echo "rtx.resolutionScale = $from"; for line in "$@"; do echo "$line"; done; } > "$out/category.conf"
@@ -325,11 +375,40 @@ c = box(read('middle'), 420, 300, 580, 350); need(c[0] > 100 and c[0] > 2 * c[1]
 a, b = box(read('drawn-off'), 340, 130, 470, 200), box(read('drawn-on'), 340, 130, 470, 200); need(b[2] > 1.4 * a[2], 'a picture that the game draws')
 print('tags on a sheet: ' + ('each acts on its own picture' if not bad else 'WRONG: ' + ', '.join(bad))); sys.exit(bool(bad))
 PY
+# A tag from the menu goes to all pictures of a block: one tap on the ground, Ignore, Save.
+{ grep -v resolutionScale "$out/translated.conf"; printf "rtx.resolutionScale = 1\nmobile.blockTextures = 4\nmobile.menuButton = right, 0.38\nmobile.blocks = Floor 0 5, Other 7\n"; } > "$out/block.conf"
+n=2; for at in "0.985 0.38" "0.5725 0.335" "0.2 0.9" "0.9125 0.578" "0.826 0.905"; do printf "%d touch 0 $at\n%d touch 1 $at\n" $n $((n + 1)); n=$((n + 8)); done > "$out/block.script"
+REMIX_DEMO_SHEET=1 REMIX_TEST_SCRIPT="$out/block.script" REMIX_MOBILE_CONF="$out/block.conf" LD_PRELOAD="$build/libRemixPlusMobilePreload.so" "$build/category_demo" ball 48 "$out/block.ppm" 2> "$out/block.txt"
+grep -Eq "^rtx.ignoreTextures = (0xA6D5794FDD8008F9, $gold5|$gold5, 0xA6D5794FDD8008F9)$" "$out/block.conf"; echo "a tag from the menu: for the whole block"
+# Terrain on a solid surface has the terrain's own roughness and metal, and cuts nothing out of the draw.
+still="rtx.autoExposure.enabled = False"; sheet sheet-plain ball "$still"; sheet sheet-terrain ball "$still" "rtx.terrainTextures = $gold5"; sheet sheet-terrain-metal ball "$still" "rtx.terrainTextures = $gold5" "rtx.terrainBaker.material.properties.metallicConstant = 1" "rtx.terrainBaker.material.properties.roughnessConstant = 0.1"
+python3 - "$out" <<'PY'
+import sys
+def read(n): return open(f'{sys.argv[1]}/category-sheet-{n}.ppm', 'rb').read()[-640 * 360 * 3:]
+def far(a, b, x0, y0, x1, y1): return sum(abs(a[(y * 640 + x) * 3 + k] - b[(y * 640 + x) * 3 + k]) for y in range(y0, y1) for x in range(x0, x1) for k in range(3)) / (3 * (x1 - x0) * (y1 - y0))
+none, plain, metal = read('plain'), read('terrain'), read('terrain-metal')
+ball, ground = (270, 130, 370, 230), (460, 300, 580, 350); found = far(none, plain, *ball), far(none, metal, *ball), far(none, metal, *ground)
+print('terrain on a solid surface: changes by %.1f, as metal by %.1f, and the ground by %.1f' % found); sys.exit(not (found[0] < 8 and found[1] > 12 and found[2] < 6))
+PY
+# Particles rise from the ball that is tagged, in the colors of the preset, and with nothing tagged there are none. A block of a sheet can emit too.
+rise="rtx.particles.globalPreset"; for run in particles sheet-particles; do
+  if [ $run = particles ]; then ball5=0x4A61621B73CE8529; draw=category; else ball5=$gold5; draw=sheet; fi
+  $draw $run ball "rtx.particleEmitterTextures = $ball5" "$rise.spawnRatePerSecond = 2000" "$rise.initialVelocityFromNormal = 200" "$rise.minSpawnColor = 1, 0, 0, 1" "$rise.maxSpawnColor = 1, 0, 0, 1" "$rise.maxTargetColor = 1, 0, 0, 1" "$rise.minTargetColor = 1, 0, 0, 1"
+done
+category particles-off ball "rtx.particleEmitterTextures = 0x4A61621B73CE8529" "rtx.particles.enable = False"
+python3 - "$out" <<'PY'
+import sys
+def red(n):
+    d = open(f'{sys.argv[1]}/category-{n}.ppm', 'rb').read()[-640 * 360 * 3:]
+    return sum(d[(y * 640 + x) * 3] > 1.6 * d[(y * 640 + x) * 3 + 2] for y in range(20, 200) for x in range(60, 600) if not 235 < x < 405)
+found = red('particles'), red('sheet-particles'), red('particles-off')
+print('particles: %d pixels of them in the sky, %d from a block of a sheet, %d switched off' % found); sys.exit(not (found[0] > 150 and found[1] > 150 and found[2] < 20))
+PY
 # A quarter of the size, with and without the surfaces in full detail. Both are compared with the full size.
 for sky in 0 1 soft; do
 if [ $sky = soft ]; then export REMIX_MOBILE_SOFT=1; fi
 for run in "1 True" "0.25 False" "0.25 True"; do
-  set -- $run; printf "rtx.resolutionScale = $1\nmobile.fullDetail = $2\nmobile.syncPresent = True\nmobile.autoResolution = 0\nrtx.skyMode = ${sky#soft}\n" > "$out/detail.conf"
+  set -- $run; printf "rtx.resolutionScale = $1\nmobile.fullDetail = $2\nmobile.syncPresent = True\nmobile.autoResolution = 0\nrtx.skyMode = ${sky#soft}\n$white" > "$out/detail.conf"
   REMIX_MOBILE_CONF="$out/detail.conf" LD_PRELOAD="$build/libRemixPlusMobilePreload.so" "$build/gles_demo" textures 24 "$out/detail-$1-$2.ppm"
 done
 python3 - "$out/detail-1-True.ppm" "$out/detail-0.25-False.ppm" "$out/detail-0.25-True.ppm" <<'PY'

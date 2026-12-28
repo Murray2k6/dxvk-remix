@@ -1,0 +1,135 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#include "common.glsl"
+// Remix Plus SR, first pass: adds the samples of this frame to the picture that the frames before have built, in the size of the screen.
+// Each frame samples other places inside of its pixels. mobile/docs/Upscalers.md describes the method.
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(set = 0, binding = 5, std430) readonly buffer Output { uint pixels[]; };
+#ifdef SCREEN_BUFFER
+#define inNormal LAYER_NORMAL
+#define prevNormal LAYER_PREV_NORMAL
+#define inMotion LAYER_MOTION
+#else
+layout(set = 0, binding = 9,  rgba16f) uniform readonly image2D inNormal;
+layout(set = 0, binding = 10, rgba16f) uniform readonly image2D prevNormal;
+layout(set = 0, binding = 11, rgba16f) uniform readonly image2D inMotion;
+#endif
+vec4 normalAt(ivec2 p) { return imageLoad(inNormal, p); }
+vec4 normalBefore(ivec2 p) { return imageLoad(prevNormal, p); }
+vec4 motionAt(ivec2 p) { return imageLoad(inMotion, p); }
+#ifdef SCREEN_BUFFER                                                      // the collected picture is a real image
+#undef imageLoad
+#undef imageStore
+#endif
+layout(set = 1, binding = 0) uniform sampler2D before;                      // color, and how many samples are in it
+layout(set = 1, binding = 1, rgba16f) uniform writeonly image2D collected;
+layout(push_constant) uniform Settings { uint fresh; float sharpness; } settings;   // fresh: nothing of the frames before may be used
+
+ivec2 small() { return ivec2(F.detail.x != 0u ? F.detail.xy : F.size.xy); }
+vec3 sampleAt(ivec2 p) {
+  ivec2 size = small();
+  p = clamp(p, ivec2(0), size - 1);
+  vec3 c = unpackUnorm4x8(pixels[(F.detail.x != 0u ? F.detail.z : 0u) + uint(p.y * size.x + p.x)]).rgb;
+  return c * c;                                        // close to linear, so that averages of light and dark look right
+}
+
+// Catmull-Rom with five reads. The corners add next to nothing.
+vec4 sampleBefore(vec2 uv, vec2 size) {
+  vec2 p = uv * size, c = floor(p - 0.5) + 0.5, f = p - c;
+  vec2 w0 = f * (-0.5 + f * (1.0 - 0.5 * f)), w1 = 1.0 + f * f * (-2.5 + 1.5 * f), w2 = f * (0.5 + f * (2.0 - 1.5 * f)), w3 = f * f * (-0.5 + 0.5 * f);
+  vec2 w12 = w1 + w2, at12 = (c + w2 / w12) / size, at0 = (c - 1.0) / size, at3 = (c + 2.0) / size;
+  vec4 sum = textureLod(before, at12, 0.0) * w12.x * w12.y;
+  float w = w12.x * w12.y;
+  sum += textureLod(before, vec2(at0.x, at12.y), 0.0) * w0.x * w12.y + textureLod(before, vec2(at3.x, at12.y), 0.0) * w3.x * w12.y;
+  sum += textureLod(before, vec2(at12.x, at0.y), 0.0) * w12.x * w0.y + textureLod(before, vec2(at12.x, at3.y), 0.0) * w12.x * w3.y;
+  w += (w0.x + w3.x) * w12.y + w12.x * (w0.y + w3.y);
+  return max(sum / w, vec4(0.0));
+}
+
+void main() {
+  ivec2 p = ivec2(gl_GlobalInvocationID.xy), size = ivec2(F.large.xy), low = small(), traced = ivec2(F.size.xy);
+  if (any(greaterThanEqual(p, size))) return;
+  vec2 uv = (vec2(p) + 0.5) / vec2(size), at = uv * vec2(low) + F.jitter.xy - 0.5;   // in samples of this frame
+  ivec2 near = ivec2(round(at));
+
+  // The samples around this place.
+  vec3 c[9];
+  vec3 lowest = vec3(1e9), highest = vec3(0.0), mean = vec3(0.0), square = vec3(0.0);
+  for (int i = 0; i < 9; ++i) {
+    c[i] = sampleAt(near + ivec2(i % 3, i / 3) - 1);
+    lowest = min(lowest, c[i]);
+    highest = max(highest, c[i]);
+    mean += c[i];
+    square += c[i] * c[i];
+  }
+  mean /= 9.0;
+  vec3 spread = sqrt(max(square / 9.0 - mean * mean, vec3(0.0)));
+
+  // Along an edge, samples farther away still belong to this place. Across it, only the nearest do.
+  float l[9];
+  for (int i = 0; i < 9; ++i) l[i] = sqrt(luminance(c[i]));
+  vec2 slope = vec2(l[2] + 2.0 * l[5] + l[8] - l[0] - 2.0 * l[3] - l[6], l[6] + 2.0 * l[7] + l[8] - l[0] - 2.0 * l[1] - l[2]);
+  float steep = length(slope), edge = clamp(steep * 1.5, 0.0, 1.0);
+  vec2 across = steep > 1e-4 ? slope / steep : vec2(1.0, 0.0);
+  vec3 fill = vec3(0.0);
+  float total = 0.0;
+  for (int i = 0; i < 9; ++i) {
+    vec2 o = vec2(near + ivec2(i % 3, i / 3) - 1) - at;
+    float a = dot(o, across), b = dot(o, vec2(-across.y, across.x)), w = exp(-(a * a * mix(2.2, 3.6, edge) + b * b * mix(2.2, 0.9, edge)));
+    fill += c[i] * w;
+    total += w;
+  }
+  fill /= total;
+
+  // How this spot has moved. Of the four traced pixels around it, the nearest surface counts, so that its edge moves with it.
+  vec2 where = uv * vec2(traced) - 0.5;
+  ivec2 corner = ivec2(floor(where)), from = clamp(ivec2(round(where)), ivec2(0), traced - 1);
+  float nearest = 1e30;
+  for (int i = 0; i < 4; ++i) {
+    ivec2 q = clamp(corner + ivec2(i & 1, i >> 1), ivec2(0), traced - 1);
+    float z = normalAt(q).w;
+    if (z > 0.0 && z < nearest) {
+      nearest = z;
+      from = q;
+    }
+  }
+  vec2 then = uv;
+  float depthThen = 0.0;
+  if (nearest < 1e30) {
+    vec4 m = motionAt(from);
+    then = uv + m.xy / vec2(traced);
+    depthThen = m.z;
+  } else {                                             // the sky only moves when the camera turns
+    vec4 clip = F.prevViewProj * vec4(mat3(F.camToWorld) * viewRay(uv), 0.0);
+    then = clip.w > 0.0 ? clip.xy / clip.w * vec2(0.5, -0.5) + 0.5 : vec2(-1.0);
+  }
+
+  // The kernel in pixels of the screen: a sample that lies in the middle of this pixel counts fully.
+  vec2 off = (vec2(near) - at) * vec2(size) / vec2(low);
+  float now = max(exp(-2.4 * dot(off, off)), 0.004);
+  bool known = settings.fresh == 0u && F.before.x == 0u && all(greaterThan(then, vec2(0.0))) && all(lessThan(then, vec2(1.0)));
+  if (known && depthThen > 0.0) {                      // something else was there: it has just come into view
+    ivec2 q = ivec2(floor(then * vec2(traced) - 0.5));
+    known = false;
+    for (int i = 0; i < 4 && !known; ++i) {
+      float z = normalBefore(clamp(q + ivec2(i & 1, i >> 1), ivec2(0), traced - 1)).w;
+      known = z > 0.0 && abs(z - depthThen) < 0.06 * depthThen;
+    }
+  }
+  if (!known) {
+    imageStore(collected, p, vec4(fill, 0.12));
+    return;
+  }
+  vec4 old = sampleBefore(then, vec2(size));
+  float moves = length((then - uv) * vec2(size));
+  // What was collected has to fit to what is there now. It may be a little brighter or darker than every sample, because it knows more places.
+  // The more of it there is while nothing moves, the more it is trusted.
+  float trust = clamp(old.a / 6.0, 0.0, 1.0) * clamp(1.0 - moves * 0.5, 0.0, 1.0);
+  vec3 room = spread * mix(0.4, 3.0, trust) + 0.02 * trust, kept = clamp(old.rgb, max(lowest - room, vec3(0.0)), highest + room);
+  float changed = clamp(length(kept - old.rgb) / (luminance(mean) + 0.02) * 1.5, 0.0, 1.0);
+  float count = old.a * (1.0 - 0.85 * changed);
+  // Many samples already know the edge, so the raw sample adds more detail than the filtered one.
+  vec3 add = mix(fill, c[4], clamp(count, 0.0, 1.0));
+  count = min(count, moves < 0.05 ? 24.0 : 10.0);
+  imageStore(collected, p, vec4((kept * count + add * now) / (count + now), count + now));
+}

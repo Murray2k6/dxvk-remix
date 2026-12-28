@@ -2,8 +2,10 @@
 #extension GL_GOOGLE_include_directive : require
 #include "common.glsl"
 // Gives Snapdragon GSR 2 what it needs of a traced frame: the color with its exposure, how far each spot has moved, and the depth.
+// The color comes from the picture in full detail when there is one. Motion and depth always have the traced size.
 layout(local_size_x = 8, local_size_y = 8) in;
 layout(constant_id = 0) const int FROM_PONG = 0;
+layout(set = 0, binding = 5, std430) readonly buffer Output { uint pixels[]; };
 layout(set = 0, binding = 7,  rgba8)   uniform readonly image2D inAlbedo;
 layout(set = 0, binding = 8,  rgba16f) uniform readonly image2D inBase;
 layout(set = 0, binding = 9,  rgba16f) uniform readonly image2D inNormal;
@@ -14,14 +16,32 @@ layout(set = 1, binding = 14, rgba16f) uniform writeonly image2D outColor;
 layout(set = 1, binding = 15, rgba32f) uniform writeonly image2D outMotionDepth;
 
 void main() {
-  ivec2 p = ivec2(gl_GlobalInvocationID.xy);
-  if (any(greaterThanEqual(p, ivec2(F.size.xy)))) return;
-  vec3 c = imageLoad(inBase, p).rgb;
-  if ((F.counts.w & FLAG_NUMOS) == 0u) {               // the Numos sky has already put everything into the base image
-    vec3 a = imageLoad(inAlbedo, p).rgb;
-    c += (FROM_PONG != 0 ? imageLoad(pong, p).rgb : imageLoad(ping, p).rgb) * a * a;
+  ivec2 to = ivec2(gl_GlobalInvocationID.xy), p = to;
+  bool detailed = F.detail.x != 0u;
+  if (any(greaterThanEqual(p, ivec2(detailed ? F.detail.xy : F.size.xy)))) return;
+  if (detailed) {
+    imageStore(outColor, to, vec4(unpackUnorm4x8(pixels[F.detail.z + uint(p.y) * F.detail.x + uint(p.x)]).rgb, 1.0));
+    // Of the four traced pixels around this one, the nearest surface counts, so that its edge moves with it.
+    vec2 low = (vec2(p) + 0.5 - F.jitter.xy) / vec2(F.detail.xy) * vec2(F.size.xy) - 0.5;
+    ivec2 corner = ivec2(floor(low));
+    float nearest = 1e30;
+    p = clamp(ivec2(round(low)), ivec2(0), ivec2(F.size.xy) - 1);
+    for (int k = 0; k < 4; ++k) {
+      ivec2 q = clamp(corner + ivec2(k & 1, k >> 1), ivec2(0), ivec2(F.size.xy) - 1);
+      float z = imageLoad(inNormal, q).w;
+      if (z > 0.0 && z < nearest) {
+        nearest = z;
+        p = q;
+      }
+    }
+  } else {
+    vec3 c = imageLoad(inBase, p).rgb;
+    if ((F.counts.w & FLAG_NUMOS) == 0u) {             // the Numos sky has already put everything into the base image
+      vec3 a = imageLoad(inAlbedo, p).rgb;
+      c += (FROM_PONG != 0 ? imageLoad(pong, p).rgb : imageLoad(ping, p).rgb) * a * a;
+    }
+    imageStore(outColor, to, vec4(min(c * F.params.x, vec3(1000.0)), 1.0));
   }
-  imageStore(outColor, p, vec4(min(c * F.params.x, vec3(1000.0)), 1.0));
 
   float z = imageLoad(inNormal, p).w, depth = 1.0;
   vec2 moved = vec2(0.0);                              // to where this spot was, in pixels
@@ -35,5 +55,5 @@ void main() {
     if (before.w > 0.0) moved = (before.xy / before.w * vec2(0.5, -0.5) + 0.5) * vec2(F.size.xy) - (vec2(p) + 0.5);
   }
   vec2 motion = clamp(-moved * 2.0 / vec2(F.size.xy), vec2(-1.9), vec2(1.9));
-  imageStore(outMotionDepth, p, vec4(motion * 0.2495 + 32767.0 / 65535.0, depth, 0.0));
+  imageStore(outMotionDepth, to, vec4(motion * 0.2495 + 32767.0 / 65535.0, depth, 0.0));
 }

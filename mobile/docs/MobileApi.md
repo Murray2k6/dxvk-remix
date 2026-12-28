@@ -37,7 +37,7 @@ Link `libRemixPlusMobile.so`, or `dlopen` it and resolve `remixapi_InitializeLib
 | `remixapi_mobile_GetStats` | Counts, memory, GPU and CPU time, the size that is traced, and the state of the Numos sky. |
 | `remixapi_mobile_Capture`, `remixapi_mobile_GetCapture` | Save the next frame's scene as USD, and tell how it went and where it is. Returns `ALREADY_EXISTS` while one is being written. |
 | `remixapi_mobile_GetMods` | The Remix mods that were found, what they replace, and what is wrong with them. |
-| `remixapi_mobile_MenuTouch` | Hands a touch to the wrapper's menu. The wrapper reads Android's touches itself; this is for tests and unusual hosts. |
+| `remixapi_mobile_MenuTouch` | Hands a touch to the wrapper's menu. The low 8 bits of the action are its kind, and the bits above are the number of the finger, from 0 to 31. The wrapper reads Android's touches itself; this is for tests and unusual hosts. |
 
 `Present` starts a frame and returns, so `GetFrame` is one frame behind. `mobile.syncPresent = True` waits for the GPU instead.
 
@@ -74,7 +74,7 @@ The ray tracing shaders are built in the background, from the first `Present` on
 
 Everything else is skipped and shows up in `TakeIgnoredStructs`. Of the base material, normal and tangent textures and sprite sheets are ignored. Mods can bring normal textures.
 
-Instance categories with an effect: `SKY`, `IGNORE`, `HIDDEN`, `WORLD_UI` (shows its own colors), `PARTICLE`, `BEAM`, the decals, `THIRD_PERSON_PLAYER_MODEL`, `THIRD_PERSON_PLAYER_BODY`, `ALPHA_BLEND_TO_CUTOUT`, `IGNORE_BAKED_LIGHTING`, `IGNORE_ALPHA_CHANNEL`, `TERRAIN`, `ANIMATED_WATER`, `HAIR_CARDS`, `HEX_TILING`, `IGNORE_MOTION_BLUR`, `IGNORE_OPACITY_MICROMAP`. [TextureTags.md](TextureTags.md) says what they do, together with the texture sets for games.
+Instance categories with an effect: `SKY`, `IGNORE`, `HIDDEN`, `WORLD_UI` (shows its own colors), `PARTICLE`, `BEAM`, the decals, `THIRD_PERSON_PLAYER_MODEL`, `THIRD_PERSON_PLAYER_BODY`, `PARTICLE_EMITTER` (see [Particles.md](Particles.md)), `ALPHA_BLEND_TO_CUTOUT`, `IGNORE_BAKED_LIGHTING`, `IGNORE_ALPHA_CHANNEL`, `TERRAIN`, `ANIMATED_WATER`, `HAIR_CARDS`, `HEX_TILING`, `IGNORE_MOTION_BLUR`, `IGNORE_OPACITY_MICROMAP`. [TextureTags.md](TextureTags.md) says what they do, together with the texture sets for games.
 
 ## Errors
 

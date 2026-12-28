@@ -246,6 +246,8 @@ RPM_VK(void, DestroySwapchainKHR, VkDevice h, VkSwapchainKHR s, const VkAllocati
   d.n.DestroySwapchainKHR(h, s, a);
 }
 RPM_VK(VkResult, QueuePresentKHR, VkQueue q, const VkPresentInfoKHR* i) {
+  static rpm::FrameLimiter limiter;
+  limiter.wait(rpm::pacing().frameRateLimit);
   RPM_DEVICE(q); Swapchain* s = i->swapchainCount ? find(d.swapchains, i->pSwapchains[0]) : nullptr; VkSemaphore done = VK_NULL_HANDLE;
   if (s && i->pImageIndices[0] < s->images.size()) {
     mirror::Menu menu; g_reader.run([&] {

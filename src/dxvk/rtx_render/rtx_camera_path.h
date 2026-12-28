@@ -535,7 +535,9 @@ namespace dxvk::free_camera {
         return static_cast<size_t>(neighbor - path.keys.begin());
       }
     }
-    return static_cast<size_t>(path.keys.insert(next, key) - path.keys.begin());
+    // The insertion can move all keys, so the start is read afterwards.
+    const auto inserted = path.keys.insert(next, key);
+    return static_cast<size_t>(inserted - path.keys.begin());
   }
 
   // Returns the time for a new key: the given one, or a later one when a key is there already.

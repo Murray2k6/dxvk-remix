@@ -15,7 +15,7 @@ The four main tags are World, UI (`rtx.uiTextures`), Sky (`rtx.skyBoxTextures`) 
 | Hair Cards | `rtx.hairCardTextures` | Transparent strips become cutouts with two sides. |
 | Hide Texture Repetition | `rtx.hexTilingTextures` | Shows the texture in hexagonal cells, each from another place in it. |
 | Decal | `rtx.decalTextures` | Lies on the surface behind it. |
-| Terrain | `rtx.terrainTextures` | Blended layers of the ground are painted onto the layer below. |
+| Terrain | `rtx.terrainTextures` | Blended layers of the ground are painted onto the layer below. All of the terrain has the roughness and the metal of `rtx.terrainBaker.material.properties`. |
 | Water | `rtx.animatedWaterTextures` | Gets waves, and mirrors the scene. |
 | Anti-Culling | `rtx.antiCulling.antiCullingTextures` | Objects that the game stops drawing outside of the view stay in the scene, so that their shadows and reflections stay. |
 | Motion Blur Mask-Out | `rtx.postfx.motionBlurMaskOutTextures` | Stays sharp. Needs `rtx.postfx.enable` and `rtx.postfx.enableMotionBlur`. |
@@ -24,14 +24,24 @@ The four main tags are World, UI (`rtx.uiTextures`), Sky (`rtx.skyBoxTextures`) 
 | Glow | `rtx.glowTextures` | Bright parts emit light. |
 | Add Light to Textures | `rtx.lightConverter` | Puts a small light into the middle of the object. |
 | Player Model, Player Model Body | `rtx.playerModelTextures`, `rtx.playerModelBodyTextures` | Shows in shadows and reflections only. |
-| Particle Emitters | `rtx.particleEmitterTextures` | Particles rise from the surface. |
+| View Model | `rtx.viewModelTextures` | Hands and weapons, see [Look.md](Look.md). |
+| Eye | `rtx.eyeTextures` | Has the iris behind a clear lens, see [Look.md](Look.md). |
+| Particle Emitters | `rtx.particleEmitterTextures` | Particles rise from the surface. See [Particles.md](Particles.md). |
 | Smooth Normals | `rtx.smoothNormalsTextures` | Flat triangles are shaded as a round surface. |
 | Ignore Alpha Channel | `rtx.ignoreAlphaOnTextures` | Is solid. |
 | Ignore Baked Lighting | `rtx.ignoreBakedLightingTextures` | The colors of its vertices are ignored. |
 
 ## One draw with many textures
 
-Some games put all blocks on one sheet and draw a whole piece of the world at once. With `mobile.blockTextures`, each picture of the sheet has a name of its own. A picture with a tag is cut out of that draw, and gets an object of its own. The tag then acts on it alone.
+Some games put all blocks on one sheet and draw a whole piece of the world at once. With `mobile.blockTextures`, each picture of the sheet has a name of its own. A picture with a tag is cut out of that draw, and gets an object of its own. The tag then acts on it alone. Terrain cuts nothing out of a solid draw, because it only changes the material.
+
+Many blocks have more than one picture, such as grass with its top, its side and its bottom. `mobile.blocks` says which pictures belong together:
+
+```
+mobile.blocks = Grass 16 32 0, Sand 1, Wood 20 36 4
+```
+
+Each entry is a name and the numbers of the block's pictures, counted along the rows of the sheet from 0. A tag from the menu then goes to all pictures of the block, whichever side was tapped. The settings of an emulator's core can bring this list along (`games/core.<name>.conf`). Nothing is tagged by itself.
 
 ## UI in the scene
 

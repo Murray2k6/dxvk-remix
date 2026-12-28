@@ -4,6 +4,7 @@
 // Turns the picture of Snapdragon GSR 2 into the screen's colors, as compose.comp does for the traced size.
 layout(local_size_x = 8, local_size_y = 8) in;
 layout(set = 0, binding = 5, std430) buffer Output { uint pixels[]; };
+layout(set = 0, binding = 9,  rgba16f) uniform readonly image2D inNormal;
 layout(set = 0, binding = 11, rgba16f) uniform readonly image2D inMotion;
 layout(set = 1, binding = 1) uniform sampler2D traced;
 layout(set = 1, binding = 16) uniform sampler2D upscaled;
@@ -13,11 +14,17 @@ vec3 tracedColor(ivec2 p) { return texelFetch(traced, p, 0).rgb / F.params.x; }
 #include "finish.glsl"
 
 void main() {
-  ivec2 p = ivec2(gl_GlobalInvocationID.xy), size = ivec2(F.detail.xy);
+  ivec2 p = ivec2(gl_GlobalInvocationID.xy), size = ivec2(F.large.xy);
   if (any(greaterThanEqual(p, size))) return;
   vec2 at = (vec2(p) + 0.5) / vec2(size), middle = at * 2.0 - 1.0;
   vec3 c = texelFetch(upscaled, p, 0).rgb;
+  if (F.detail.x != 0u) {                              // the pass for full detail has already done the rest
+    pixels[F.large.z + uint(p.y * size.x + p.x)] = packUnorm4x8(vec4(clamp(c, 0.0, 1.0), 1.0));
+    return;
+  }
   if (F.lens.x > 0.0) { vec4 bent = lensSpread(middle) / vec4(F.size.xy, F.size.xy); c.r = textureLod(upscaled, bent.xy, 0.0).r; c.b = textureLod(upscaled, bent.zw, 0.0).b; }
-  c = motionBlur(max(c, vec3(0.0)) / F.params.x, clamp(ivec2(at * vec2(F.size.xy)), ivec2(0), ivec2(F.size.xy) - 1), float(size.y) / float(F.size.y));
-  pixels[F.detail.z + uint(p.y * size.x + p.x)] = packUnorm4x8(vec4(clamp(finish(c, middle, p), 0.0, 1.0), 1.0));
+  ivec2 q = clamp(ivec2(at * vec2(F.size.xy)), ivec2(0), ivec2(F.size.xy) - 1);
+  float finer = float(size.y) / float(F.size.y);
+  c = motionBlur(depthOfField(max(c, vec3(0.0)) / F.params.x, q, finer), q, finer);
+  pixels[F.large.z + uint(p.y * size.x + p.x)] = packUnorm4x8(vec4(clamp(finish(c, middle, p), 0.0, 1.0), 1.0));
 }

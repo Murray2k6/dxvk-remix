@@ -23,6 +23,7 @@
 #include <GLES3/gl32.h>
 #include <GLES2/gl2ext.h>
 #include "remix_mobile.h"
+#include "pacing.h"
 
 #include "mirror.h"
 #include "spirv_text.h"

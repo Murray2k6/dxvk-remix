@@ -30,18 +30,6 @@ vec3 sceneColor(ivec2 p) {
 }
 #define COLOR_AT sceneColor
 #include "finish.glsl"
-// Numbers as in Remix's debug view menu (debug_view_indices.h).
-bool debugView(ivec2 p, out vec3 c) {
-  vec4 n = imageLoad(inNormal, p), a = imageLoad(inAlbedo, p); vec3 light = FROM_PONG != 0 ? imageLoad(pong, p).rgb : imageLoad(ping, p).rgb; c = vec3(0.0);
-  if (F.modes.y == 16u) c = n.w > 0.0 ? n.xyz * 0.5 + 0.5 : vec3(0.0);
-  else if (F.modes.y == 21u) c = vec3(abs(imageLoad(inMotion, p).xy) / 16.0, 0.0);
-  else if (F.modes.y == 23u) c = a.rgb;
-  else if (F.modes.y == 100u) c = pow(imageLoad(inLight, p).rgb * F.params.x, vec3(1.0 / 2.2));
-  else if (F.modes.y == 120u) c = pow(light * F.params.x, vec3(1.0 / 2.2));
-  else if (F.modes.y == 271u) c = n.w > 0.0 ? vec3(fract(log2(n.w)), clamp(log2(n.w) / 16.0, 0.0, 1.0), 0.5) : vec3(0.0);
-  else return false;
-  return true;
-}
 
 void main() {
   ivec2 p = ivec2(gl_GlobalInvocationID.xy);
@@ -60,10 +48,9 @@ void main() {
     if (surface) atomicAdd(pixels[at + 2u], uint(middle * 1024.0));
     atomicAdd(pixels[at + 3u], uint(middle * 1024.0));
   }
-  c = motionBlur(c, p, 1.0);
+  c = motionBlur(depthOfField(c, p, 1.0), p, 1.0);
   vec2 middle = (vec2(p) + 0.5) / vec2(F.size.xy) * 2.0 - 1.0;
   if (F.lens.x > 0.0) { ivec2 last = ivec2(F.size.xy) - 1; vec4 bent = lensSpread(middle); c.r = sceneColor(clamp(ivec2(bent.xy), ivec2(0), last)).r; c.b = sceneColor(clamp(ivec2(bent.zw), ivec2(0), last)).b; }
   c = finish(c, middle, p);
-  vec3 view; if (F.modes.y != 0u && debugView(p, view)) c = view;
   pixels[p.y * int(F.size.x) + p.x] = packUnorm4x8(vec4(clamp(c, 0.0, 1.0), 1.0));
 }

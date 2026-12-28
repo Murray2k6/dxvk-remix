@@ -30,6 +30,65 @@ Entry format:
 
 ## 2026-12-27
 
+### Remix Plus Mobile 0.9.1: exports and mods no longer freeze the game, and the Toolkit opens the exports
+An export copied and wrote the whole scene in one frame, and a mod created all of its meshes at once. A phone stood still for that long.
+- The export runs on a thread in the background, and the menu counts its files. The game's own mesh stays until its replacement is complete. A new load of the mods does not wait for the one before it.
+- Exports have what the RTX Remix Toolkit reads: lights in files of their own, categories, `/remix_settings` and a thumbnail. Checked with the official USD library and the Toolkit's rules (`mobile/tests/toolkit_check.py`), not in the Toolkit itself.
+- Options (mobile): added `mobile.replacementMemoryMB` (512). What does not fit keeps the look of the game.
+- Measured on a desktop CPU: an export of 1.25 million triangles takes 0.5 ms from a frame at most, and a mod with 409 meshes and textures of 2048 texels 23 ms.
+
+### Remix Plus Mobile 0.9.1: Remix Plus SR, an upscaler of our own, and more visible path tracing
+- `mobile.upscaler = 3` is Remix Plus SR. It collects samples over several frames, reads textures as finely as in 2160 lines, and can make a picture of up to 2160 lines. `rtx.qualityDLSS` now sets the quality mode of it and of GSR 2.
+- Measured in a block game at 35%, against a picture in four times the size: 26.1 dB (GSR 2 25.9, GSR 1 25.6), and 25.35 dB while turning (25.2, 25.24). Not measured on a phone.
+- The looks Natural, Strong and Cinematic on the Quality page, and `mobile.materialsFromTextures` (0), which gives textures without maps shine and bumps.
+- The fallback light is a warm sun that stands lower, and the sky is a deeper blue. These defaults now differ from the desktop's: `rtx.fallbackLightDirection` -0.62, -0.62, 0.48, `rtx.fallbackLightRadiance` 4.6, 3.7, 2.5, `mobile.skyZenith` 0.13, 0.26, 0.55 and `mobile.skyHorizon` 0.42, 0.50, 0.62.
+- The noise filter collects 32 frames before it trusts a pixel alone (16 before), and evens out single pixels and faces that are hardly a pixel wide.
+- Options (mobile): added `mobile.superResolution.lines` (0) and `.sharpness` (0.7).
+- Docs: [Upscalers.md](../mobile/docs/Upscalers.md)
+
+### Remix Plus Mobile 0.9.1: replacements for the NVIDIA parts
+- **Light cache** (`rtx.sharc.indirectFromCache`, off) in place of SHaRC and NRC. In a block game, one bounce with it is 1.26 of 255 away from four bounces, and 2.44 without it. Needs ray tracing hardware.
+- **Frame generation** (`rtx.frameGenerationType`, off) shows one frame between two frames of the game, from the path tracer's motion. OpenGL ES games only.
+- `rtx.frameRateLimit` (0) and `rtx.reflexMode` (off on mobile, on on the desktop) pace the frames. Low latency is for OpenGL ES games only.
+- NVIDIA Aftermath does not run on phones. The report now has the step in which the GPU stopped, the time of each step, and the driver's own words about a fault.
+- The shader precompiler follows the desktop's rules and settings, with its wait screen and a cache for the next start.
+- Docs: [Look.md](../mobile/docs/Look.md), [ShaderCompiler.md](../mobile/docs/ShaderCompiler.md)
+
+### Remix Plus Mobile 0.9.1: the free camera
+The free camera of the desktop with touch controls: moving, lens, paths with keys, saved places and guides. Its math is the desktop's own headers.
+- Options (mobile): added `rtx.camera.enableFreeCamera` and the rest of `rtx.camera.*`, `rtx.freeCam.*`, `rtx.freeCameraSpeed`, `rtx.freeCameraTurningSpeed`, `rtx.freeCameraInvertY`, `rtx.shakeCamera` and the camera animation, with the desktop's defaults.
+- Docs: [FreeCamera.md](../mobile/docs/FreeCamera.md)
+
+### Remix Plus Mobile 0.9.1: light in the air, depth of field, water, materials, eyes, hands, grades and debug views
+More of the desktop's settings, all with its names. [Parity.md](../mobile/docs/Parity.md) lists every one of them: 638 of 1853 act on mobile.
+- Volumetric light (`rtx.volumetrics.enable`, off on mobile), dust (`rtx.dust.*`), soft particles, and all settings of the fallback light, also as a sphere with a cone.
+- Depth of field (`rtx.dof.*`), color grades (`rtx.tonemap.gradePreset`), the look under water (`rtx.underwater.*`), waves, `rtx.legacyMaterial.*`, `rtx.viewModel.*`, `rtx.playerModel.*`, `rtx.eye.*`, the light debug view (`rtx.lights.*`), and strength and switches for the lights of the game. All are off or neutral by default. `rtx.legacyMaterial.metallicConstant` starts at 0 (0.1 on the desktop).
+- New marks: View Model (`rtx.viewModelTextures`) and Eye (`rtx.eyeTextures`), only on mobile.
+- 100 of the desktop's debug views, with its display types, accumulation and composite views.
+- Docs: [Look.md](../mobile/docs/Look.md), [Volumetrics.md](../mobile/docs/Volumetrics.md), [DebugViews.md](../mobile/docs/DebugViews.md)
+
+### Fix: a new key on a free camera path could crash
+`insertKey` in `rtx_camera_path.h` read the start of the list in the same expression that made the list longer, and C++ does not say which comes first. The key's number was then wrong, or the program read freed memory.
+
+### Remix Plus Mobile 0.9.1: the particle system of Remix Plus
+Mobile had a small stand-in with five settings and at most 400 particles for each material, and its gravity pointed the wrong way. Now it is the desktop's system: life, size, color and rotation from birth to end, bursts, a cone, drag, turbulence, an attractor, collisions, trails, four ways to face the camera and sprite sheets.
+- Emitters are what the tag Particle Emitters marks, the category and `remixapi_InstanceInfoParticleSystemEXT` of the Remix API, and mods with a `ParticleSystemAPI`. Nothing emits by itself.
+- Each material's particles are one mesh now, in place of one object for each particle.
+- Options (mobile): added `rtx.particles.enable`, `.enableSpawning`, `.timeScale`, `.minScreenSize`, the discontinuity guard and all of `rtx.particles.globalPreset`, with the desktop's defaults. They only act on emitters, so no game changes. `globalPreset.gravityForce` below zero now pulls down, as on the desktop.
+- Measured on a desktop CPU: 10,000 particles with turbulence take 4 ms. Not measured on a phone.
+- Docs: [Particles.md](../mobile/docs/Particles.md)
+
+### Remix Plus Mobile 0.9.1: Snapdragon GSR no longer smears
+Both versions enlarged the traced picture itself, which is often a quarter of the screen's height or less. That is far more than they are made for, so textures looked painted. They now start from the surfaces in full detail, in two thirds of the screen's size and at least 540 lines.
+- Without time for that, the game's own picture gives the details, as in Automatic. "Full detail at low resolution" now counts for all upscalers.
+- Measured against the picture in full resolution, test scene `shapes` at 50%: GSR 1 39.6 dB (28.6 before), GSR 2 32.3 dB (31.5 before). In the Craft core at 810 lines and 35%, with the camera turning: 24.9 and 25.0 dB (23.6 and 23.5 before).
+- Docs: [Upscalers.md](../mobile/docs/Upscalers.md)
+
+### Remix Plus Mobile 0.9.1: tags go to the whole block
+A block often has several pictures, such as grass with its top, side and bottom. A tag only went to the side that was tapped.
+- Options (mobile): added `mobile.blocks` (empty), which names blocks and their pictures on the sheet. The Craft core brings its list along. The Textures page shows the block's name.
+- Terrain now shows on solid surfaces: it gives them `rtx.terrainBaker.material.properties.roughnessConstant` (0.7) and `.metallicConstant` (0.1), which the menu can change.
+
 ### Remix Plus Mobile 0.9.0: Snapdragon GSR 1 and 2 as upscalers
 The Quality page has a choice of upscalers. Automatic is what there was before. Qualcomm's Snapdragon Game Super Resolution comes in both versions: 1 enlarges and sharpens in one pass, and 2 collects details over several frames.
 - They work in OpenGL ES and Vulkan games, with and without ray tracing hardware, and with the Numos sky. GSR 1 stands in where a GPU cannot run GSR 2.

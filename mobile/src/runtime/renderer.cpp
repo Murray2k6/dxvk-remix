@@ -1,6 +1,7 @@
 #include "profile.h"
 #include "renderer.h"
 #include "recorder.h"
+#include "shader_build.h"
 #include <algorithm>
 #include <atomic>
 #include <cmath>
@@ -38,6 +39,9 @@ const uint32_t kDetailSpv[] = {
 const uint32_t kTraceTaggedSpv[] = {
 #include "pathtrace_tagged.comp.inc"
 };
+const uint32_t kDebugSpv[] = {
+#include "debug_tagged.comp.inc"
+};
 const uint32_t kDetailTaggedSpv[] = {
 #include "detail_tagged.comp.inc"
 };
@@ -63,6 +67,9 @@ const uint32_t kDetailSoftSpv[] = {
 const uint32_t kTraceTaggedSoftSpv[] = {
 #include "pathtrace_tagged.soft.inc"
 };
+const uint32_t kDebugSoftSpv[] = {
+#include "debug_tagged.soft.inc"
+};
 const uint32_t kDetailTaggedSoftSpv[] = {
 #include "detail_tagged.soft.inc"
 };
@@ -86,6 +93,9 @@ const uint32_t kDetailScreenSpv[] = {
 };
 const uint32_t kTraceTaggedScreenSpv[] = {
 #include "pathtrace_tagged.screen.inc"
+};
+const uint32_t kDebugScreenSpv[] = {
+#include "debug_tagged.screen.inc"
 };
 const uint32_t kDetailTaggedScreenSpv[] = {
 #include "detail_tagged.screen.inc"
@@ -264,10 +274,20 @@ bool Renderer::createBuffer(VkDeviceSize size, VkBufferUsageFlags usage, MemKind
   b.map = b.mem.map;
   VkBufferDeviceAddressInfo ai{ VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO, nullptr, b.handle };
   if (!m_soft) b.address = m_bufferAddress(m_dev, &ai);
+  if (b.address && m_faultInfo) {
+    m_addresses[b.address] = { b.size, 0, usage };
+  }
   out = b;
   return true;
 }
-void Renderer::destroyBuffer(Buffer& b) { if (b.handle) vkDestroyBuffer(m_dev, b.handle, nullptr); release(b.mem); b = {}; }
+void Renderer::destroyBuffer(Buffer& b) {
+  if (auto held = m_addresses.find(b.address); b.address && held != m_addresses.end()) {
+    held->second.freed = m_next;                                      // a late read of it can still be told
+  }
+  if (b.handle) vkDestroyBuffer(m_dev, b.handle, nullptr);
+  release(b.mem);
+  b = {};
+}
 bool Renderer::reserve(Buffer& b, VkDeviceSize size, VkBufferUsageFlags usage, MemKind kind, VkDeviceSize alignment) {
   if (b.handle && b.size >= size) return true;
   destroyBuffer(b);
@@ -296,6 +316,14 @@ void Renderer::destroyImage(Image& i) {
 }
 
 // ---------------------------------------------------------------- startup
+
+static bool hasExtension(VkPhysicalDevice device, const char* name) {
+  uint32_t n = 0;
+  vkEnumerateDeviceExtensionProperties(device, nullptr, &n, nullptr);
+  std::vector<VkExtensionProperties> all(n);
+  vkEnumerateDeviceExtensionProperties(device, nullptr, &n, all.data());
+  return std::any_of(all.begin(), all.end(), [&](const VkExtensionProperties& e) { return !std::strcmp(e.extensionName, name); });
+}
 
 bool Renderer::init(std::string& error) {
   DeviceInfo info;
@@ -335,8 +363,23 @@ bool Renderer::init(std::string& error) {
   } else { f.as.accelerationStructure = VK_TRUE; f.rq.rayQuery = VK_TRUE; }
   float priority = 0.5f;
   VkDeviceQueueCreateInfo qi{ VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO, nullptr, 0, m_family, 1, &priority };
-  VkDeviceCreateInfo di{ VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, &f.core, 0, 1, &qi, 0, nullptr, uint32_t(std::size(kExtensions)), kExtensions, nullptr };
-  if (m_soft) { di.enabledExtensionCount = 0; di.ppEnabledExtensionNames = nullptr; }
+  std::vector<const char*> extensions;
+  if (!m_soft) {
+    extensions.assign(std::begin(kExtensions), std::end(kExtensions));
+  }
+  // Drivers with this say after a crash of the GPU what went wrong.
+  VkPhysicalDeviceFaultFeaturesEXT fault{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FAULT_FEATURES_EXT };
+  if (v12 && hasExtension(m_phys, VK_EXT_DEVICE_FAULT_EXTENSION_NAME)) {
+    VkPhysicalDeviceFeatures2 asked{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &fault, {} };
+    vkGetPhysicalDeviceFeatures2(m_phys, &asked);
+    if (fault.deviceFault) {
+      extensions.push_back(VK_EXT_DEVICE_FAULT_EXTENSION_NAME);
+      fault.deviceFaultVendorBinary = VK_FALSE;
+      fault.pNext = f.core.pNext;
+      f.core.pNext = &fault;
+    }
+  }
+  VkDeviceCreateInfo di{ VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, &f.core, 0, 1, &qi, 0, nullptr, uint32_t(extensions.size()), extensions.data(), nullptr };
   if (!v12) { di.pNext = nullptr; di.pEnabledFeatures = &f.core.features; }
   if (!check(vkCreateDevice(m_phys, &di, nullptr, &m_dev), "vkCreateDevice")) { error = m_error; shutdown(); return false; }
   vkGetDeviceQueue(m_dev, m_family, 0, &m_queue);
@@ -345,6 +388,9 @@ bool Renderer::init(std::string& error) {
   RPM_LOAD(m_asSizes, vkGetAccelerationStructureBuildSizesKHR); RPM_LOAD(m_buildAS, vkCmdBuildAccelerationStructuresKHR);
   RPM_LOAD(m_bufferAddress, vkGetBufferDeviceAddress);
   RPM_LOAD(m_asAddress, vkGetAccelerationStructureDeviceAddressKHR);
+  if (fault.deviceFault) {
+    RPM_LOAD(m_faultInfo, vkGetDeviceFaultInfoEXT);
+  }
 #undef RPM_LOAD
   VkCommandPoolCreateInfo pi{ VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO, nullptr, VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT, m_family };
   bool ok = check(vkCreateCommandPool(m_dev, &pi, nullptr, &m_cmdPool), "vkCreateCommandPool");
@@ -353,8 +399,9 @@ bool Renderer::init(std::string& error) {
   VkFenceCreateInfo fi{ VK_STRUCTURE_TYPE_FENCE_CREATE_INFO, nullptr, 0 };
   ok = ok && check(vkCreateFence(m_dev, &fi, nullptr, &m_fence), "vkCreateFence");
   if (ok && m_props.limits.timestampComputeAndGraphics) {
-    VkQueryPoolCreateInfo q{ VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO, nullptr, 0, VK_QUERY_TYPE_TIMESTAMP, 2, 0 };
+    VkQueryPoolCreateInfo q{ VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO, nullptr, 0, VK_QUERY_TYPE_TIMESTAMP, 2 + kMostSteps, 0 };
     vkCreateQueryPool(m_dev, &q, nullptr, &m_queries);
+    recorder::askGpu([this] { return stepOnGpu(); });
   }
   if (!ok || !createLayouts()) { error = m_error; shutdown(); return false; }
   for (Image* i : { &m_environment, &m_cloudShadow }) if (!createImage(kSkyMapSize, kSkyMapSize, 1, VK_FORMAT_R16G16B16A16_SFLOAT, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, *i)) { error = m_error; shutdown(); return false; }
@@ -379,7 +426,8 @@ bool Renderer::createLayouts() {
   add(0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1); if (!m_soft) add(1, VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, 1);
   for (uint32_t i = 2; i <= 5; ++i) if (!m_soft || i != 4) add(i, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1);
   if (m_images) for (uint32_t i = 6; i <= 15; ++i) add(i, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1); else add(6, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1);
-  add(16, VK_DESCRIPTOR_TYPE_SAMPLER, 8, m_samplers); add(18, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1); add(19, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1);
+  add(16, VK_DESCRIPTOR_TYPE_SAMPLER, 8, m_samplers); add(18, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1); add(19, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1); add(20, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1);
+  if (!m_soft) add(21, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1);           // the light cache
   if (!m_soft) add(17, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, textures);   // last, for its flag
   std::vector<VkDescriptorBindingFlags> flags(b.size(), 0); if (!m_soft) flags.back() = VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT;
   VkDescriptorSetLayoutBindingFlagsCreateInfo bf{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_BINDING_FLAGS_CREATE_INFO, nullptr, uint32_t(flags.size()), flags.data() };
@@ -388,37 +436,29 @@ bool Renderer::createLayouts() {
   const VkPushConstantRange firstRow{ VK_SHADER_STAGE_COMPUTE_BIT, 0, 4 };
   VkPipelineLayoutCreateInfo pl{ VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, nullptr, 0, 1, &m_setLayout, 1, &firstRow };
   if (!check(vkCreatePipelineLayout(m_dev, &pl, nullptr, &m_layout), "vkCreatePipelineLayout")) return false;
-  VkDescriptorPoolSize sizes[] = { { VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 2 }, { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 8 },
-    { VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 2 * kStorageImages }, { VK_DESCRIPTOR_TYPE_SAMPLER, 16 }, { VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 2 * textures + 4 }, { VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, 2 } };
+  VkDescriptorPoolSize sizes[] = { { VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 2 }, { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 10 },
+    { VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 2 * kStorageImages }, { VK_DESCRIPTOR_TYPE_SAMPLER, 16 }, { VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 2 * textures + 6 }, { VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, 2 } };
   VkDescriptorPoolCreateInfo dp{ VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, nullptr, 0, 2, uint32_t(std::size(sizes)) - (m_soft ? 1u : 0u), sizes };
   if (!check(vkCreateDescriptorPool(m_dev, &dp, nullptr, &m_descPool), "vkCreateDescriptorPool")) return false;
   VkDescriptorSetLayout layouts[2] = { m_setLayout, m_setLayout };
   VkDescriptorSetAllocateInfo da{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, nullptr, m_descPool, 2, layouts };
   if (!check(vkAllocateDescriptorSets(m_dev, &da, m_sets), "vkAllocateDescriptorSets")) return false;
+  m_fog = std::make_unique<Fog>(m_phys, m_dev, m_setLayout, !m_soft ? Fog::Hardware : m_images ? Fog::Software : Fog::SoftwareScreenBuffer, m_images ? kStorageImages : 0);
+  if (!m_fog->view()) return false;
 
   return true;
 }
 
-namespace {
-std::mutex g_cacheLock; std::string g_cachePath;
-
-std::vector<char> readCache(const std::string& path, const VkPhysicalDeviceProperties& props) {
-  std::ifstream f(path, std::ios::binary); std::vector<char> data{ std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>() };
-  VkPipelineCacheHeaderVersionOne header; if (data.size() < sizeof(header)) return {};
-  std::memcpy(&header, data.data(), sizeof(header));
-  // Some drivers crash on the file of another driver version instead of ignoring it.
-  const bool same = header.headerVersion == VK_PIPELINE_CACHE_HEADER_VERSION_ONE && header.vendorID == props.vendorID && header.deviceID == props.deviceID && !std::memcmp(header.pipelineCacheUUID, props.pipelineCacheUUID, VK_UUID_SIZE);
-  return same ? data : std::vector<char>();
-}
-} // namespace
-
-void Renderer::setCacheFile(const std::string& path) { std::lock_guard<std::mutex> l(g_cacheLock); g_cachePath = path; }
-
 struct Renderer::PipelineBuild {
   struct Job { const uint32_t* code; size_t size; int32_t constant; VkPipeline pipeline = VK_NULL_HANDLE; };
-  VkDevice dev; VkPipelineLayout layout; std::vector<Job> jobs; std::string path;
-  VkPipelineCache cache = VK_NULL_HANDLE; size_t oldSize = 0; std::chrono::steady_clock::time_point started = std::chrono::steady_clock::now();
-  std::atomic<uint32_t> next{ 0 }, left{ 0 }; std::atomic<bool> stop{ false }, finished{ false }; std::atomic<int> failed{ 0 };
+  VkDevice dev;
+  VkPhysicalDeviceProperties props;
+  VkPipelineLayout layout;
+  std::vector<Job> jobs;
+  std::chrono::steady_clock::time_point started = std::chrono::steady_clock::now();
+  std::atomic<uint32_t> next{ 0 }, left{ 0 };
+  std::atomic<bool> stop{ false }, finished{ false };
+  std::atomic<int> failed{ 0 };
   std::vector<std::thread> threads;
 
   ~PipelineBuild() {
@@ -427,14 +467,17 @@ struct Renderer::PipelineBuild {
     for (Job& j : jobs) {
       if (j.pipeline) vkDestroyPipeline(dev, j.pipeline, nullptr);
     }
-    if (cache) vkDestroyPipelineCache(dev, cache, nullptr);
   }
   void join() {
     for (std::thread& t : threads) t.join();
     threads.clear();
   }
   void work() {
-    for (uint32_t i; !stop && !failed && (i = next++) < jobs.size();) {
+    for (uint32_t i; (i = next++) < jobs.size();) {
+      shader_build::Compile turn;
+      if (stop || failed) {
+        continue;
+      }
       Job& j = jobs[i];
       VkShaderModuleCreateInfo mi{ VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, nullptr, 0, j.size, j.code };
       VkShaderModule module; VkResult r = vkCreateShaderModule(dev, &mi, nullptr, &module);
@@ -444,37 +487,48 @@ struct Renderer::PipelineBuild {
         pi.stage = { VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_COMPUTE_BIT, module, "main", j.constant >= 0 ? &spec : nullptr };
         pi.layout = layout;
         ScopedCpuProfileZoneN("Build shader");
-        r = vkCreateComputePipelines(dev, cache, 1, &pi, nullptr, &j.pipeline);
+        r = vkCreateComputePipelines(dev, shader_build::cache(dev, props), 1, &pi, nullptr, &j.pipeline);
         vkDestroyShaderModule(dev, module, nullptr);
       }
       if (r != VK_SUCCESS) failed = int(r);
     }
     if (--left == 0) {
-      if (!stop && !failed) save();
+      if (!stop && !failed) shader_build::saveCache(dev, props);
       finished = true;
     }
-  }
-  void save() {
-    size_t size = 0; if (path.empty() || !cache || vkGetPipelineCacheData(dev, cache, &size, nullptr) != VK_SUCCESS || !size || size == oldSize) return;
-    std::vector<char> data(size); if (vkGetPipelineCacheData(dev, cache, &size, data.data()) != VK_SUCCESS) return;
-    // Written next to the file and moved over it, so that a game closed in the middle keeps the old one.
-    const std::string temp = path + ".tmp";
-    { std::ofstream f(temp, std::ios::binary); f.write(data.data(), std::streamsize(size)); if (!f) return; }
-    std::rename(temp.c_str(), path.c_str());
   }
 };
 
 #define RPM_JOB(name, constant) b.jobs.push_back({ !m_soft ? name##Spv : m_images ? name##SoftSpv : name##ScreenSpv, !m_soft ? sizeof(name##Spv) : m_images ? sizeof(name##SoftSpv) : sizeof(name##ScreenSpv), constant })
 // Runs the jobs on threads of their own.
 void Renderer::start(PipelineBuild& b) {
-  b.dev = m_dev; b.layout = m_layout;
-  { std::lock_guard<std::mutex> l(g_cacheLock); b.path = g_cachePath; }
-  const std::vector<char> old = b.path.empty() ? std::vector<char>() : readCache(b.path, m_props); b.oldSize = old.size();
-  VkPipelineCacheCreateInfo ci{ VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO, nullptr, 0, old.size(), old.data() };
-  if (vkCreatePipelineCache(m_dev, &ci, nullptr, &b.cache) != VK_SUCCESS) b.cache = VK_NULL_HANDLE;
-  // Half of the cores, so that the game goes on running.
-  const uint32_t threads = std::clamp(std::thread::hardware_concurrency() / 2, 1u, 4u); b.left = threads;
+  b.dev = m_dev;
+  b.props = m_props;
+  b.layout = m_layout;
+  shader_build::queue(uint32_t(b.jobs.size()));
+  const uint32_t threads = std::clamp(std::thread::hardware_concurrency(), 2u, 7u) - 1;   // shader_build decides how many of them work
+  b.left = threads;
   for (uint32_t i = 0; i < threads; ++i) b.threads.emplace_back([&b] { b.work(); });
+}
+
+// Starts to compile what a frame with these needs. Asking again costs nothing.
+void Renderer::prewarm(const Prewarm& wish, bool wait) {
+  if (m_lost) {
+    return;
+  }
+  ready(wait);
+  if (wish.tagged) {
+    readyTagged(wish.detail, wait);
+  }
+  if (wish.fog && m_fog) {
+    m_fog->ready(wait);
+  }
+  if (wish.upscaler) {
+    upscalerReady(wait);
+  }
+  if (wish.superResolution) {
+    superResolutionReady(wait);
+  }
 }
 
 bool Renderer::ready(bool wait) {
@@ -493,12 +547,40 @@ bool Renderer::ready(bool wait) {
   if (b.failed) { check(VkResult(b.failed.load()), "vkCreateComputePipelines"); m_lost = true; return true; }
   size_t i = 0; auto take = [&](VkPipeline& out) { std::swap(out, b.jobs[i++].pipeline); };
   take(m_trace); take(m_temporal); take(m_compose[0]); take(m_compose[1]); for (VkPipeline& p : m_atrous) take(p); for (VkPipeline& p : m_bloom) take(p); for (VkPipeline& p : m_detail) take(p);
-  logf("the ray tracing shaders are ready after %.1f s%s", std::chrono::duration<double>(std::chrono::steady_clock::now() - b.started).count(), b.oldSize > sizeof(VkPipelineCacheHeaderVersionOne) ? ", with those of the last run" : "");
+  logf("the ray tracing shaders are ready after %.1f s%s", std::chrono::duration<double>(std::chrono::steady_clock::now() - b.started).count(), shader_build::cacheWasKept() ? ", with those of the last run" : "");
   m_build.reset(); m_pipelinesReady = true; return true;
 }
 
 // The larger version of the tracing shaders is built when something needs it for the first time. Until then, such surfaces look plain.
 // The detail pass has shaders of its own, which take as long again to build. They are left out as long as nothing needs them.
+// The debug views have a shader of their own, which is built when the first of them is shown.
+bool Renderer::readyDebug(bool wait) {
+  if (m_debug[0]) {
+    return true;
+  }
+  if (!m_debugBuild) {
+    m_debugBuild = std::make_shared<PipelineBuild>();
+    PipelineBuild& b = *m_debugBuild;
+    RPM_JOB(kDebug, 0);
+    RPM_JOB(kDebug, 1);
+    start(b);
+  }
+  PipelineBuild& b = *m_debugBuild;
+  if ((!wait && !b.finished) || b.failed) {
+    return false;
+  }
+  b.join();
+  if (b.failed) {
+    logf("the shader for the debug views was not built: %d", b.failed.load());
+    return false;
+  }
+  for (PipelineBuild::Job& j : b.jobs) {
+    std::swap(m_debug[j.constant], j.pipeline);
+  }
+  m_debugBuild.reset();
+  return true;
+}
+
 bool Renderer::readyTagged(bool detail, bool wait) {
   if (m_taggedTrace && (!detail || m_taggedDetail[0])) {
     return true;
@@ -538,18 +620,19 @@ bool Renderer::readyTagged(bool detail, bool wait) {
 #undef RPM_JOB
 
 void Renderer::shutdown() {
+  recorder::askGpu(nullptr);
   if (m_dev) {
     finishFrame();
     vkDeviceWaitIdle(m_dev);
     profile::endGpu();
-    m_build.reset(); m_taggedBuild.reset(); m_upscaler.reset(); m_sky.reset(); destroyImage(m_environment); destroyImage(m_cloudShadow);
+    m_build.reset(); m_taggedBuild.reset(); m_debugBuild.reset(); m_upscaler.reset(); m_super.reset(); m_fog.reset(); m_sky.reset(); shader_build::closeCache(m_dev); destroyImage(m_environment); destroyImage(m_cloudShadow);
     for (Upload& u : m_uploads) destroyBuffer(u.staging);
     m_uploads.clear();
     for (Image* i : { &m_light, &m_albedo, &m_base, &m_normal[0], &m_normal[1], &m_motion, &m_history[0], &m_history[1], &m_ping, &m_pong }) destroyImage(*i);
     dropOldImages();
     if (m_tlas) m_destroyAS(m_dev, m_tlas, nullptr);
-    for (Buffer* b : { &m_output[0], &m_output[1], &m_frameBuf, &m_surfaceBuf, &m_materialBuf, &m_lightBuf, &m_instanceBuf, &m_scratch, &m_tlasBuf, &m_scene.buffer, &m_texels.buffer, &m_screen }) destroyBuffer(*b);
-    for (VkPipeline p : { m_trace, m_temporal, m_compose[0], m_compose[1], m_bloom[0], m_bloom[1], m_bloom[2], m_bloom[3], m_detail[0], m_detail[1], m_taggedTrace, m_taggedDetail[0], m_taggedDetail[1] }) if (p) vkDestroyPipeline(m_dev, p, nullptr);
+    for (Buffer* b : { &m_output[0], &m_output[1], &m_frameBuf, &m_surfaceBuf, &m_materialBuf, &m_lightBuf, &m_instanceBuf, &m_scratch, &m_tlasBuf, &m_scene.buffer, &m_texels.buffer, &m_screen, &m_lightCache }) destroyBuffer(*b);
+    for (VkPipeline p : { m_trace, m_temporal, m_compose[0], m_compose[1], m_bloom[0], m_bloom[1], m_bloom[2], m_bloom[3], m_detail[0], m_detail[1], m_taggedTrace, m_taggedDetail[0], m_taggedDetail[1], m_debug[0], m_debug[1] }) if (p) vkDestroyPipeline(m_dev, p, nullptr);
     for (VkPipeline p : m_atrous) if (p) vkDestroyPipeline(m_dev, p, nullptr);
     if (m_descPool) vkDestroyDescriptorPool(m_dev, m_descPool, nullptr);
     if (m_layout) vkDestroyPipelineLayout(m_dev, m_layout, nullptr);
@@ -594,7 +677,65 @@ bool Renderer::readMesh(const Mesh& mesh, std::vector<Vertex>& vertices, std::ve
 
 void Renderer::leaveRayHardware() { s_withoutHardware = true; }
 
+bool Renderer::readTriangle(const Mesh& mesh, size_t surface, uint32_t triangle, Vertex (&out)[3]) const {
+  const SurfaceRange& s = mesh.surfaces[surface];
+  if ((triangle + 1) * 3 > s.indexCount) {
+    return false;
+  }
+  const char *vertices, *indices;
+  if (!mesh.softVertices.empty()) {                                    // its tree is not built yet
+    vertices = reinterpret_cast<const char*>(mesh.softVertices.data());
+    indices = reinterpret_cast<const char*>(mesh.softIndices.data());
+  } else if (m_soft) {
+    if (!mesh.ready || !m_scene.buffer.map) {
+      return false;
+    }
+    vertices = static_cast<const char*>(m_scene.buffer.map) + mesh.vertexBase * 4;
+    indices = static_cast<const char*>(m_scene.buffer.map) + mesh.indexBase * 4;
+  } else {
+    if (!mesh.geometry.map) {
+      return false;
+    }
+    vertices = static_cast<const char*>(mesh.geometry.map);
+    indices = vertices + mesh.indexOffset;
+  }
+  uint32_t i[3];
+  std::memcpy(i, indices + (size_t(s.firstIndex) + size_t(triangle) * 3) * 4, sizeof(i));
+  for (int k = 0; k < 3; ++k) {
+    std::memcpy(&out[k], vertices + (size_t(s.firstVertex) + i[k]) * sizeof(Vertex), sizeof(Vertex));
+  }
+  return true;
+}
+
+void Renderer::buildNow(Mesh* mesh) {
+  m_unbuilt.erase(std::remove(m_unbuilt.begin(), m_unbuilt.end(), mesh), m_unbuilt.end());
+  m_unbuilt.insert(m_unbuilt.begin(), mesh);
+  buildMeshes(mesh->triangles);
+}
+
+const uint32_t* Renderer::seenSurfaces(uint32_t& width, uint32_t& height) const {
+  width = m_done.width / 4;
+  height = m_done.height / 4;
+  return m_done.seenAt ? static_cast<const uint32_t*>(m_output[m_done.index & 1].map) + m_done.seenAt : nullptr;
+}
+
+void Renderer::unpin(Mesh* mesh) {
+  if (!--mesh->pins && mesh->dead) {
+    destroyMesh(mesh);
+  }
+}
+
+void Renderer::unpin(Texture* texture) {
+  if (!--texture->pins && texture->dead) {
+    destroyTexture(texture);
+  }
+}
+
 void Renderer::destroyMesh(Mesh* mesh) {
+  if (mesh->pins) {
+    mesh->dead = true;
+    return;
+  }
   m_unbuilt.erase(std::remove(m_unbuilt.begin(), m_unbuilt.end(), mesh), m_unbuilt.end());
   m_building.erase(std::remove(m_building.begin(), m_building.end(), mesh), m_building.end());
   auto kill = [this, mesh] { if (m_soft) give(m_scene, uint32_t(mesh->vertexBase), mesh->words); if (mesh->blas) m_destroyAS(m_dev, mesh->blas, nullptr); destroyBuffer(mesh->asBuffer); destroyBuffer(mesh->geometry); delete mesh; };
@@ -649,6 +790,10 @@ Texture* Renderer::createTexture(uint32_t w, uint32_t h, uint32_t mips, VkFormat
 }
 
 void Renderer::destroyTexture(Texture* t) {
+  if (t->pins) {
+    t->dead = true;
+    return;
+  }
   for (size_t i = 0; i < m_uploads.size(); ++i) if (m_uploads[i].texture == t) { destroyBuffer(m_uploads[i].staging); m_uploads.erase(m_uploads.begin() + i); break; }
   auto kill = [this, t] { if (t->texelWords) give(m_texels, t->texelsAt, t->texelWords); m_freeSlots.push_back(t->slot); destroyImage(t->image); delete t; };
   if (m_inFlight) later(kill); else kill();
@@ -788,6 +933,94 @@ bool Renderer::idleWithin(uint32_t milliseconds) {
   return !left || vkWaitForFences(m_dev, 1, &m_fence, VK_TRUE, std::min<uint64_t>(left, milliseconds * 1000000ull)) != VK_TIMEOUT;
 }
 
+void Renderer::step(const char* name) {
+  if (m_queries && m_steps.size() < kMostSteps) {
+    vkCmdWriteTimestamp(m_cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, m_queries, uint32_t(2 + m_steps.size()));
+    m_steps.push_back(name);
+  }
+}
+
+// The step that the GPU has begun and not ended. A step in several parts also says in which part.
+std::string Renderer::stepOnGpu() const {
+  std::lock_guard<std::mutex> l(*m_stepLock);
+  if (!m_queries || m_steps.empty()) {
+    return {};
+  }
+  uint64_t start[2] = {};
+  vkGetQueryPoolResults(m_dev, m_queries, 0, 1, sizeof(start), start, sizeof(start), VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WITH_AVAILABILITY_BIT);
+  if (!start[1] || start[0] <= m_lastTick) {
+    return "the GPU has not begun the frame";
+  }
+  for (size_t i = 0; i < m_steps.size(); ++i) {
+    uint64_t end[2] = {};
+    vkGetQueryPoolResults(m_dev, m_queries, uint32_t(2 + i), 1, sizeof(end), end, sizeof(end), VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WITH_AVAILABILITY_BIT);
+    if (end[1] && end[0] >= start[0]) {
+      continue;
+    }
+    size_t part = 1, parts = 0;
+    for (size_t k = 0; k < m_steps.size(); ++k) {
+      if (m_steps[k] == m_steps[i]) {
+        ++parts;
+        part += k < i;
+      }
+    }
+    char text[160];
+    std::snprintf(text, sizeof(text), parts > 1 ? "the GPU is in \"%s\", part %zu of %zu" : "the GPU is in \"%s\"", m_steps[i], part, parts);
+    return text;
+  }
+  return "the GPU has done every step of the frame";
+}
+
+// What the driver knows about a lost device, with the buffer behind each address.
+std::string Renderer::driverFault() const {
+  if (!m_faultInfo) {
+    return {};
+  }
+  VkDeviceFaultCountsEXT counts{ VK_STRUCTURE_TYPE_DEVICE_FAULT_COUNTS_EXT };
+  if (m_faultInfo(m_dev, &counts, nullptr) < 0) {
+    return {};
+  }
+  std::vector<VkDeviceFaultAddressInfoEXT> addresses(counts.addressInfoCount);
+  std::vector<VkDeviceFaultVendorInfoEXT> vendor(counts.vendorInfoCount);
+  counts.vendorBinarySize = 0;
+  VkDeviceFaultInfoEXT info{ VK_STRUCTURE_TYPE_DEVICE_FAULT_INFO_EXT };
+  info.pAddressInfos = addresses.data();
+  info.pVendorInfos = vendor.data();
+  if (m_faultInfo(m_dev, &counts, &info) < 0) {
+    return {};
+  }
+  std::string text = std::string("the driver says \"") + info.description + "\"";
+  char line[256];
+  for (uint32_t i = 0; i < std::min(counts.addressInfoCount, 4u); ++i) {
+    static const char* const kinds[] = { "unknown access", "bad read", "bad write", "bad execute", "instruction at", "bad instruction at", "faulty instruction at" };
+    const VkDeviceFaultAddressInfoEXT& a = addresses[i];
+    std::snprintf(line, sizeof(line), "; %s 0x%llx", kinds[std::min<uint32_t>(a.addressType, 6)], static_cast<unsigned long long>(a.reportedAddress));
+    text += line;
+    auto held = m_addresses.upper_bound(a.reportedAddress);
+    if (held == m_addresses.begin()) {
+      continue;
+    }
+    --held;
+    const Held& b = held->second;
+    const VkDeviceSize past = a.reportedAddress - held->first;
+    if (past < b.size + 65536) {
+      const char* kind = b.usage & VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR ? "an acceleration structure" : b.usage & VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR ? "a mesh" : "a buffer";
+      std::snprintf(line, sizeof(line), " (%llu bytes into %s of %llu%s)", static_cast<unsigned long long>(past), kind, static_cast<unsigned long long>(b.size), b.freed ? ", which was given back" : "");
+      text += line;
+    }
+  }
+  for (uint32_t i = 0; i < std::min(counts.vendorInfoCount, 3u); ++i) {
+    std::snprintf(line, sizeof(line), "; %.120s (%llu, %llu)", vendor[i].description, static_cast<unsigned long long>(vendor[i].vendorFaultCode), static_cast<unsigned long long>(vendor[i].vendorFaultData));
+    text += line;
+  }
+  return text;
+}
+
+std::string Renderer::trouble() const {
+  const std::string where = stepOnGpu(), why = m_lost && !m_stuck ? driverFault() : std::string();
+  return where + (where.empty() || why.empty() ? "" : "; ") + why;
+}
+
 void Renderer::finishFrame() {
   ScopedCpuProfileZoneN("Wait for the GPU");
   if (m_inFlight) {
@@ -804,9 +1037,25 @@ void Renderer::finishFrame() {
       m_meter.valid = sums[1] > 1024; if (m_meter.valid) m_meter.mean = std::exp2(float(double(sums[0]) / 64 / (double(sums[1]) / 1024)) - 20) / m_pendingScale;
       if (sums[3]) m_meter.coverage = float(double(sums[2]) / double(sums[3]));
     }
-    uint64_t ticks[2];
-    if (m_queries && vkGetQueryPoolResults(m_dev, m_queries, 0, 2, sizeof(ticks), ticks, 8, VK_QUERY_RESULT_64_BIT) == VK_SUCCESS)
-      m_gpuMs = float(double(ticks[1] - ticks[0]) * m_props.limits.timestampPeriod * 1e-6);
+    uint64_t ticks[2 + kMostSteps];
+    if (m_queries && vkGetQueryPoolResults(m_dev, m_queries, 0, uint32_t(2 + m_steps.size()), sizeof(ticks), ticks, 8, VK_QUERY_RESULT_64_BIT) == VK_SUCCESS) {
+      const double toMs = double(m_props.limits.timestampPeriod) * 1e-6;
+      m_gpuMs = float(double(ticks[1] - ticks[0]) * toMs);
+      m_lastTick = m_lost ? m_lastTick : ticks[1];
+      m_stepMs.clear();
+      for (size_t i = 0; i < m_steps.size(); ++i) {
+        const float ms = float(double(ticks[2 + i] - (i ? ticks[1 + i] : ticks[0])) * toMs);
+        const auto same = std::find_if(m_stepMs.begin(), m_stepMs.end(), [&](const auto& s) { return s.first == m_steps[i]; });
+        if (same == m_stepMs.end()) {
+          m_stepMs.push_back({ m_steps[i], ms });
+        } else {
+          same->second += ms;
+        }
+      }
+      for (auto it = m_addresses.begin(); it != m_addresses.end();) {
+        it = it->second.freed && m_next - it->second.freed > 120 ? m_addresses.erase(it) : std::next(it);
+      }
+    }
   }
   std::vector<std::function<void()>> trash; trash.swap(m_trash);
   for (auto& fn : trash) fn();
@@ -848,6 +1097,7 @@ void Renderer::recordUploads() {
     Buffer staging = u.staging; later([this, staging]() mutable { destroyBuffer(staging); });
   }
   m_uploads.clear();
+  recordReads();
 }
 
 bool Renderer::readMesh(const Mesh& m, std::vector<Vertex>& vertices, std::vector<uint32_t>& indices) {
@@ -858,6 +1108,93 @@ bool Renderer::readMesh(const Mesh& m, std::vector<Vertex>& vertices, std::vecto
   else if (m.geometry.map) { from = static_cast<const char*>(m.geometry.map); order = from + m.indexOffset; }
   if (!from) return false;
   vertices.resize(v); indices.resize(i); std::memcpy(vertices.data(), from, v * sizeof(Vertex)); std::memcpy(indices.data(), order, i * 4); return true;
+}
+
+std::shared_ptr<TextureRead> Renderer::readLater(Texture* texture) {
+  auto read = std::make_shared<TextureRead>();
+  read->texture = texture;
+  if (!m_soft) {
+    m_reads.push_back(read);
+  }
+  return read;
+}
+
+void Renderer::recordReads() {
+  constexpr VkDeviceSize kPerFrame = 8u << 20;
+  VkDeviceSize bytes = 0;
+  size_t taken = 0;
+  const auto T = VK_PIPELINE_STAGE_TRANSFER_BIT;
+  const auto C = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
+  for (; taken < m_reads.size() && bytes < kPerFrame; ++taken) {
+    TextureRead& r = *m_reads[taken];
+    if (r.failed) {
+      continue;
+    }
+    const Texture& t = *r.texture;
+    const VkDeviceSize size = VkDeviceSize(t.width) * t.height * 4;
+    r.swap = t.format == VK_FORMAT_B8G8R8A8_UNORM || t.format == VK_FORMAT_B8G8R8A8_SRGB;
+    const bool plain = r.swap || t.format == VK_FORMAT_R8G8B8A8_UNORM || t.format == VK_FORMAT_R8G8B8A8_SRGB;
+    VkFormatProperties p;
+    vkGetPhysicalDeviceFormatProperties(m_phys, t.format, &p);
+    // The GPU unpacks a compressed texture. The colors stay as they are stored, because both sides are read as sRGB or neither is.
+    const bool blit = !plain && (p.optimalTilingFeatures & VK_FORMAT_FEATURE_BLIT_SRC_BIT);
+    const auto usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+    r.failed = (plain ? !(p.optimalTilingFeatures & VK_FORMAT_FEATURE_TRANSFER_SRC_BIT) : !blit) || !createBuffer(size, VK_BUFFER_USAGE_TRANSFER_DST_BIT, MemKind::Readback, r.buffer)
+      || (blit && !createImage(t.width, t.height, 1, t.linear ? VK_FORMAT_R8G8B8A8_SRGB : VK_FORMAT_R8G8B8A8_UNORM, usage, r.between));
+    if (r.failed) {
+      continue;
+    }
+    bytes += size;
+    const VkImage from = t.image.handle;
+    imageBarrier(m_cmd, from, 0, 1, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, C | T, VK_ACCESS_SHADER_READ_BIT, T, VK_ACCESS_TRANSFER_READ_BIT);
+    VkBufferImageCopy copy{};
+    copy.imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
+    copy.imageExtent = { t.width, t.height, 1 };
+    if (blit) {
+      const VkOffset3D end{ int32_t(t.width), int32_t(t.height), 1 };
+      const VkImageBlit b{ copy.imageSubresource, { {}, end }, copy.imageSubresource, { {}, end } };
+      imageBarrier(m_cmd, r.between.handle, 0, 1, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, 0, T, VK_ACCESS_TRANSFER_WRITE_BIT);
+      vkCmdBlitImage(m_cmd, from, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, r.between.handle, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &b, VK_FILTER_NEAREST);
+      imageBarrier(m_cmd, r.between.handle, 0, 1, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, T, VK_ACCESS_TRANSFER_WRITE_BIT, T, VK_ACCESS_TRANSFER_READ_BIT);
+    }
+    vkCmdCopyImageToBuffer(m_cmd, blit ? r.between.handle : from, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, r.buffer.handle, 1, &copy);
+    imageBarrier(m_cmd, from, 0, 1, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, T, VK_ACCESS_TRANSFER_READ_BIT, C, VK_ACCESS_SHADER_READ_BIT);
+    barrier(T, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_HOST_BIT, VK_ACCESS_HOST_READ_BIT);
+    r.frame = m_next;
+  }
+  m_reads.erase(m_reads.begin(), m_reads.begin() + std::ptrdiff_t(taken));
+}
+
+bool Renderer::takeRead(TextureRead& r, uint32_t& width, uint32_t& height, std::vector<uint8_t>& rgba) {
+  if (m_soft) {
+    return readTexture(*r.texture, width, height, rgba);
+  }
+  if (r.failed || m_lost || !r.buffer.map) {
+    return false;
+  }
+  width = r.texture->width;
+  height = r.texture->height;
+  rgba.resize(size_t(width) * height * 4);
+  std::memcpy(rgba.data(), r.buffer.map, rgba.size());
+  for (size_t i = 0; r.swap && i < rgba.size(); i += 4) {
+    std::swap(rgba[i], rgba[i + 2]);
+  }
+  return true;
+}
+
+void Renderer::endRead(TextureRead& r) {
+  r.failed = true;                                                      // if it still waits for its turn
+  auto free_ = [this, buffer = r.buffer, between = r.between]() mutable {
+    destroyBuffer(buffer);
+    destroyImage(between);
+  };
+  if (r.frame && m_inFlight && m_done.index < r.frame) {
+    later(free_);
+  } else {
+    free_();
+  }
+  r.buffer = {};
+  r.between = {};
 }
 
 bool Renderer::readTexture(const Texture& t, uint32_t& width, uint32_t& height, std::vector<uint8_t>& rgba) {
@@ -1050,12 +1387,16 @@ void Renderer::writeFrameDescriptors() {
   for (uint32_t b = 0; b < 6; ++b) if (!m_soft || (b != 1 && b != 4))
     w.push_back({ VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, b == 1 ? &as : nullptr, m_sets[s], b, 0, 1, b == 0 ? VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER : b == 1 ? VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR : VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, b == 1 ? nullptr : &buf[b], nullptr });
   if (!m_images) w.push_back({ VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, m_sets[s], 6, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &screen, nullptr });
+  const VkDescriptorBufferInfo cache{ m_lightCache.handle, 0, VK_WHOLE_SIZE };
+  if (!m_soft) w.push_back({ VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, m_sets[s], 21, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &cache, nullptr });
   for (uint32_t i = 0; m_images && i < kStorageImages; ++i) {
     ii[i] = { VK_NULL_HANDLE, img[i]->view, VK_IMAGE_LAYOUT_GENERAL };
     w.push_back({ VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, m_sets[s], 6 + i, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &ii[i], nullptr, nullptr });
   }
   VkDescriptorImageInfo sky[2] = { { VK_NULL_HANDLE, m_environment.view, VK_IMAGE_LAYOUT_GENERAL }, { VK_NULL_HANDLE, m_cloudShadow.view, VK_IMAGE_LAYOUT_GENERAL } };
   for (uint32_t i = 0; i < 2; ++i) w.push_back({ VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, m_sets[s], 18 + i, 0, 1, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, &sky[i], nullptr, nullptr });
+  const VkDescriptorImageInfo fog{ VK_NULL_HANDLE, m_fogOn ? m_fog->sum() : m_fog->view(), VK_IMAGE_LAYOUT_GENERAL };
+  w.push_back({ VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, m_sets[s], 20, 0, 1, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, &fog, nullptr, nullptr });
   vkUpdateDescriptorSets(m_dev, uint32_t(w.size()), w.data(), 0, nullptr);
 }
 
@@ -1112,6 +1453,18 @@ bool Renderer::submitPiece(bool bindSet) {
   return true;
 }
 
+bool Renderer::superResolutionSupported() {
+  if (!m_super) {
+    const auto shaders = !m_soft ? SuperResolution::Hardware : m_images ? SuperResolution::Software : SuperResolution::SoftwareScreenBuffer;
+    m_super = std::make_unique<SuperResolution>(m_phys, m_dev, m_setLayout, shaders, m_images ? kStorageImages : 0);
+  }
+  return m_super->supported();
+}
+
+bool Renderer::superResolutionReady(bool wait) {
+  return superResolutionSupported() && m_super->ready(wait);
+}
+
 bool Renderer::upscalerSupported() {
   if (!m_upscaler && m_images) {
     m_upscaler = std::make_unique<Upscaler>(m_phys, m_dev, m_setLayout, m_soft);
@@ -1136,36 +1489,71 @@ uint32_t Renderer::piecesFor(const FrameInput& in) const {
 bool Renderer::render(FrameInput& in) {
   ScopedCpuProfileZoneN("Record the frame");
   if (!m_pipelinesReady || m_lost || !resize(in.width, in.height)) return false;
-  if (in.upscale) {
-    Upscaler::Frame u{ in.width, in.height, in.detailWidth, in.detailHeight };
-    if (!m_upscaler->resize(u)) {                                     // no memory for its images
-      in.upscale = false;
-      in.detailWidth = in.detailHeight = 0;
+  const uint32_t finerWidth = in.detailWidth ? in.detailWidth : in.width, finerHeight = in.detailWidth ? in.detailHeight : in.height;
+  if (in.largeWidth) {
+    Upscaler::Frame u{ finerWidth, finerHeight, in.largeWidth, in.largeHeight };
+    if (in.superResolution ? !m_super->resize(in.largeWidth, in.largeHeight) : !m_upscaler->resize(u)) {                                     // no memory for its images
+      in.largeWidth = in.largeHeight = 0;
       in.frame.jitter[0] = in.frame.jitter[1] = 0;
       in.frame.jitter[2] = 1;
     }
   }
-  // The light meter's sums follow the pixels, and then two pictures of a quarter of the size for the bloom, then the one in full detail,
-  // and the answer to a pick. The other buffer holds the picture that is on the screen.
-  const VkDeviceSize bytes = VkDeviceSize(in.width) * in.height * 4 + kMeterBytes + VkDeviceSize((in.width + 3) / 4) * ((in.height + 3) / 4) * 16 + VkDeviceSize(in.detailWidth) * in.detailHeight * 4 + 4;
+  // The debug view collects four numbers for each pixel, and counts two waveforms of 256 x 128 places in three colors (WAVES in debug_pass.glsl).
+  const bool debugs = (in.frame.modes[1] || in.frame.debug[0]) && readyDebug(in.sync), collects = debugs && in.frame.debugMore[2] > 0, waves = debugs && in.frame.debug[1] == 3;
+  constexpr VkDeviceSize kWaveBytes = 256 * 128 * 3 * 4;
+  const VkDeviceSize debugBytes = (collects ? VkDeviceSize(in.width) * in.height * 16 : 0) + (waves ? 2 * kWaveBytes : 0);
+  // The light meter's sums follow the pixels, and then two pictures of a quarter of the size for the bloom, then the one in full detail, the one of GSR 2,
+  // what the eye sees at every fourth pixel, and the answer to a pick. The other buffer holds the picture that is on the screen.
+  const VkDeviceSize bytes = VkDeviceSize(in.width) * in.height * 4 + kMeterBytes + VkDeviceSize((in.width + 3) / 4) * ((in.height + 3) / 4) * 16 + VkDeviceSize(in.detailWidth) * in.detailHeight * 4 + VkDeviceSize(in.largeWidth) * in.largeHeight * 4 + (in.seen ? VkDeviceSize(in.width / 4) * (in.height / 4) * 12 : 0) + debugBytes + 4;
   if (Buffer& b = m_output[m_next & 1]; m_outputBytes[m_next & 1] != bytes) {
     destroyBuffer(b);
     m_outputBytes[m_next & 1] = 0;
     if (!createBuffer(bytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, MemKind::Readback, b)) return false;
     m_outputBytes[m_next & 1] = bytes;
+    m_debugFrames[m_next & 1] = 0;
+    std::memset(b.map, 0, size_t(bytes));
   }
   if (m_resetHistory) in.frame.counts[3] |= kFlagReset;
+  // The fog needs shaders of its own, and the larger ones to show it.
+  m_fogOn = in.fog && m_fog->ready(in.sync) && readyTagged(in.detailWidth != 0, in.sync);
+  if (!m_fogOn) {
+    in.frame.fogReach[0] = 0;
+    m_fog->forget();
+  } else if (m_fog->fresh() || (in.frame.counts[3] & kFlagReset)) {
+    in.frame.fogReach[3] = 1;
+  }
   in.frame.size[0] = in.width; in.frame.size[1] = in.height; in.frame.counts[2] = uint32_t(m_next);
-  const uint32_t detailAt = in.detailWidth ? in.width * in.height + uint32_t(kMeterBytes / 4) + ((in.width + 3) / 4) * ((in.height + 3) / 4) * 4 : 0;
-  in.frame.pick[0] = in.pickX; in.frame.pick[1] = in.pickY; in.frame.pick[2] = m_pickAt = in.pick ? uint32_t(bytes / 4) - 1 : 0;
+  const uint32_t behind = in.width * in.height + uint32_t(kMeterBytes / 4) + ((in.width + 3) / 4) * ((in.height + 3) / 4) * 4;
+  const uint32_t detailAt = in.detailWidth ? behind : 0, largeAt = in.largeWidth ? behind + in.detailWidth * in.detailHeight : 0;
+  const uint32_t seenAt = in.seen ? behind + in.detailWidth * in.detailHeight + in.largeWidth * in.largeHeight : 0;
+  in.frame.pick[0] = in.pickX; in.frame.pick[1] = in.pickY; in.frame.pick[2] = m_pickAt = in.pick ? uint32_t(bytes / 4) - 1 : 0; in.frame.pick[3] = seenAt;
+  if (const uint32_t debugAt = uint32_t((bytes - 4 - debugBytes) / 4); debugs) {
+    const uint32_t s = uint32_t(m_next & 1);
+    if (in.debugFresh) m_debugFrames[0] = m_debugFrames[1] = 0;
+    if (collects) {
+      in.frame.debugAt[0] = debugAt;
+      in.frame.debugAt[3] = m_debugFrames[s]++;
+    }
+    if (waves) {
+      const uint32_t first = debugAt + (collects ? in.width * in.height * 4 : 0), turn = uint32_t(m_next >> 1 & 1);
+      in.frame.debugAt[1] = first + turn * uint32_t(kWaveBytes / 4);
+      in.frame.debugAt[2] = first + (turn ^ 1) * uint32_t(kWaveBytes / 4);
+      std::memset(static_cast<uint32_t*>(m_output[s].map) + in.frame.debugAt[1], 0, size_t(kWaveBytes));
+    }
+  }
   in.frame.before[0] = m_oldWidth; in.frame.before[1] = m_oldHeight;
   in.frame.detail[0] = in.detailWidth; in.frame.detail[1] = in.detailHeight; in.frame.detail[2] = detailAt;
+  in.frame.large[0] = in.largeWidth; in.frame.large[1] = in.largeHeight; in.frame.large[2] = largeAt;
   VkCommandBufferBeginInfo bi{ VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, nullptr, VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT, nullptr };
   m_cmdUsed = 0; m_cmd = m_cmds[0];
   if (m_queries) profile::beginGpu(m_phys, m_dev, m_queue, m_cmd);
   if (!check(vkBeginCommandBuffer(m_cmd, &bi), "vkBeginCommandBuffer")) return false;
   profile::collectGpu(m_cmd);
-  if (m_queries) { vkCmdResetQueryPool(m_cmd, m_queries, 0, 2); vkCmdWriteTimestamp(m_cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, m_queries, 0); }
+  {
+    std::lock_guard<std::mutex> l(*m_stepLock);
+    m_steps.clear();
+  }
+  if (m_queries) { vkCmdResetQueryPool(m_cmd, m_queries, 0, 2 + kMostSteps); vkCmdWriteTimestamp(m_cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, m_queries, 0); }
   const auto C = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
   auto toGeneral = [&](Image* i) { imageBarrier(m_cmd, i->handle, 0, 1, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, 0, C, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT); };
   if (m_imagesNew) {
@@ -1181,12 +1569,31 @@ bool Renderer::render(FrameInput& in) {
     barrier(VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, C, VK_ACCESS_SHADER_READ_BIT);
   }
   if (m_next == 1) { toGeneral(&m_environment); toGeneral(&m_cloudShadow); }
+  m_fog->prepare(m_cmd);
+  // It has four words for each of the cells in light_cache.glsl, and next to no memory while it is off.
+  if (const VkDeviceSize bytes = in.frame.cache[0] > 0 ? (VkDeviceSize(1) << 18) * 16 : 256; !m_soft && m_lightCache.size != bytes) {
+    destroyBuffer(m_lightCache);
+    if (!createBuffer(bytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, MemKind::Gpu, m_lightCache)) { vkEndCommandBuffer(m_cmd); return false; }
+    m_cacheNew = true;
+  }
+  if (m_cacheNew) {                                                    // no cell of the light cache is taken
+    vkCmdFillBuffer(m_cmd, m_lightCache.handle, 0, VK_WHOLE_SIZE, 0);
+    barrier(VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, C, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
+    m_cacheNew = false;
+  }
   { ScopedGpuProfileZone(m_cmd, "Upload textures"); recordUploads(); }
+  step("Upload textures");
   bool built = true;
   if (!m_soft) { ScopedGpuProfileZone(m_cmd, "Build geometry"); built = recordBlasBuilds() && recordTlas(in); }
   if (!built) { vkEndCommandBuffer(m_cmd); return false; }
+  if (!m_soft) {
+    step("Build geometry");
+  }
   bool sky;
   { ScopedGpuProfileZone(m_cmd, "Numos sky"); sky = beginSky(in); }
+  if (sky) {
+    step("Numos sky");
+  }
   if (m_soft && !fillTables(in)) { vkEndCommandBuffer(m_cmd); return false; }
   in.frame.params[0] = in.exposure;
 
@@ -1219,18 +1626,28 @@ bool Renderer::render(FrameInput& in) {
       vkCmdBindPipeline(m_cmd, VK_PIPELINE_BIND_POINT_COMPUTE, p); vkCmdPushConstants(m_cmd, m_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, 4, &firstRow);
       if (detail) { ScopedGpuProfileZone(m_cmd, "Full detail"); vkCmdDispatch(m_cmd, (w + 7) / 8, to - from, 1); }
       else { ScopedGpuProfileZone(m_cmd, "Path trace"); vkCmdDispatch(m_cmd, (w + 7) / 8, to - from, 1); }
+      step(detail ? "Full detail" : "Path trace");
     }
     barrier(C, VK_ACCESS_SHADER_WRITE_BIT, C, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
     return pieces == 1 || submitPiece();
   };
-  const bool tagged = in.tagged && readyTagged(detailAt != 0 && !in.upscale, in.sync);
+  if (m_fogOn) {
+    ScopedGpuProfileZone(m_cmd, "Volumetric light");
+    if (!m_fog->record(m_cmd, m_sets[m_next & 1], pieces, [&] { return submitPiece() ? m_cmd : VK_NULL_HANDLE; })) return false;
+    vkCmdBindDescriptorSets(m_cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_layout, 0, 1, &m_sets[m_next & 1], 0, nullptr);
+    step("Volumetric light");
+  }
+  const bool tagged = (in.tagged || m_fogOn) && readyTagged(detailAt != 0, in.sync);
   if (!trace(tagged ? m_taggedTrace : m_trace, false, in.width, in.height)) return false;
   { ScopedGpuProfileZone(m_cmd, "Denoise over time"); dispatch(m_temporal); }
+  step("Denoise over time");
   uint32_t passes = std::min<uint32_t>(in.denoisePasses, uint32_t(m_atrous.size()));
   { ScopedGpuProfileZone(m_cmd, "Denoise"); for (uint32_t i = 0; i < passes; ++i) dispatch(m_atrous[i]); }
+  step("Denoise");
   if (sky) {
     ScopedGpuProfileZone(m_cmd, "Numos clouds and haze");
     m_sky->finish(m_cmd, uint32_t(m_next & 1), passes & 1);
+    step("Numos clouds and haze");
     vkCmdBindDescriptorSets(m_cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_layout, 0, 1, &m_sets[m_next & 1], 0, nullptr);
   }
   if (in.frame.glow[1] > 0) { ScopedGpuProfileZone(m_cmd, "Bloom"); for (uint32_t stage : { passes & 1, 2u, 3u }) dispatch(m_bloom[stage], (in.width + 3) / 4, (in.height + 3) / 4); }
@@ -1238,13 +1655,23 @@ bool Renderer::render(FrameInput& in) {
   vkCmdFillBuffer(m_cmd, m_output[m_next & 1].handle, VkDeviceSize(in.width) * in.height * 4, kMeterBytes, 0);
   barrier(VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, C, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
   { ScopedGpuProfileZone(m_cmd, "Compose"); dispatch(m_compose[passes & 1]); }
-  if (in.upscale && detailAt) {
-    ScopedGpuProfileZone(m_cmd, "Snapdragon GSR 2");
-    Upscaler::Frame u{ in.width, in.height, in.detailWidth, in.detailHeight, { in.frame.jitter[0], in.frame.jitter[1] }, std::fabs(1 / in.frame.projXY[0]), in.still, !m_wasUpscaled || (in.frame.counts[3] & kFlagReset) != 0, (passes & 1) != 0 };
-    m_upscaler->record(m_cmd, m_sets[m_next & 1], u);
+  step("Bloom and picture");
+  if (debugs) {
+    if (!trace(m_debug[passes & 1], true, in.width, in.height)) return false;
+    step("Debug view");
   }
-  m_wasUpscaled = in.upscale && detailAt;
-  if (detailAt && !in.upscale && !trace((tagged ? m_taggedDetail : m_detail)[passes & 1], true, in.detailWidth, in.detailHeight)) return false;
+  if (detailAt && !trace((tagged ? m_taggedDetail : m_detail)[passes & 1], true, in.detailWidth, in.detailHeight)) return false;
+  if (largeAt && in.superResolution) {
+    ScopedGpuProfileZone(m_cmd, "Remix Plus SR");
+    m_super->record(m_cmd, m_sets[m_next & 1], !m_wasUpscaled || (in.frame.counts[3] & kFlagReset), in.sharpness);
+    step("Remix Plus SR");
+  } else if (largeAt) {
+    ScopedGpuProfileZone(m_cmd, "Snapdragon GSR 2");
+    Upscaler::Frame u{ finerWidth, finerHeight, in.largeWidth, in.largeHeight, { in.frame.jitter[0], in.frame.jitter[1] }, std::fabs(1 / in.frame.projXY[0]), in.still, !m_wasUpscaled || (in.frame.counts[3] & kFlagReset) != 0, (passes & 1) != 0 };
+    m_upscaler->record(m_cmd, m_sets[m_next & 1], u);
+    step("Snapdragon GSR 2");
+  }
+  m_wasUpscaled = largeAt != 0;
   barrier(C, VK_ACCESS_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_HOST_BIT, VK_ACCESS_HOST_READ_BIT);
   if (m_queries) vkCmdWriteTimestamp(m_cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, m_queries, 1);
   if (!check(vkEndCommandBuffer(m_cmd), "vkEndCommandBuffer")) return false;
@@ -1252,7 +1679,7 @@ bool Renderer::render(FrameInput& in) {
   VkSubmitInfo si{ VK_STRUCTURE_TYPE_SUBMIT_INFO }; si.commandBufferCount = 1; si.pCommandBuffers = &m_cmd;
   if (!check(vkQueueSubmit(m_queue, 1, &si, m_fence), "vkQueueSubmit")) { m_lost = true; return false; }
   recorder::submitted(m_next, in.width, in.height, in.detailWidth, in.instances.size(), pieces, m_gpuMs);
-  m_pendingScale = sky ? m_radianceScale : 1.0f; m_inFlight = true; m_submitted = std::chrono::steady_clock::now(); m_pending = { m_next++, in.width, in.height, in.detailWidth, in.detailHeight, detailAt }; m_resetHistory = m_resized = false;
+  m_pendingScale = sky ? m_radianceScale : 1.0f; m_inFlight = true; m_submitted = std::chrono::steady_clock::now(); m_pending = { m_next++, in.width, in.height, largeAt ? in.largeWidth : in.detailWidth, largeAt ? in.largeHeight : in.detailHeight, largeAt ? largeAt : detailAt, seenAt }; m_resetHistory = m_resized = false;
   ProfilerFrameN("Traced frame"); ProfilerPlotValueI64("Traced pixels", int64_t(in.width) * in.height); ProfilerPlotValueI64("Traced objects", in.instances.size()); ProfilerPlotValueI64("Lights", in.lights.size());
   if (in.sync) finishFrame();
   return !m_lost;

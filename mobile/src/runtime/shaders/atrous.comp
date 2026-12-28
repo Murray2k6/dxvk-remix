@@ -24,16 +24,41 @@ void main() {
   // A pixel is compared with its neighborhood's average until it has seen a few frames. On its own, one that no light has reached yet is
   // black and would keep everything else out.
   float own = luminance(c.rgb), mean = own, count = 1.0;
-  if (c.w < 16.0 || PASS == 0) for (int y = -1; y <= 1; ++y) for (int x = -1; x <= 1; ++x) {
+  // The two darkest and the two brightest neighbors.
+  vec2 low = vec2(1e30), high = vec2(-1.0);
+  vec3 around = vec3(0.0);
+  vec4 beside = vec4(0.0);                             // the same with neighbors on other faces of a round object
+  if (c.w < 32.0 || PASS == 0) for (int y = -1; y <= 1; ++y) for (int x = -1; x <= 1; ++x) {
     ivec2 s = p + ivec2(x, y) * min(stride, 2);
     if ((x == 0 && y == 0) || any(lessThan(s, ivec2(0))) || any(greaterThanEqual(s, size))) continue;
     vec4 sn = imageLoad(inNormal, s);
-    if (sn.w <= 0.0 || abs(sn.w - n.w) > 0.02 * n.w * float(stride) || dot(sn.xyz, n.xyz) < 0.9) continue;
-    mean += luminance(load(s).rgb); count += 1.0;
+    if (sn.w <= 0.0 || dot(sn.xyz, n.xyz) < 0.2) continue;
+    vec3 other = load(s).rgb;
+    float farther = sn.w - n.w, near_ = 0.02 * n.w * float(stride);
+    if (farther < near_ && farther > -0.05 * n.w) beside += vec4(other, 1.0);   // a face seen from the side recedes fast
+    if (abs(farther) > near_ || dot(sn.xyz, n.xyz) < 0.9) continue;
+    float l = luminance(other);
+    mean += l; count += 1.0; around += other;
+    low = l < low.x ? vec2(l, low.x) : vec2(low.x, min(low.y, l));
+    high = l > high.x ? vec2(l, high.x) : vec2(high.x, max(high.y, l));
   }
   // A lone bright pixel is a ray that found the sun's glow by luck. Every pass would keep it, because nothing around it is like it.
   if (PASS == 0 && count > 3.0) { float most = 2.0 * (mean - own) / (count - 1.0) + 1e-4; if (own > most) { c.rgb *= most / own; mean += most - own; own = most; } }
-  float lum = mix(mean / count, own, clamp(c.w / 16.0, 0.0, 1.0)), sigma = (0.15 + 3.0 / max(c.w, 1.0)) * max(lum, 0.01);
+  // A pixel that is darker or brighter than all of its neighbors but one had bad or good luck with its rays. At the edge of a shadow, more of
+  // them are as dark as the pixel itself.
+  if (PASS == 0 && count > 4.0 && (own < low.y || own > high.y)) {
+    float to = own < low.y ? low.y : high.y;
+    c.rgb = own > 1e-3 * to ? c.rgb * (to / own) : around * (to / max(luminance(around), 1e-6));
+    mean += to - own;
+    own = to;
+  }
+  // A face that is hardly a pixel wide has nothing to average with, so its light comes from the faces next to it.
+  if (PASS == 0 && count < 4.0 && beside.w > count) {
+    c.rgb = mix(beside.rgb / beside.w, c.rgb, (count - 1.0) / 3.0);
+    own = luminance(c.rgb);
+    mean = own * count;
+  }
+  float lum = mix(mean / count, own, clamp(c.w / 32.0, 0.0, 1.0)), sigma = (0.15 + 3.0 / max(c.w, 1.0)) * max(lum, 0.01);
   const float k[2] = float[](1.0, 0.5);
   vec3 sum = c.rgb; float wsum = 1.0;
   for (int y = -1; y <= 1; ++y) for (int x = -1; x <= 1; ++x) {

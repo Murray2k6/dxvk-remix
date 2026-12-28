@@ -216,10 +216,31 @@ public final class RemixTouch implements Runnable, View.OnTouchListener {
   }
 
   @Override public boolean onTouch(View v, MotionEvent e) {
-    int action = e.getActionMasked();
-    if (action == MotionEvent.ACTION_POINTER_UP && e.getActionIndex() == 0) action = MotionEvent.ACTION_CANCEL;  // the finger that began has left
-    if (action > MotionEvent.ACTION_CANCEL || pictureW <= 0) return true;
-    nativeTouch(action, (e.getRawX() - pictureX) / pictureW, (e.getRawY() - pictureY) / pictureH);
+    if (pictureW <= 0) return true;
+    switch (e.getActionMasked()) {
+      case MotionEvent.ACTION_DOWN:
+      case MotionEvent.ACTION_POINTER_DOWN:
+        pass(MotionEvent.ACTION_DOWN, e, e.getActionIndex());
+        break;
+      case MotionEvent.ACTION_UP:
+      case MotionEvent.ACTION_POINTER_UP:
+        pass(MotionEvent.ACTION_UP, e, e.getActionIndex());
+        break;
+      case MotionEvent.ACTION_MOVE:
+        for (int i = 0; i < e.getPointerCount(); i++) pass(MotionEvent.ACTION_MOVE, e, i);
+        break;
+      case MotionEvent.ACTION_CANCEL:
+        pass(MotionEvent.ACTION_CANCEL, e, 0);
+        break;
+      default:
+        break;
+    }
     return true;
+  }
+
+  /** Only the first finger has a place on the screen, so the others are measured from it. */
+  private void pass(int action, MotionEvent e, int index) {
+    float x = e.getRawX() - e.getX() + e.getX(index), y = e.getRawY() - e.getY() + e.getY(index);
+    nativeTouch(action | e.getPointerId(index) << 8, (x - pictureX) / pictureW, (y - pictureY) / pictureH);
   }
 }

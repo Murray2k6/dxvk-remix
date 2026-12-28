@@ -16,6 +16,18 @@ def "RootNode"
                 custom float inputs:reflection_roughness_constant = 0.5
             }
         }
+        over "mat_00000000000000AA" (
+            prepend apiSchemas = ["ParticleSystemAPI"]
+        )
+        {
+            float primvars:particle:spawnRatePerSecond = 30
+            float primvars:particle:gravityForce = -98
+            float2 primvars:particle:maxSpawnSize = (3, 4)
+            uniform token primvars:particle:collisionMode = "Kill"
+            bool primvars:particle:hideEmitter = true
+            float[] primvars:particle:minRotationSpeed:times = [0, 1]
+            float[] primvars:particle:minRotationSpeed:values = [1, 3]
+        }
     }
 
     def "meshes"

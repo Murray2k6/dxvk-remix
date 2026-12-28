@@ -25,6 +25,11 @@ int main(int argc, char** argv) {
     const auto f = mods.found(); std::printf("%s\n", kind); check(f && f->mods == 1, "one mod"); if (!f || !f->mods) { continue; }
     for (auto& p : f->problems) { std::printf("problem: %s\n", p.c_str()); }
     auto m = f->materials.find(0x0123456789ABCDEFull); check(m != f->materials.end(), "the material"); if (m != f->materials.end()) { const Material& x = f->all[size_t(m->second)]; check(near(x.roughnessValue, 0.5f), "the stronger layer wins"); check(x.color.find("/parts/wall.dds") != std::string::npos, "the weaker layer adds"); }
+    if (std::string(kind) == "usda") {
+      auto e = f->materials.find(0xAA);
+      const auto p = e == f->materials.end() ? nullptr : f->all[size_t(e->second)].particles;
+      check(p && f->all[size_t(e->second)].keepsLook && p->perSecond == 30 && p->gravity == -98 && p->maxSize.size() == 2 && p->maxSize[0][1] == 4 && p->collision == rpm::ParticlePreset::Kill && p->hideEmitter && p->minSpin.size() == 256 && near(p->minSpin[255], 3) && p->maxLife == 1, "a particle system");
+    }
     auto r = f->meshes.find(0xFEDCBA9876543210ull); check(r != f->meshes.end(), "the mesh"); if (r == f->meshes.end()) { continue; }
     check(!r->second.keepOriginal, "the original goes"); check(r->second.meshes.size() == 1 && r->second.lights.size() == 1, "a mesh and a light");
     const Mesh& s = r->second.meshes.at(0); check(s.indices.size() == 9, "three triangles"); check(s.material >= 0 && near(f->all[size_t(s.material)].metalValue, 1), "its own material");

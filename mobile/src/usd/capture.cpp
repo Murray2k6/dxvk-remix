@@ -50,7 +50,9 @@ bool writeMesh(const std::string& dir, uint64_t hash, const Capture::Shape& s, c
   f("def Xform \"%s\" (\n    prepend apiSchemas = [\"MaterialBindingAPI\"]\n)\n{\n    rel material:binding = </Looks/%s>\n    token visibility = \"inherited\"\n", name.c_str(), look.c_str());
   for (size_t p = 0; p < s.parts.size(); ++p) {
     const Mesh& m = s.parts[p]; const auto& v = m.vertices; auto d = [](float x) { return double(std::isfinite(x) ? x : 0.0f); };
-    f("\n    def Mesh \"mesh%s\"\n    {\n        uniform bool doubleSided = %d\n        uniform token orientation = \"rightHanded\"\n        uniform token subdivisionScheme = \"none\"\n        token visibility = \"inherited\"\n", p ? ("_" + std::to_string(p)).c_str() : "", s.doubleSided);
+    f("\n    def Mesh \"mesh%s\"\n    {\n", p ? ("_" + std::to_string(p)).c_str() : "");
+    for (const char* category : s.categories) { f("        custom uniform bool %s = 1\n", category); }
+    f("        uniform bool doubleSided = %d\n        uniform token orientation = \"rightHanded\"\n        uniform token subdivisionScheme = \"none\"\n        token visibility = \"inherited\"\n", s.doubleSided);
     f("        int[] faceVertexCounts = "); list(f, m.indices.size() / 3, [&](size_t) { f("3"); });
     f("        int[] faceVertexIndices = "); list(f, m.indices.size(), [&](size_t i) { f("%u", m.indices[i]); });
     f("        point3f[] points = "); list(f, v.size(), [&](size_t i) { f("(%.7g, %.7g, %.7g)", d(v[i].position[0]), d(v[i].position[1]), d(v[i].position[2])); });
@@ -66,27 +68,112 @@ bool writeMesh(const std::string& dir, uint64_t hash, const Capture::Shape& s, c
   f("}\n\nover \"Looks\"\n{\n    over \"%s\" (\n        prepend references = @../materials/%s.usda@</Looks/%s>\n    )\n    {\n    }\n}\n", look.c_str(), look.c_str(), look.c_str()); return f.close();
 }
 
+const char* lightType(const Capture::Lamp& l) {
+  return l.distant ? "DistantLight" : l.light.shape == Light::Rect ? "RectLight" : l.light.shape == Light::Disk ? "DiskLight" : "SphereLight";
+}
+
+bool writeLight(const std::string& dir, const Capture::Lamp& l, const Capture& c) {
+  const std::string name = "light_" + hex(l.name);
+  const Light& x = l.light;
+  File f(dir + "/lights/" + name + ".usda");
+  header(f, c, name);
+  const float peak = std::max({ x.radiance[0], x.radiance[1], x.radiance[2], 1e-6f });
+  const bool cone = !l.distant && x.coneCosine > -1;
+  f("def %s \"%s\"%s\n{\n", lightType(l), name.c_str(), l.distant ? "" : " (\n    prepend apiSchemas = [\"ShapingAPI\"]\n)");
+  f("    color3f inputs:color = (%.6g, %.6g, %.6g)\n    float inputs:intensity = %.6g\n", double(x.radiance[0] / peak), double(x.radiance[1] / peak), double(x.radiance[2] / peak), double(peak));
+  if (l.distant) {
+    f("    float inputs:angle = %.6g\n", double(l.angle));
+  } else {
+    if (x.shape == Light::Rect) {
+      f("    float inputs:width = %.6g\n    float inputs:height = %.6g\n", double(x.size[0]), double(x.size[1]));
+    } else {
+      f("    float inputs:radius = %.6g\n", double(x.size[0]));
+    }
+    // Remix has 180 degrees for a light without a cone, and USD has 90.
+    f("    float inputs:shaping:cone:angle = %.6g\n    float inputs:shaping:cone:softness = %.6g\n", cone ? std::acos(double(std::clamp(x.coneCosine, -1.0f, 1.0f))) * 57.295779513 : 180.0, double(cone ? x.coneSoftness : 0));
+  }
+  // A light shines along -Z.
+  float z[3] = { -x.direction[0], -x.direction[1], -x.direction[2] }, a[3] = { x.xAxis[0], x.xAxis[1], x.xAxis[2] };
+  if (!(z[0] * z[0] + z[1] * z[1] + z[2] * z[2] > 0.01f)) {
+    z[0] = z[1] = 0;
+    z[2] = 1;
+  }
+  if (l.distant || x.shape == Light::Sphere) {
+    const bool first = std::fabs(z[0]) < 0.9f;
+    const float e[3] = { first ? 1.0f : 0, first ? 0 : 1.0f, 0 };
+    a[0] = e[1] * z[2] - e[2] * z[1];
+    a[1] = e[2] * z[0] - e[0] * z[2];
+    a[2] = e[0] * z[1] - e[1] * z[0];
+    const float size = std::sqrt(a[0] * a[0] + a[1] * a[1] + a[2] * a[2]);
+    for (float& v : a) { v /= std::max(size, 1e-20f); }
+  }
+  const float b[3] = { z[1] * a[2] - z[2] * a[1], z[2] * a[0] - z[0] * a[2], z[0] * a[1] - z[1] * a[0] };
+  auto d = [](float v) { return double(v); };
+  f("    matrix4d xformOp:transform = ( (%.7g, %.7g, %.7g, 0), (%.7g, %.7g, %.7g, 0), (%.7g, %.7g, %.7g, 0), (%.9g, %.9g, %.9g, 1) )\n    uniform token[] xformOpOrder = [\"xformOp:transform\"]\n}\n",
+    d(a[0]), d(a[1]), d(a[2]), d(b[0]), d(b[1]), d(b[2]), d(z[0]), d(z[1]), d(z[2]), l.distant ? 0.0 : d(x.position[0]), l.distant ? 0.0 : d(x.position[1]), l.distant ? 0.0 : d(x.position[2]));
+  return f.close();
+}
+
 } // namespace
 
+static std::string because(const std::string& what) { return what + (errno ? std::string(" (") + std::strerror(errno) + ")" : ""); }
+
+bool prepareCapture(const std::string& base, std::string& error) {
+  for (const char* sub : { "", "/meshes", "/materials", "/textures", "/lights", "/thumbs" }) {
+    errno = 0;
+    if (!folder(base + sub)) {
+      error = because("The folder cannot be made: " + base + sub);
+      return false;
+    }
+  }
+  return true;
+}
+
+bool writeCaptureTexture(const std::string& base, uint64_t name, const Image& picture, std::string& error) {
+  errno = 0;
+  if (writeDds(base + "/textures/" + hex(name) + ".dds", picture)) {
+    return true;
+  }
+  error = because("A texture cannot be written");
+  return false;
+}
+
+bool writeCaptureMesh(const std::string& base, uint64_t name, const Capture::Shape& shape, const Capture& scene, std::string& error) {
+  errno = 0;
+  if (writeMesh(base, name, shape, scene)) {
+    return true;
+  }
+  error = because("A mesh cannot be written");
+  return false;
+}
+
 std::string writeCapture(const std::string& base, const Capture& c, std::string& error) {
-  auto fail = [&](const std::string& what) { error = what + (errno ? std::string(" (") + std::strerror(errno) + ")" : ""); return std::string(); }; errno = 0;
-  for (const char* sub : { "", "/meshes", "/materials", "/textures", "/lights" }) { if (!folder(base + sub)) { return fail("The folder cannot be made: " + base + sub); } } errno = 0;
-  for (auto& [h, i] : c.textures) { if (!writeDds(base + "/textures/" + hex(h) + ".dds", i)) { return fail("A texture cannot be written"); } }
+  auto fail = [&](const std::string& what) { error = because(what); return std::string(); };
+  if (!prepareCapture(base, error)) { return {}; }
+  for (auto& [h, i] : c.textures) { if (!writeCaptureTexture(base, h, i, error)) { return {}; } }
+  for (auto& [h, m] : c.meshes) { if (!m.parts.empty() && !writeCaptureMesh(base, h, m, c, error)) { return {}; } }
+  errno = 0;
   for (auto& [h, m] : c.looks) { if (!writeLook(base, h, m, c)) { return fail("A material cannot be written"); } }
-  for (auto& [h, m] : c.meshes) { if (!writeMesh(base, h, m, c)) { return fail("A mesh cannot be written"); } }
 
   char stamp[40]; const std::time_t now = std::time(nullptr); std::tm local{}; localtime_r(&now, &local); std::strftime(stamp, sizeof(stamp), "%Y-%m-%d_%H-%M-%S", &local);
-  const std::string path = base + "/capture_" + stamp + ".usda"; File f(path);
+  const std::string file = std::string("capture_") + stamp, path = base + "/" + file + ".usda";
+  // The Toolkit shows this picture in its list.
+  if (!c.thumbnail.rgba.empty()) { writeDds(base + "/thumbs/" + file + ".usda.dds", c.thumbnail); }
+  File f(path);
   header(f, c, "RootNode", "    customLayerData = {\n        dictionary cameraSettings = {\n            string boundCamera = \"/RootNode/cameras/Camera\"\n        }\n        string lightspeed_exe_name = " + quoted(c.game) + "\n        string lightspeed_game_name = " + quoted(c.game) + "\n        string lightspeed_geometry_hash_rules = \"positions,indices\"\n        string lightspeed_layer_type = \"capture\"\n    }\n");
-  f("def \"RootNode\"\n{\n    def Xform \"lights\"\n    {\n"); int n = 0;
-  for (auto& l : c.lights) {
-    const Light& x = l.light; float peak = std::max({ x.radiance[0], x.radiance[1], x.radiance[2], 1e-6f }); const char* type = l.distant ? "DistantLight" : x.shape == Light::Rect ? "RectLight" : x.shape == Light::Disk ? "DiskLight" : "SphereLight";
-    f("        def %s \"light_%016X\"\n        {\n            color3f inputs:color = (%.6g, %.6g, %.6g)\n            float inputs:intensity = %.6g\n", type, unsigned(++n), double(x.radiance[0] / peak), double(x.radiance[1] / peak), double(x.radiance[2] / peak), double(peak));
-    if (l.distant) { f("            float inputs:angle = %.6g\n", double(l.angle)); } else if (x.shape == Light::Rect) { f("            float inputs:width = %.6g\n            float inputs:height = %.6g\n", double(x.size[0]), double(x.size[1])); } else { f("            float inputs:radius = %.6g\n", double(x.size[0])); }
-    // A light shines along -Z.
-    float z[3] = { -x.direction[0], -x.direction[1], -x.direction[2] }, a[3] = { x.xAxis[0], x.xAxis[1], x.xAxis[2] }; if (l.distant || x.shape == Light::Sphere) { const int k = std::fabs(z[0]) < 0.9f ? 0 : 1; const float e[3] = { k == 0 ? 1.0f : 0, k == 1 ? 1.0f : 0, 0 }; a[0] = e[1] * z[2] - e[2] * z[1]; a[1] = e[2] * z[0] - e[0] * z[2]; a[2] = e[0] * z[1] - e[1] * z[0]; const float s = std::sqrt(a[0] * a[0] + a[1] * a[1] + a[2] * a[2]); for (float& v : a) { v /= std::max(s, 1e-20f); } }
-    const float b[3] = { z[1] * a[2] - z[2] * a[1], z[2] * a[0] - z[0] * a[2], z[0] * a[1] - z[1] * a[0] }; auto d = [](float v) { return double(v); };
-    f("            matrix4d xformOp:transform = ( (%.7g, %.7g, %.7g, 0), (%.7g, %.7g, %.7g, 0), (%.7g, %.7g, %.7g, 0), (%.9g, %.9g, %.9g, 1) )\n            uniform token[] xformOpOrder = [\"xformOp:transform\"]\n        }\n", d(a[0]), d(a[1]), d(a[2]), d(b[0]), d(b[1]), d(b[2]), d(z[0]), d(z[1]), d(z[2]), l.distant ? 0.0 : d(x.position[0]), l.distant ? 0.0 : d(x.position[1]), l.distant ? 0.0 : d(x.position[2]));
+  // The Toolkit takes the scale and the axes of its own renderer from here.
+  if (!c.settings.empty()) {
+    f("def RenderSettings \"remix_settings\"\n{\n    custom string[] remix:remix_config = ["); size_t n = 0;
+    for (const std::string& line : c.settings) { f("%s%s", n++ ? ", " : "", quoted(line).c_str()); }
+    f("]\n}\n\n");
+  }
+  f("def \"RootNode\"\n{\n    def Xform \"lights\"\n    {\n"); std::map<uint64_t, bool> lit;
+  for (const Capture::Lamp& l : c.lights) {
+    if (!lit.emplace(l.name, true).second) { continue; }
+    errno = 0;
+    if (!writeLight(base, l, c)) { return fail("A light cannot be written"); }
+    const std::string name = "light_" + hex(l.name);
+    f("        def %s \"%s\" (\n            prepend references = @./lights/%s.usda@</%s>\n        )\n        {\n        }\n", lightType(l), name.c_str(), name.c_str(), name.c_str());
   }
   f("    }\n\n    def \"meshes\"\n    {\n");
   for (auto& [h, m] : c.meshes) { f("        def Xform \"mesh_%s\" (\n            prepend apiSchemas = [\"MaterialBindingAPI\"]\n            prepend references = @./meshes/mesh_%s.usda@</mesh_%s>\n        )\n        {\n            rel material:binding = </RootNode/Looks/mat_%s>\n            token visibility = \"invisible\"\n        }\n", hex(h).c_str(), hex(h).c_str(), hex(h).c_str(), hex(m.look).c_str()); }

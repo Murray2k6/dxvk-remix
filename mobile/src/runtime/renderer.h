@@ -6,6 +6,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <unordered_map>
 #include <utility>
@@ -13,6 +14,8 @@
 #include <vulkan/vulkan.h>
 #include "bvh.h"
 #include "numos_sky.h"
+#include "fog.h"
+#include "super_resolution.h"
 #include "upscaler.h"
 
 namespace rpm {
@@ -37,6 +40,7 @@ struct Mesh {
   VkDeviceAddress blasAddress = 0;
   uint32_t triangles = 0;
   bool ready = false;                    // rays can hit it
+  uint32_t pins = 0; bool dead = false;  // kept for an export after the game has destroyed it
   // Where the shader finds the vertices and indices: addresses and bytes with ray tracing hardware, words of the scene buffer without.
   uint64_t vertexBase = 0, indexBase = 0; uint32_t vertexStep = 32, indexStep = 4;
   std::vector<Vertex> softVertices; std::vector<uint32_t> softIndices;   // until the tree is built
@@ -49,6 +53,16 @@ struct Texture {
   uint32_t width = 0, height = 0, mips = 1, slot = 0;
   bool linear = false;                   // the format decodes sRGB, or the data is linear
   uint32_t texelsAt = 0, texelWords = 0; bool srgb = false;  // without ray tracing hardware
+  uint32_t pins = 0; bool dead = false;
+};
+
+// A picture on its way back from the GPU.
+struct TextureRead {
+  Texture* texture = nullptr;
+  Buffer buffer;
+  Image between;                         // for formats that have to be unpacked
+  uint64_t frame = 0;                    // the one that copies it. 0: not yet
+  bool failed = false, swap = false;
 };
 
 struct GpuSurface  { uint32_t vertices[2], indices[2], material, flags, pad[2]; float prev[3][4]; };
@@ -66,11 +80,13 @@ struct GpuFrame {
   uint32_t pick[4];                      // the pixel whose material is asked for, and where the answer goes
   float jitter[4];                       // see common.glsl
   uint32_t before[4];                    // the traced size of the last frame, when it was another one
+  uint32_t large[4];                     // the picture that GSR 2 makes: its size, and where it begins in the output
+  float lamps[4], lampsMore[4], fogMedium[4], fogScatter[4], fogReach[4], fogNoise[4], fogNoiseMore[4], focus[4], matter[4], water[4], murk[4], waves[4], eyes[4], cache[4]; uint32_t debug[4]; float debugRange[4], debugMore[4]; uint32_t debugAt[4]; float grade[3][4];   // see common.glsl
 };
 static_assert(sizeof(GpuSurface) == 80 && sizeof(GpuMaterial) == 128 && sizeof(GpuLight) == 96, "std430 layouts");
 
 enum : uint32_t { kNoTexture = 0xffffffffu, kAlphaOpaque = 0, kAlphaTest = 1, kAlphaBlend = 2, kAlphaAdditive = 3,
-                  kMatClampU = 4, kMatClampV = 8, kMatAlbedoLinear = 16, kMatNearest = 32, kMatUnlit = 64, kMatGlow = 128, kMatPremultiplied = 256, kMatHexTiling = 512, kMatWater = 1024, kMatGround = 2048, kMatSharp = 4096, kMatScreen = 8192,
+                  kMatClampU = 4, kMatClampV = 8, kMatAlbedoLinear = 16, kMatNearest = 32, kMatUnlit = 64, kMatGlow = 128, kMatPremultiplied = 256, kMatHexTiling = 512, kMatWater = 1024, kMatEye = 65536, kMatViewModel = 131072, kMatGround = 2048, kMatSharp = 4096, kMatScreen = 8192, kMatTerrain = 16384 /* only the CPU tells these apart */, kMatParticle = 32768,
                   kMaskWorld = 1, kMaskSky = 2, kMaskAdditive = 4, kMaskEye = 16 /* what the eye's own rays look for */, kMaskNumos = 8 /* what every NUMOS ray looks for */, kFlagHasSky = 1, kFlagHasAdditive = 2, kFlagReset = 4, kFlagNumos = 8, kModeDirect = 1, kModeIndirect = 2, kModeRoulette = 4, kModeWhite = 8 };
 
 struct InstanceInput {
@@ -82,8 +98,14 @@ struct FrameInput {
   uint32_t width, height, denoisePasses;
   uint32_t detailWidth = 0, detailHeight = 0; // the size in which surfaces are drawn once more, with the light of the traced picture (0: not)
   bool sync;
-  bool upscale = false, still = false;   // Snapdragon GSR 2 makes the picture of the size detailWidth x detailHeight. still: the camera has not moved
+  bool superResolution = false;          // Remix Plus SR makes the large picture, and not Snapdragon GSR 2
+  float sharpness = 0.5f;                // of Remix Plus SR
+  uint32_t largeWidth = 0, largeHeight = 0;   // the size of the picture that an upscaler makes of the one in full detail, or of the traced one (0: not)
+  bool still = false;                    // the camera has not moved
   bool pick = false; uint32_t pickX = 0, pickY = 0;   // asks which material the eye sees at this pixel
+  bool fog = false;                      // light the volume of fog
+  bool seen = false;                     // keep what the eye sees for seenSurfaces()
+  bool debugFresh = false;               // starts to collect values for the debug view from the beginning
   bool tagged = false;                   // some material needs the larger version of the shaders
   uint32_t care = 0;                     // how often this GPU gave up before: the more, the smaller the jobs it gets
   bool numos = false; SkyInput sky;      // the sky's camera, settings and weather
@@ -103,7 +125,6 @@ public:
   bool init(std::string& error);
   void shutdown();
   // Where finished shaders are kept, so that the next start does not have to build them again.
-  static void setCacheFile(const std::string& path);
   static void leaveRayHardware();        // from the next start on
   // Builds the shaders on threads of its own, because a phone can take many seconds for them. The first call starts that.
   // Returns whether render() can be called.
@@ -118,6 +139,7 @@ public:
   Mesh* createMesh(const std::vector<Vertex>& vertices, const std::vector<uint32_t>& indices, std::vector<SurfaceRange> surfaces);
   void destroyMesh(Mesh* mesh);
   bool readMesh(const Mesh& mesh, std::vector<Vertex>& vertices, std::vector<uint32_t>& indices) const;   // of a mesh with one surface
+  bool readTriangle(const Mesh& mesh, size_t surface, uint32_t triangle, Vertex (&out)[3]) const;
   // Data holds all mips, tightly packed. With one mip of an uncompressed format, the chain is generated.
   Texture* createTexture(uint32_t w, uint32_t h, uint32_t mips, VkFormat format, const void* data, size_t size);
   void destroyTexture(Texture* texture);
@@ -127,10 +149,23 @@ public:
   // Copies for a capture. The GPU has to be idle, and a texture has to have been drawn with once.
   bool readMesh(const Mesh& mesh, std::vector<Vertex>& vertices, std::vector<uint32_t>& indices);
   bool readTexture(const Texture& texture, uint32_t& width, uint32_t& height, std::vector<uint8_t>& rgba);
+  // Pinned meshes and textures stay until they are unpinned, also when they are destroyed meanwhile.
+  void pin(Mesh* mesh) { ++mesh->pins; }
+  void pin(Texture* texture) { ++texture->pins; }
+  void unpin(Mesh* mesh);
+  void unpin(Texture* texture);
+  // Reads a texture back along with the next frames, a few of them per frame, so that nothing has to wait for the GPU.
+  std::shared_ptr<TextureRead> readLater(Texture* texture);
+  bool endOfRead(const TextureRead& read) const { return read.failed || m_soft || m_lost || (read.frame && m_done.index >= read.frame); }
+  bool takeRead(TextureRead& read, uint32_t& width, uint32_t& height, std::vector<uint8_t>& rgba);
+  void endRead(TextureRead& read);
   SkyStatus skyStatus() const { return m_sky ? m_sky->status() : SkyStatus(); }
   const Meter& meter() const { return m_meter; }
   void buildMeshes(uint32_t triangleBudget);           // starts the frame: picks the meshes to build this time
+  void buildNow(Mesh* mesh);                           // before all others, for this frame
   bool render(FrameInput& input);
+  // What the last frame saw, as in SeenSurfaces of particles.h. Null when that frame was not asked for it.
+  const uint32_t* seenSurfaces(uint32_t& width, uint32_t& height) const;
 
   const void* framePixels() const { return m_done.index ? static_cast<const uint32_t*>(m_output[m_done.index & 1].map) + m_done.detailAt : nullptr; }
   uint32_t frameWidth() const { return m_done.detailAt ? m_done.detailWidth : m_done.width; }
@@ -143,10 +178,21 @@ public:
   // Whether Snapdragon GSR 2 can be used. The first call starts to build its shaders.
   bool upscalerReady(bool wait);
   bool upscalerSupported();
+  // The same for Remix Plus SR.
+  bool superResolutionReady(bool wait);
+  bool superResolutionSupported();
+  // The shaders that the settings can need beside those of every frame.
+  struct Prewarm { bool tagged = false, detail = false, fog = false, upscaler = false, superResolution = false; };
+  void prewarm(const Prewarm& wish, bool wait);
+  bool buildingFog() const { return m_fog && m_fog->building(); }
   bool buildingTagged() const { return m_taggedBuild != nullptr; }      // the shaders for marked surfaces are on their way
-  uint32_t submittedDetail() const { return m_pending.detailWidth; }   // the width in which rays draw the surfaces of that frame once more, or 0
+  uint32_t submittedDetail() const { return m_pending.detailWidth; }   // the width of that frame's picture in full detail, or of the one that GSR 2 makes, or 0
   void buildGently() { m_gentle = true; }                               // for a GPU that gave up: one tree after the other, and simple ones
   float gpuMs() const { return m_gpuMs; }
+  // How long each step of the last frame took on the GPU, in the order of the frame.
+  const std::vector<std::pair<const char*, float>>& stepTimes() const { return m_stepMs; }
+  // After the GPU gave up: the step it was in, and what the driver reports.
+  std::string trouble() const;
   const std::string& error() const { return m_error; }   // the last call that failed, and with what
   uint64_t memoryBytes() const { return m_memoryBytes; }
   uint32_t pendingBuilds() const { return uint32_t(m_unbuilt.size()); }
@@ -157,7 +203,7 @@ private:
   struct Block { VkDeviceMemory memory; VkDeviceSize size; void* map; std::vector<Range> free; };
   struct Pool { uint32_t type; bool image; std::vector<Block> blocks; };
   struct Upload { Texture* texture; Buffer staging; std::vector<VkBufferImageCopy> regions; bool generate; };
-  struct FrameId { uint64_t index = 0; uint32_t width = 0, height = 0, detailWidth = 0, detailHeight = 0, detailAt = 0; };
+  struct FrameId { uint64_t index = 0; uint32_t width = 0, height = 0, detailWidth = 0, detailHeight = 0, detailAt = 0, seenAt = 0; };
 
   bool check(VkResult r, const char* what);
   bool allocate(const VkMemoryRequirements& req, MemKind kind, bool image, Allocation& out);
@@ -174,8 +220,14 @@ private:
   void dropOldImages();
   void writeFrameDescriptors();
   void finishFrame();
+  // Marks the end of a step of the frame on the GPU.
+  void step(const char* name);
+  std::string stepOnGpu() const;
+  std::string driverFault() const;
   void later(std::function<void()> fn) { m_trash.push_back(std::move(fn)); }
   void recordUploads();
+  void recordReads();
+  std::vector<std::shared_ptr<TextureRead>> m_reads;
   bool recordBlasBuilds();
   bool recordTlas(const FrameInput& input);
   bool beginSky(FrameInput& input);
@@ -197,6 +249,17 @@ private:
   PFN_vkGetAccelerationStructureDeviceAddressKHR m_asAddress = nullptr;
   PFN_vkGetBufferDeviceAddress m_bufferAddress = nullptr; // not exported by libvulkan.so before Android 13
 
+  // The steps of the frame that the GPU has, each with a time from the GPU itself.
+  static constexpr uint32_t kMostSteps = 190;
+  std::vector<const char*> m_steps;
+  std::vector<std::pair<const char*, float>> m_stepMs;
+  std::unique_ptr<std::mutex> m_stepLock = std::make_unique<std::mutex>();
+  uint64_t m_lastTick = 0;                                              // when the frame before ended
+  // What the driver can say about a lost device, and which buffers had which addresses.
+  PFN_vkGetDeviceFaultInfoEXT m_faultInfo = nullptr;
+  struct Held { VkDeviceSize size; uint64_t freed; VkBufferUsageFlags usage; };
+  std::map<VkDeviceAddress, Held> m_addresses;
+
   VkCommandPool m_cmdPool = VK_NULL_HANDLE; VkCommandBuffer m_cmd = VK_NULL_HANDLE; std::vector<VkCommandBuffer> m_cmds; size_t m_cmdUsed = 0; VkFence m_fence = VK_NULL_HANDLE; VkQueryPool m_queries = VK_NULL_HANDLE;
   VkDescriptorSetLayout m_setLayout = VK_NULL_HANDLE; VkPipelineLayout m_layout = VK_NULL_HANDLE; VkDescriptorPool m_descPool = VK_NULL_HANDLE; VkDescriptorSet m_sets[2]{};
   VkSampler m_samplers[8]{};
@@ -207,11 +270,17 @@ private:
   bool m_gentle = false;
   bool m_soft = false, m_images = true; Arena m_scene, m_texels; uint32_t m_tablesAt = 0, m_tablesWords = 0; Buffer m_screen; std::vector<uint32_t> m_textureTable; bool m_full = false;
   uint32_t m_width = 0, m_height = 0; VkDeviceSize m_outputBytes[2] = {}; bool m_resized = false;
-  std::unique_ptr<Upscaler> m_upscaler; bool m_wasUpscaled = false;
+  std::unique_ptr<SuperResolution> m_super;
+  std::unique_ptr<Upscaler> m_upscaler; std::unique_ptr<Fog> m_fog; bool m_fogOn = false; bool m_wasUpscaled = false;
   std::unique_ptr<NumosSky> m_sky; Image m_environment, m_cloudShadow; float m_radianceScale = 1, m_pendingScale = 1; Meter m_meter;
   Image m_light, m_albedo, m_base, m_normal[2], m_motion, m_history[2], m_ping, m_pong; bool m_imagesNew = false;
   Image m_oldNormal, m_oldHistory; Buffer m_oldScreen; uint32_t m_oldWidth = 0, m_oldHeight = 0;   // the light of the last frame, when that had another size
-  Buffer m_output[2], m_frameBuf, m_surfaceBuf, m_materialBuf, m_lightBuf, m_instanceBuf, m_scratch, m_tlasBuf;
+  Buffer m_output[2], m_frameBuf, m_surfaceBuf, m_materialBuf, m_lightBuf, m_instanceBuf, m_scratch, m_tlasBuf, m_lightCache;
+  bool m_cacheNew = false;
+  VkPipeline m_debug[2]{};                                              // the debug views, after an even or an odd number of denoiser passes
+  std::shared_ptr<PipelineBuild> m_debugBuild;
+  uint32_t m_debugFrames[2]{};                                          // that each output has collected
+  bool readyDebug(bool wait);
   VkAccelerationStructureKHR m_tlas = VK_NULL_HANDLE; VkDeviceSize m_tlasSize = 0;
 
   std::vector<Mesh*> m_unbuilt, m_building; std::vector<Upload> m_uploads; std::vector<uint32_t> m_freeSlots; std::vector<std::function<void()>> m_trash;

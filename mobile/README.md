@@ -10,7 +10,7 @@ Path tracing for Android games through the Remix Plus API. It lives in this fold
 
 ![The same program without and with the wrapper](docs/compare.png)
 
-Status: 0.9.0, a test build. A game on a phone with a Snapdragon 8 Gen 3 and a PSP game in PPSSPP have run with ray tracing, and both pictures had errors that later versions address. The fixes have not been confirmed on a phone. The wrapper was tested on Linux, where Mesa drew the games and a software Vulkan driver traced them, through the same layer entry points Android calls.
+Status: 0.9.1, a test build. A game on a phone with a Snapdragon 8 Gen 3 and a PSP game in PPSSPP have run with ray tracing, and both pictures had errors that later versions address. The fixes have not been confirmed on a phone. The wrapper was tested on Linux, where Mesa drew the games and a software Vulkan driver traced them, through the same layer entry points Android calls.
 
 ## What it needs
 
@@ -63,7 +63,7 @@ Tap the tab on the screen edge to slide the Remix menu in. Drag the tab to move 
 The first start of a game shows it as usual for a while, until the ray tracing shaders are built. The menu then says **Preparing…**. Later starts are quicker, because the shaders are kept.
 
 - **Ray tracing switch:** compare with the plain game at any time.
-- **Quality:** Fast, Balanced and High presets, resolution, the [upscaler](docs/Upscalers.md) (automatic, Snapdragon GSR 1 or 2), bounces, rays, noise filter, bloom, lens effects, materials, view distance and debug views.
+- **Quality:** Fast, Balanced and High presets, resolution, the [upscaler](docs/Upscalers.md) (automatic, Snapdragon GSR 1 or 2, Remix Plus SR), bounces, rays, noise filter, bloom, lens effects, materials, view distance and debug views.
 - **Light:** exposure, auto exposure, glow.
 - **Sky:** a simple sky, or Numos with the desktop's tabs: weather presets, sun and time of day, clouds, haze, night, and every Numos setting.
 - **Textures:** tap something in the picture or a texture in the list, and mark it as World, UI, Sky or Ignore. What you tapped lights up for a moment. **More categories** holds the other marks of the desktop. [docs/TextureTags.md](docs/TextureTags.md) says what each one does. Objects without a texture are in the list too, as a plain tile.
@@ -157,6 +157,8 @@ Set `mobile.logDraws = True` in `remix_mobile.conf` and follow the log.
 | Too slow | Lower `rtx.resolutionScale`. The picture stays sharp, because `mobile.fullDetail` keeps textures and edges in the size of the screen. Then `rtx.pathMaxBounces = 0`, then try `mobile.skipRaster = True`. Without ray tracing hardware that turns full detail off. |
 
 The switches from the stretched picture to the white objects are off for every game, and also in the menu under Stats, How this game draws. When you know what a game needs, add a file for it to [`games/`](games): [docs/Profiling.md](docs/Profiling.md#a-fix-for-one-game).
+
+More to read: [the free camera](docs/FreeCamera.md), [lens, water, materials and frame pacing](docs/Look.md), [light in the air](docs/Volumetrics.md), [debug views](docs/DebugViews.md), [shaders before the first frame](docs/ShaderCompiler.md), and [what mobile has of the desktop's settings](docs/Parity.md).
 
 To find out what makes a game slow, record it with Tracy: [docs/Profiling.md](docs/Profiling.md).
 

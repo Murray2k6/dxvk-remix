@@ -1,10 +1,12 @@
 // The OpenGL ES wrapper: watches a game's GLES calls, rebuilds its 3D scene through the Remix API and draws the path-traced
 // frame under the game's UI. The game's own calls always go through, so an unsupported draw or GPU leaves the game as it was.
 #define XXH_INLINE_ALL
+#include "../runtime/version.h"
 #include "../../../src/util/xxHash/xxhash.h"
 #include "gles_layer.h"
 #include "mirror.h"
 #include "../runtime/profile.h"
+#include "../runtime/pacing.h"
 #include "remix_mobile.h"
 #include "recorder.h"
 #include "camera_motion.h"
@@ -26,6 +28,7 @@
 #include <memory>
 #include <mutex>
 #include <set>
+#include <sstream>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -39,9 +42,9 @@
 #include <GLES3/gl32.h>
 #include <GLES2/gl2ext.h>
 
-constexpr const char* kWrapperVersion = "0.9.0";
+using rpm::kWrapperVersion;
 namespace rpm { void logf(const char* fmt, ...) __attribute__((format(printf, 1, 2))); void markPosedMesh(remixapi_MeshHandle mesh); void setGameLights(const std::vector<std::array<float, 10>>& lights); void setScreenCamera(uint64_t picture, const float* camera); void leaveRayHardware(); bool canPresentWithin(uint32_t milliseconds); std::string presentError(); void askLessOfGpu(); bool gpuStuck(); void detailWithoutPicture(); }
-namespace rpm { uint64_t frameWithoutDetail(); bool buildingTagged(); int upscalerOfPicture(); void pickAt(float x, float y); bool picked(uint64_t& name); }
+namespace rpm { std::string gpuTrouble(); std::vector<std::pair<const char*, float>> gpuSteps(); CameraStatus cameraStatus(); void steerCamera(const CameraSteering& steering); std::vector<LightLine> lightLines(); std::vector<std::string> gradeNames(); std::vector<CameraLine> cameraPath(float aspect); uint64_t frameWithoutDetail(); bool buildingTagged(); int upscalerOfPicture(); void keepsGamePicture(bool can); void pickAt(float x, float y); bool picked(uint64_t& name); void flash(const std::vector<uint64_t>& names); }
 using rpm::logf;
 
 namespace {
@@ -124,10 +127,11 @@ struct Sampling { bool nearest = false, clampU = false, clampV = false; };
 // A texture that holds one small picture for each kind of block. Every picture gets a name of its own, which stays the same when it changes.
 // Every texture name with a tag, whatever the tag is. The version changes with them.
 std::map<std::string, std::vector<uint64_t>> g_tagsBySet;
-std::unordered_set<uint64_t> g_tagged;
+std::unordered_set<uint64_t> g_tagged, g_groundTags;                  // the second: Terrain, which cuts nothing out of a solid draw
 uint64_t g_tagVersion = 1;
 
-struct Sheet { std::vector<int> marked; uint64_t markedAt = 0, signature = 0; int across = 0, width = 0, height = 0; uint64_t version = 0; std::vector<uint8_t> pixels; std::unordered_map<int, uint64_t> sent; };   // sent: the content that Remix has. marked: the pictures with a tag
+struct Marked { std::vector<int> tiles; uint64_t at = 0, signature = 0; };                 // the pictures of a sheet that a tag cuts out of a draw
+struct Sheet { Marked marked[2]; int across = 0, width = 0, height = 0; uint64_t version = 0; std::vector<uint8_t> pixels; std::unordered_map<int, uint64_t> sent; };   // sent: the content that Remix has. marked: for solid draws, and for see-through ones
 struct TextureObj {
   std::shared_ptr<Sheet> sheet;                                       // with mobile.blockTextures
   Sampling sampling;
@@ -175,6 +179,7 @@ struct Context {
   GLuint overlayProgram = 0, copyProgram = 0, overlayTexture = 0, copyFbo = 0, copyTexture = 0; GLint copySrgb = -1; GLuint copyArrayProgram = 0, copySampler = 0; GLint copyArraySrgb = -1, copyArrayLayer = -1; int overlayW = 0, overlayH = 0, copySize = 0;
   GLuint gsrProgram = 0; GLint gsrSize = -1; bool noGsr = false;
   GLuint detailProgram = 0, detailTexture[2] = {}; GLint detailSize = -1, detailLevel = -1; int detailW[2] = {}, detailH[2] = {}; uint64_t detailFrame[2] = {}; bool noDetail = false;   // the game's own picture of a frame that is being traced
+  GLuint betweenProgram = 0, plainProgram = 0, frames[2] = {}, motion = 0; int framesW = 0, framesH = 0, motionW = 0, motionH = 0, frame = 0; uint64_t betweenPicture = 0; bool noBetween = false;   // see FrameGeneration
   GLuint menuProgram = 0, menuFont = 0; GLint menuScale = -1; unsigned menuFontVersion = 0;
   bool front = false; GLuint clearedFbo = 0;                          // the depth was cleared after 3D draws: a hand or weapon follows
   std::vector<std::pair<GLuint, GLsizeiptr>> captureBuffers; size_t captureUsed = 0;
@@ -195,7 +200,7 @@ struct Config {
   bool streamedMeshes = false, pictureInScene = false, readClipDistances = false, transposed = false, materialColors = false, movingOrigin = false, perVertex = false, shaderOpacity = false, premultipliedAlpha = false, traceVulkan = false, findMatrices = false, skyFirst = false, projectedVertices = false, otherCameras = false, softwareRays = false, gameLights = false;
   int blockTextures = 0, fieldOfView = 60, textureSize = 512, texturesPerFrame = 8, evictFrames = 240, skinnedVertexLimit = 65536;
   std::vector<std::string> names[kRoles], albedoSamplers, materialColorNames, viewport; std::unordered_set<uint64_t> uiTextures, lightmapTextures, smoothTextures, keptTextures, screenTextures, unlightingTextures;
-  std::vector<std::pair<std::string, std::string>> runtime; std::string path, folder, menuButton = "right, 0.38";
+  std::vector<std::pair<std::string, std::string>> runtime; std::string path, folder, menuButton = "right, 0.38", blocks;
 };
 struct Stats { uint32_t recorded = 0, instanced = 0, unresolved = 0, otherCamera = 0, noPosition = 0, notTriangles = 0, noShadow = 0; };
 
@@ -267,6 +272,7 @@ bool setOwn(const std::string& k, const std::string& v) {
   if (bool* b = boolSetting(k)) { *b = isOn(v); return true; }
   if (auto* i = intSetting(k)) { *i->value = std::clamp(std::atoi(v.c_str()), i->low, i->high); return true; }
   if (k == "mobile.menuButton") { g_config.menuButton = v; return true; }
+  if (k == "mobile.blocks") { g_config.blocks = v; return true; }
   return false;
 }
 
@@ -288,8 +294,9 @@ void noteTags(const std::string& key, const std::string& names) {
     own.push_back(std::strtoull(name.c_str(), nullptr, 16));
   }
   g_tagged.clear();
+  g_groundTags.clear();
   for (const auto& [set, tags] : g_tagsBySet) {
-    g_tagged.insert(tags.begin(), tags.end());
+    (set == "rtx.terrainTextures" ? g_groundTags : g_tagged).insert(tags.begin(), tags.end());
   }
   ++g_tagVersion;
 }
@@ -977,20 +984,21 @@ void addTileMesh(SceneMesh& m, uint64_t key, const std::vector<remixapi_Hardcode
 }
 
 // Finds out which pictures of a sheet have a tag, when that has changed.
-void findMarked(const TextureObj& t) {
-  Sheet& s = *t.sheet;
-  if (s.markedAt == g_tagVersion) {
-    return;
+const Marked& findMarked(const TextureObj& t, bool blend) {
+  const int count = t.sheet->across * t.sheet->across;
+  Marked& s = t.sheet->marked[blend];
+  if (s.at == g_tagVersion) {
+    return s;
   }
-  s.markedAt = g_tagVersion;
-  s.marked.clear();
-  s.signature = 0;
-  for (int tile = -1; !g_tagged.empty() && tile < s.across * s.across; ++tile) {
-    if (const uint64_t name = tileName(t, tile); g_tagged.count(name)) {
-      s.marked.push_back(tile);
+  s = { {}, g_tagVersion, 0 };
+  const bool any = !g_tagged.empty() || (blend && !g_groundTags.empty());
+  for (int tile = -1; any && tile < count; ++tile) {
+    if (const uint64_t name = tileName(t, tile); g_tagged.count(name) || (blend && g_groundTags.count(name))) {
+      s.tiles.push_back(tile);
       s.signature = hashValue(tile * 2 + int(g_config.smoothTextures.count(name)), s.signature);
     }
   }
+  return s;
 }
 
 // Divides a draw by the pictures of the sheet that its triangles show. Triangles that show more than one keep the whole sheet.
@@ -1013,7 +1021,7 @@ void addTiles(SceneMesh& m, uint64_t key, const std::vector<remixapi_HardcodedVe
     }
     parts.push_back(name);
   };
-  for (int tile : t.sheet->marked) {
+  for (int tile : t.sheet->marked[r.blend].tiles) {
     if (auto list = byTile.extract(tile)) {
       std::map<int, std::vector<uint32_t>> one;
       one.insert(std::move(list));
@@ -1086,6 +1094,7 @@ GLuint buildProgram(const char* fs, const char* vs = kQuadVs) {
 }
 
 // Saves everything our quads touch, and puts it back.
+uint64_t g_framesBetween = 0;                                            // made by the frame generation
 struct StateGuard {
   Context& c; bool es3; GLint fboDraw = 0, fboRead = 0, viewport[4], sampler = 0, packBuffer = 0, unpackBuffer = 0, pack[2] = {}, unpack[5] = {}, texture = 0, textureArray = 0; GLboolean mask[4], depthMask;
   GLboolean on[6]; static constexpr GLenum caps[6] = { GL_BLEND, GL_DEPTH_TEST, GL_CULL_FACE, GL_SCISSOR_TEST, GL_STENCIL_TEST, GL_DITHER };
@@ -1364,9 +1373,10 @@ bool besideCamera(const Record& r, const float* view, const float* proj, float* 
 
 // Keeps the game's own picture of the frame that has just been handed over, until that is traced.
 void keepDetail(Context& c) {
-  if (g_mirror.on) return;
-  const uint64_t frame = rpm::frameWithoutDetail();
-  if (!frame || c.version < 3 || c.noDetail || g_config.skipRaster) return;
+  const bool can = !g_mirror.on && c.version >= 3 && !c.noDetail && !g_config.skipRaster;
+  rpm::keepsGamePicture(can);
+  const uint64_t frame = can ? rpm::frameWithoutDetail() : 0;
+  if (!frame) return;
   StateGuard guard(c); const int slot = int(frame & 1);
   if (!c.detailTexture[slot]) GLR(glGenTextures)(1, &c.detailTexture[slot]);
   next_glBindFramebuffer(GL_READ_FRAMEBUFFER, g_target.fbo); next_glBindTexture(GL_TEXTURE_2D, c.detailTexture[slot]);
@@ -1395,7 +1405,9 @@ bool showPicture(Context& c) {
     for (auto [k, v] : { std::pair{ GL_TEXTURE_MIN_FILTER, GL_LINEAR }, { GL_TEXTURE_MAG_FILTER, GL_LINEAR }, { GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE }, { GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE } }) GLR(glTexParameteri)(GL_TEXTURE_2D, GLenum(k), v);
   } else next_glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, GLsizei(f.width), GLsizei(f.height), GL_RGBA, GL_UNSIGNED_BYTE, f.pixels);
   next_glBindFramebuffer(GL_FRAMEBUFFER, g_target.fbo); next_glViewport(g_target.area[0], g_target.area[1], g_surfaceW, g_surfaceH);
-  if (rpm::upscalerOfPicture() == 1 && int(f.width) < g_surfaceW && !c.noGsr) {
+  const int slot = int(f.frameIndex & 1);
+  const bool fromGame = c.detailTexture[slot] && c.detailFrame[slot] == f.frameIndex && c.detailW[slot] > int(f.width);
+  if (rpm::upscalerOfPicture() == 1 && int(f.width) < g_surfaceW && !c.noGsr && !fromGame) {
     if (!c.gsrProgram) {
       c.gsrProgram = buildProgram(kGsrFs, kGsrVs);
       GLint linked = 0;
@@ -1411,8 +1423,7 @@ bool showPicture(Context& c) {
       return true;
     }
   }
-  const int slot = int(f.frameIndex & 1);
-  if (!c.detailTexture[slot] || c.detailFrame[slot] != f.frameIndex || c.detailW[slot] <= int(f.width)) { next_glUseProgram(c.overlayProgram); guard.quad(); return true; }
+  if (!fromGame) { next_glUseProgram(c.overlayProgram); guard.quad(); return true; }
   if (!c.detailProgram) { c.detailProgram = buildProgram(kDetailFs, kDetailVs); next_glUniform1i(GLR(glGetUniformLocation)(c.detailProgram, "game"), 1); c.detailSize = GLR(glGetUniformLocation)(c.detailProgram, "size"); c.detailLevel = GLR(glGetUniformLocation)(c.detailProgram, "level"); }
   next_glUseProgram(c.detailProgram); GLR(glUniform2f)(c.detailSize, float(f.width), float(f.height)); GLR(glUniform1f)(c.detailLevel, std::max(std::log2(float(c.detailW[slot]) / float(f.width)) - 1.0f, 0.0f));
   GLint texture = 0, sampler = 0; next_glActiveTexture(GL_TEXTURE1); GLR(glGetIntegerv)(GL_TEXTURE_BINDING_2D, &texture); GLR(glGetIntegerv)(GL_SAMPLER_BINDING, &sampler); GLR(glBindSampler)(1, 0);
@@ -1427,8 +1438,9 @@ void restartAfterFailure() {
   remixapi_MobileStats s{}; s.structSize = sizeof(s); remixapi_mobile_GetStats(&s); remixapi_MobileCaps caps{}; caps.structSize = sizeof(caps); remixapi_mobile_GetCaps(&caps); char at[480];
   std::snprintf(at, sizeof(at), " at %u x %u with %u objects, %.0f MB, %.0f ms, %s, %s", s.tracedWidth, s.tracedHeight, s.instances, double(s.deviceMemoryBytes) / 1048576, double(s.gpuMilliseconds), caps.deviceName, s.rayTracingHardware ? "with its own ray tracing" : "with a compute shader");
   const bool stuck = rpm::gpuStuck();
-  rpm::recorder::gaveUp(stuck);
-  g_gpuFailure = rpm::presentError() + at; ++g_gpuFailures; g_failuresInARow = g_frame - g_failedAt > 1800 ? 1 : g_failuresInARow + 1; g_failedAt = g_frame; logf("the GPU gave up, %d of %d: %s", g_failuresInARow, kTries, g_gpuFailure.c_str());
+  const std::string trouble = rpm::gpuTrouble();
+  rpm::recorder::gaveUp(stuck, trouble);
+  g_gpuFailure = rpm::presentError() + at + (trouble.empty() ? "" : "; " + trouble); ++g_gpuFailures; g_failuresInARow = g_frame - g_failedAt > 1800 ? 1 : g_failuresInARow + 1; g_failedAt = g_frame; logf("the GPU gave up, %d of %d: %s", g_failuresInARow, kTries, g_gpuFailure.c_str());
   g_remix.Shutdown(); g_meshes.clear(); g_remixTextures.clear(); g_materials.clear(); g_wanted.clear(); g_havePicture = false; g_preparing = true; g_cutNext = true;
   if (!stuck && g_failuresInARow < kTries) {
     rpm::askLessOfGpu();
@@ -1551,7 +1563,7 @@ void submitScene(Context& c) {
     remixapi_InstanceInfoMaterialOverrideEXT material{}; material.sType = REMIXAPI_STRUCT_TYPE_INSTANCE_INFO_MATERIAL_OVERRIDE_EXT; if (!tiled) material.material = materialFor(r, texture ? texture : r.mark);
     remixapi_InstanceInfoBlendEXT blend{}; blend.sType = REMIXAPI_STRUCT_TYPE_INSTANCE_INFO_BLEND_EXT; blend.pNext = tiled ? nullptr : &material; blend.alphaTestEnabled = r.cutout && !r.blend; blend.alphaTestReferenceValue = uint32_t(std::clamp(std::lround(r.alphaRef * 255), 1l, 255l)); blend.alphaTestCompareOp = 6;
     blend.alphaBlendEnabled = r.blend; blend.srcColorBlendFactor = vkBlendFactor(r.src); blend.dstColorBlendFactor = vkBlendFactor(r.dst);
-    remixapi_InstanceInfo inst{}; inst.sType = REMIXAPI_STRUCT_TYPE_INSTANCE_INFO; inst.pNext = &blend; inst.mesh = mesh; inst.doubleSided = r.doubleSided; inst.categoryFlags = r.sky ? REMIXAPI_INSTANCE_CATEGORY_BIT_SKY : 0;
+    remixapi_InstanceInfo inst{}; inst.sType = REMIXAPI_STRUCT_TYPE_INSTANCE_INFO; inst.pNext = &blend; inst.mesh = mesh; inst.doubleSided = r.doubleSided; inst.categoryFlags = r.sky ? REMIXAPI_INSTANCE_CATEGORY_BIT_SKY : hand ? REMIXAPI_INSTANCE_CATEGORY_BIT_VIEW_MODEL : 0;
     if (r.worldUi || (tiled && tiled->tiles.size() == 1 && g_config.uiTextures.count(texture))) inst.categoryFlags |= REMIXAPI_INSTANCE_CATEGORY_BIT_WORLD_UI;
     for (int row = 0; row < 3; ++row) for (int col = 0; col < 4; ++col) inst.transform.matrix[row][col] = world[col * 4 + row];
     if (g_remix.DrawInstance(&inst) == REMIXAPI_ERROR_CODE_SUCCESS) { ++g_stats.recorded; ++g_tracedNow; became(r, kTraced); }
@@ -1595,6 +1607,7 @@ struct MenuHost final : rpm_menu::Host {
     if (bool* b = boolSetting(k)) { v = *b ? "True" : "False"; return true; }
     if (auto* i = intSetting(k)) { v = std::to_string(*i->value); return true; }
     if (k == "mobile.menuButton") { v = g_config.menuButton; return true; }
+    if (k == "mobile.blocks") { v = g_config.blocks; return true; }
     uint32_t size = 0; if (remixapi_GetConfigValue(key, nullptr, &size) != REMIXAPI_ERROR_CODE_SUCCESS) return false;
     v.resize(size); if (remixapi_GetConfigValue(key, &v[0], &size) != REMIXAPI_ERROR_CODE_SUCCESS) return false;
     v.resize(size - 1); return true;
@@ -1612,7 +1625,7 @@ struct MenuHost final : rpm_menu::Host {
       if (set == &g_config.lightmapTextures) for (auto& c : g_contexts) if (c.second.objects) for (auto& [id, p] : c.second.objects->programs) if (!p.notColor.empty()) { p.notColor.clear(); p.sampler = p.firstSampler; p.arraySampler = p.firstArray; p.factsKey = 0; p.readBefore.clear(); }
     }
   }
-  void set(const char* key, const std::string& v) override { std::string old; if (!std::strcmp(key, "mobile.lightningStrike")) { apply(key, v); return; } if (!get(key, old) || old == v) return; if (!std::strcmp(key, "mobile.menuButton")) { apply(key, v); write({ { key, "" } }, g_config.path); return; } before.emplace(key, old); apply(key, v); std::string now; if (get(key, now) && before[key] == now) before.erase(key); }
+  void set(const char* key, const std::string& v) override { std::string old; if (!std::strcmp(key, "mobile.lightningStrike") || !std::strcmp(key, "rtx.camera.enableFreeCamera") || !std::strncmp(key, "mobile.camera.", 14)) { apply(key, v); return; } if (!get(key, old) || old == v) return; if (!std::strcmp(key, "mobile.menuButton")) { apply(key, v); write({ { key, "" } }, g_config.path); return; } before.emplace(key, old); apply(key, v); std::string now; if (get(key, now) && before[key] == now) before.erase(key); }
   bool dirty() override { return !before.empty(); }
   void undo() override { auto old = std::move(before); before.clear(); for (auto& [k, v] : old) apply(k, v); }
   // Rewrites only the lines that changed, so the file keeps its comments and order.
@@ -1712,19 +1725,80 @@ struct MenuHost final : rpm_menu::Host {
   }
   static const char* setName(rpm_menu::Tag t) { static const char* const n[] = { "", "rtx.uiTextures", "rtx.skyBoxTextures", "rtx.ignoreTextures" }; return n[t]; }
   std::vector<uint64_t> hashes(rpm_menu::Tag t) { std::vector<uint64_t> out; std::string v; if (get(setName(t), v)) for (auto& h : split(v)) out.push_back(std::strtoull(h.c_str(), nullptr, 16)); return out; }
+  // The block that a picture of a sheet belongs to, with the names of all its pictures. See mobile.blocks in docs/TextureTags.md.
+  rpm_menu::Block shownBlock;
+  uint64_t shownBlockOf = 0;
+  std::string shownBlocks;
+  const rpm_menu::Block& block(uint64_t hash) override {
+    if (hash == shownBlockOf && shownBlocks == g_config.blocks) {
+      return shownBlock;
+    }
+    shownBlockOf = hash;
+    shownBlocks = g_config.blocks;
+    shownBlock = { "", { hash } };
+    for (const auto& [id, t] : allTextures()) {
+      const int count = t.sheet ? t.sheet->across * t.sheet->across : 0;
+      int tile = 0;
+      while (tile < count && tileName(t, tile) != hash) {
+        ++tile;
+      }
+      if (tile == count) {
+        continue;
+      }
+      for (const std::string& entry : split(g_config.blocks)) {          // "Grass 16 32 0": its name, and the numbers of its pictures
+        const size_t end = entry.find_first_of("0123456789");
+        std::vector<int> tiles;
+        std::istringstream numbers(end == std::string::npos ? "" : entry.substr(end));
+        for (int n; numbers >> n;) {
+          if (n >= 0 && n < count) {
+            tiles.push_back(n);
+          }
+        }
+        if (std::find(tiles.begin(), tiles.end(), tile) == tiles.end()) {
+          continue;
+        }
+        shownBlock = { trim(entry.substr(0, end)), {} };
+        for (int n : tiles) {
+          shownBlock.pictures.push_back(tileName(t, n));
+        }
+        return shownBlock;
+      }
+    }
+    return shownBlock;
+  }
+  // The list without some textures, or with them at its end.
+  static std::string listed(const std::vector<std::string>& names, const std::vector<uint64_t>& which, bool on) {
+    std::string v;
+    auto add = [&](uint64_t h) {
+      char b[24];
+      std::snprintf(b, sizeof(b), "0x%016llX", static_cast<unsigned long long>(h));
+      v += (v.empty() ? "" : ", ") + std::string(b);
+    };
+    for (const std::string& name : names) {
+      if (const uint64_t h = std::strtoull(name.c_str(), nullptr, 16); std::find(which.begin(), which.end(), h) == which.end()) {
+        add(h);
+      }
+    }
+    for (uint64_t h : which) {
+      if (on) {
+        add(h);
+      }
+    }
+    return v;
+  }
+  // Both act on the whole block.
   void tag(uint64_t hash, rpm_menu::Tag tag) override {
     for (auto t : { rpm_menu::kUi, rpm_menu::kSky, rpm_menu::kIgnore }) {
-      std::string v; for (uint64_t h : hashes(t)) if (h != hash) { char b[24]; std::snprintf(b, sizeof(b), "0x%016llX", static_cast<unsigned long long>(h)); v += (v.empty() ? "" : ", ") + std::string(b); }
-      if (t == tag) { char b[24]; std::snprintf(b, sizeof(b), "0x%016llX", static_cast<unsigned long long>(hash)); v += (v.empty() ? "" : ", ") + std::string(b); }
-      set(setName(t), v);
+      if (std::string old; get(setName(t), old)) {
+        set(setName(t), listed(split(old), block(hash).pictures, t == tag));
+      }
     }
   }
   bool in(const char* set, uint64_t hash) override { std::string v; if (get(set, v)) for (auto& h : split(v)) if (std::strtoull(h.c_str(), nullptr, 16) == hash) return true; return false; }
   void put(const char* key, uint64_t hash, bool on) override {
-    std::string v, old; if (!get(key, old)) return; char b[24];
-    for (auto& h : split(old)) if (const uint64_t other = std::strtoull(h.c_str(), nullptr, 16); other != hash) { std::snprintf(b, sizeof(b), "0x%016llX", static_cast<unsigned long long>(other)); v += (v.empty() ? "" : ", ") + std::string(b); }
-    if (on) { std::snprintf(b, sizeof(b), "0x%016llX", static_cast<unsigned long long>(hash)); v += (v.empty() ? "" : ", ") + std::string(b); }
-    set(key, v);
+    if (std::string old; get(key, old)) {
+      set(key, listed(split(old), block(hash).pictures, on));
+    }
   }
   bool tagged(uint64_t hash) { for (auto t : { rpm_menu::kUi, rpm_menu::kSky, rpm_menu::kIgnore }) for (uint64_t h : hashes(t)) if (h == hash) return true; return false; }
   std::vector<rpm_menu::TextureItem> textures() override {
@@ -1772,10 +1846,21 @@ struct MenuHost final : rpm_menu::Host {
       hash = 0;
       return true;
     }
-    return rpm::picked(hash);
+    if (!rpm::picked(hash)) {
+      return false;
+    }
+    rpm::flash(block(hash).pictures);
+    return true;
   }
   bool heldBack() override { return g_heldBack && !g_config.rayTracing; }
   bool building() override { return rpm::buildingTagged(); }
+  std::vector<std::pair<const char*, float>> steps() override { return rpm::gpuSteps(); }
+  rpm::ShaderWait shaders() override { return g_state == kRunning ? rpm::shaderWait() : rpm::ShaderWait(); }
+  rpm::CameraStatus camera() override { return rpm::cameraStatus(); }
+  void steer(const rpm::CameraSteering& steering) override { rpm::steerCamera(steering); }
+  std::vector<rpm::CameraLine> cameraPath(float aspect) override { return rpm::cameraPath(aspect); }
+  std::vector<rpm::LightLine> lights() override { return rpm::lightLines(); }
+  std::vector<std::string> grades() override { return rpm::gradeNames(); }
   std::string problem() override { return g_state == kRunning ? "" : g_state == kUntried ? "Waiting for the game to draw." : g_problem.empty() ? "Ray tracing is switched off in remix_mobile.conf (mobile.enable)." : g_problem; }
   int uiState() override { return g_remix.GetUIState ? int(g_remix.GetUIState()) : 0; }
   void setUiState(int s) override { if (g_remix.SetUIState) g_remix.SetUIState(remixapi_UIState(s)); }
@@ -1914,7 +1999,7 @@ void endFrame() {
 
 // The first line is a word for the app, the rest is for whoever looks into a problem.
 std::string reportText() {
-  Lock l(g_lock); std::string out; char b[600];
+  Lock l(g_lock); std::string out; char b[2400];
   auto line = [&](const char* f, auto... v) { std::snprintf(b, sizeof(b), f, v...); out += b; out += '\n'; };
   const char* result = g_state == kOff ? "off" : g_tracedFrames ? "traced" : !g_gameFrames ? "no-opengl" : g_state == kRunning && g_scene ? "nothing-traced" : "no-3d";
   line("%s", result); line("wrapper %s", kWrapperVersion);
@@ -1922,7 +2007,17 @@ std::string reportText() {
   if (g_state == kOff) line("problem: %s", g_problem.empty() ? "switched off in the settings file" : g_problem.c_str());
   line("frames: %llu by the game, %llu by Android's windows, %llu traced", static_cast<unsigned long long>(g_gameFrames), static_cast<unsigned long long>(g_androidFrames), static_cast<unsigned long long>(g_tracedFrames));
   if (!g_glName.empty()) line("OpenGL: %s", g_glName.c_str());
+  if (g_framesBetween) line("frames made in between: %llu", static_cast<unsigned long long>(g_framesBetween));
   if (g_gpuFailures) line("the GPU gave up %d times, the last time: %s", g_gpuFailures, g_gpuFailure.c_str());
+  if (const auto steps = rpm::gpuSteps(); !steps.empty()) {
+    std::string all;
+    for (const auto& [name, ms] : steps) {
+      char one[80];
+      std::snprintf(one, sizeof(one), "%s%s %.1f", all.empty() ? "" : ", ", name, double(ms));
+      all += one;
+    }
+    line("GPU steps in ms: %s", all.c_str());
+  }
   if (g_mirror.on) line("%s", "drawn with Vulkan");
   if (g_fromVulkan) line("%s", "the game asked for Vulkan and was sent to OpenGL ES");
   if (rpm::isTranslated()) line("runs through a translator, %d calls caught", g_caught);
@@ -2212,8 +2307,7 @@ bool onDraw(const DrawCall& d) {
     TextureObj& t = allTextures()[r.texture]; if (t.width < uint32_t(n) * 4 || t.width % uint32_t(n) || t.height % uint32_t(n)) return nullptr;
     if (!t.sheet) { t.sheet = std::make_shared<Sheet>(); t.sheet->across = n; } return &t;
   }();
-  if (sheet) findMarked(*sheet);
-  if (sheet && sheet->sheet->signature) key = hashValue(sheet->sheet->signature, key);
+  if (const uint64_t cut = sheet ? findMarked(*sheet, r.blend).signature : 0) key = hashValue(cut, key);
   if (sheet) key = hashValue(sheet->sheet->across, hashValue(r.sampling.nearest, hashBytes(r.tint, sizeof(r.tint), key)));
   const bool layered = !listed && p.arraySampler && r.texture; const int partAt = listed ? p.matrixIndex : layered ? p.layer : -1; const int meaning[6] = { p.uvAt[0], p.uvAt[1], p.facts.vertexColor, p.facts.vertexAlpha, p.facts.bakedLight, g_config.shaderOpacity ? int(p.facts.opacity[0] * 100) << 8 | int(p.facts.opacity[1] * 100) : 0 }; key = hashBytes(meaning, sizeof(meaning), key);
   for (int loc : { p.position, p.normal, p.texcoord, p.color, partAt }) {
@@ -2267,8 +2361,177 @@ EGLContext hook_eglCreateContext(EGLDisplay d, EGLConfig config, EGLContext shar
   g_contexts[made] = std::move(fresh); return made;
 }
 EGLBoolean hook_eglDestroyContext(EGLDisplay d, EGLContext c) { EGLBoolean ok = next_eglDestroyContext(d, c); if (ok) { Lock l(g_lock); auto it = g_contexts.find(c); if (it != g_contexts.end() && t_ctx != &it->second) g_contexts.erase(it); } return ok; }
-EGLBoolean hook_eglSwapBuffers(EGLDisplay d, EGLSurface s) { { Lock l(g_lock); endFrame(); } return next_eglSwapBuffers(d, s); }
-EGLBoolean hook_eglSwapBuffersWithDamageKHR(EGLDisplay d, EGLSurface s, const EGLint* r, EGLint n) { { Lock l(g_lock); endFrame(); } return g_state == kRunning ? next_eglSwapBuffersWithDamageKHR(d, s, nullptr, 0) : next_eglSwapBuffersWithDamageKHR(d, s, r, n); }
+// Frame generation. Between two frames of the game, one more is made that shows everything half way. The path tracer knows how far each surface has
+// moved. What did not change at all, like most of a game's buttons, stays where it is.
+const char* const kPlainFs = "precision mediump float; varying highp vec2 uv; uniform sampler2D t; void main() { gl_FragColor = vec4(texture2D(t, uv).rgb, 1.0); }";
+const char* const kBetweenFs = R"(precision highp float;
+varying highp vec2 uv;
+uniform sampler2D t, before, motion;
+uniform vec4 menu;                                       // stays as it is: left, bottom, right, top
+uniform vec2 step_;                                      // between two places of the motion
+vec2 moved(vec2 at) {
+  vec4 m = floor(texture2D(motion, vec2(at.x, 1.0 - at.y)) * 255.0 + 0.5);
+  vec2 v = m.xz + m.yw * 256.0;
+  v -= step(32768.0, v) * 65536.0;
+  return v / 32767.0 * vec2(1.0, -1.0);
+}
+bool rests(vec2 at) { vec3 d = abs(texture2D(t, at).rgb - texture2D(before, at).rgb); return max(d.r, max(d.g, d.b)) < 0.006; }
+void main() {
+  vec3 now = texture2D(t, uv).rgb;
+  gl_FragColor = vec4(now, 1.0);
+  if (rests(uv) || (all(greaterThan(uv, menu.xy)) && all(lessThan(uv, menu.zw)))) return;
+  vec2 at = uv;
+  for (int i = 0; i < 3; ++i) at = uv - moved(at) * 0.5;
+  // At the edge of an object, the motion of a neighbor can fit better.
+  float best = 9.0;
+  vec2 from = at;
+  for (int i = 0; i < 5; ++i) {
+    vec2 side = i == 0 ? vec2(0.0) : vec2(i == 1 || i == 2 ? 1.0 : -1.0, i == 1 || i == 3 ? 1.0 : -1.0);
+    vec2 m = moved(from + side * step_), here = uv - m * 0.5;
+    vec3 off = abs(texture2D(t, here).rgb - texture2D(before, here + m).rgb);
+    float bad = off.r + off.g + off.b + (i == 0 ? 0.0 : 0.02);
+    if (bad < best) { best = bad; at = here; }
+  }
+  vec2 middle = (at - uv) * -2.0;
+  vec2 way = middle, then_ = at + way;
+  if (max(abs(way.x), abs(way.y)) > 0.3 || then_.x < 0.0 || then_.y < 0.0 || then_.x > 1.0 || then_.y > 1.0) return;
+  vec3 a = texture2D(t, at).rgb, b = texture2D(before, then_).rgb, d = abs(a - b);
+  float apart = max(d.r, max(d.g, d.b));
+  if (length(way) > 0.002 && rests(at)) a = b;           // a button that stands still would leave a trail
+  gl_FragColor = vec4(mix(mix(a, b, 0.5), a, smoothstep(0.15, 0.4, apart)), 1.0);
+}
+)";
+
+// Returns whether the frame in the middle is in the back buffer. The game's own frame is kept to be shown after it.
+bool drawBetween(Context& c) {
+  uint32_t mw = 0, mh = 0;
+  uint64_t picture = 0;
+  const uint32_t* words = rpm::motionOfPicture(mw, mh, picture);
+  EGLint w = 0, h = 0;
+  surfaceSize(w, h);
+  if (!words || !mw || !mh || w < 64 || h < 64 || c.noBetween || g_mirror.on || c.version < 3) return false;
+  StateGuard guard(c);
+  auto smooth = [](GLint filter) {
+    for (auto [k, v] : { std::pair{ GL_TEXTURE_MIN_FILTER, filter }, { GL_TEXTURE_MAG_FILTER, filter }, { GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE }, { GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE } }) GLR(glTexParameteri)(GL_TEXTURE_2D, GLenum(k), v);
+  };
+  if (!c.betweenProgram) {
+    c.betweenProgram = buildProgram(kBetweenFs);
+    GLint linked = 0;
+    GLR(glGetProgramiv)(c.betweenProgram, GL_LINK_STATUS, &linked);
+    c.noBetween = !linked;
+    next_glUniform1i(GLR(glGetUniformLocation)(c.betweenProgram, "before"), 1);
+    next_glUniform1i(GLR(glGetUniformLocation)(c.betweenProgram, "motion"), 2);
+    c.plainProgram = buildProgram(kPlainFs);
+    GLR(glGenTextures)(2, c.frames);
+    GLR(glGenTextures)(1, &c.motion);
+    if (c.noBetween) return false;
+  }
+  const bool sized = c.framesW == w && c.framesH == h;
+  if (!sized) {
+    for (GLuint t : c.frames) {
+      next_glBindTexture(GL_TEXTURE_2D, t);
+      next_glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+      smooth(GL_LINEAR);
+    }
+    c.framesW = w;
+    c.framesH = h;
+  }
+  next_glBindFramebuffer(GL_FRAMEBUFFER, 0);
+  c.frame ^= 1;
+  next_glBindTexture(GL_TEXTURE_2D, c.frames[c.frame]);
+  GLR(glCopyTexSubImage2D)(GL_TEXTURE_2D, 0, 0, 0, 0, 0, w, h);
+  const bool follows = sized && picture == c.betweenPicture + 1;        // both frames show pictures that belong together
+  c.betweenPicture = picture;
+  if (!follows) return false;
+  static std::vector<uint32_t> two;
+  two.resize(size_t(mw) * mh);
+  for (size_t i = 0; i < two.size(); ++i) two[i] = words[i * 3 + 2];
+  // The game's textures at the units 1 and 2 come back after the drawing.
+  GLint kept[2] = {}, samplers[2] = {};
+  for (int k = 0; k < 2; ++k) {
+    next_glActiveTexture(GLenum(GL_TEXTURE1 + k));
+    GLR(glGetIntegerv)(GL_TEXTURE_BINDING_2D, &kept[k]);
+    GLR(glGetIntegerv)(GL_SAMPLER_BINDING, &samplers[k]);
+    GLR(glBindSampler)(GLuint(1 + k), 0);
+  }
+  next_glBindTexture(GL_TEXTURE_2D, c.motion);
+  if (c.motionW != int(mw) || c.motionH != int(mh)) {
+    next_glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, GLsizei(mw), GLsizei(mh), 0, GL_RGBA, GL_UNSIGNED_BYTE, two.data());
+    smooth(GL_NEAREST);
+    c.motionW = int(mw);
+    c.motionH = int(mh);
+  } else {
+    next_glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, GLsizei(mw), GLsizei(mh), GL_RGBA, GL_UNSIGNED_BYTE, two.data());
+  }
+  next_glActiveTexture(GL_TEXTURE1);
+  next_glBindTexture(GL_TEXTURE_2D, c.frames[c.frame ^ 1]);
+  next_glActiveTexture(GL_TEXTURE0);
+  next_glBindTexture(GL_TEXTURE_2D, c.frames[c.frame]);
+  next_glViewport(0, 0, w, h);
+  next_glUseProgram(c.betweenProgram);
+  const rpm_menu::Region menu = rpm_menu::region();
+  GLR(glUniform4f)(GLR(glGetUniformLocation)(c.betweenProgram, "menu"), menu.visible ? menu.x0 - 0.01f : 2, 1 - menu.y1 - 0.02f, menu.x1 + 0.01f, 1 - menu.y0 + 0.02f);
+  GLR(glUniform2f)(GLR(glGetUniformLocation)(c.betweenProgram, "step_"), 1.0f / float(mw), 1.0f / float(mh));
+  guard.quad();
+  for (int k = 0; k < 2; ++k) {
+    next_glActiveTexture(GLenum(GL_TEXTURE1 + k));
+    next_glBindTexture(GL_TEXTURE_2D, GLuint(kept[k]));
+    GLR(glBindSampler)(GLuint(1 + k), GLuint(samplers[k]));
+  }
+  next_glActiveTexture(GL_TEXTURE0);
+  return true;
+}
+void drawKept(Context& c) {
+  StateGuard guard(c);
+  next_glBindFramebuffer(GL_FRAMEBUFFER, 0);
+  next_glBindTexture(GL_TEXTURE_2D, c.frames[c.frame]);
+  next_glViewport(0, 0, c.framesW, c.framesH);
+  next_glUseProgram(c.plainProgram);
+  guard.quad();
+}
+
+// Shows the frame when it is its turn. With low latency, the game may only be one frame ahead of the GPU, where drivers let it be two or three.
+template <typename Swap> EGLBoolean pacedSwap(Swap swap) {
+  using Clock = std::chrono::steady_clock;
+  static rpm::FrameLimiter limiter;
+  static thread_local GLsync last = nullptr;
+  static Clock::time_point shown{};
+  static float interval = 0;                                            // the usual time between two frames of the game, in seconds
+  static const auto fence = reinterpret_cast<GLsync (*)(GLenum, GLbitfield)>(driverFunction("glFenceSync"));
+  static const auto wait = reinterpret_cast<GLenum (*)(GLsync, GLbitfield, GLuint64)>(driverFunction("glClientWaitSync"));
+  static const auto remove = reinterpret_cast<void (*)(GLsync)>(driverFunction("glDeleteSync"));
+  const rpm::Pacing p = rpm::pacing();
+  limiter.wait(p.frameRateLimit);
+  const auto now = Clock::now();
+  const float took = std::chrono::duration<float>(now - shown).count();
+  shown = now;
+  interval += (std::clamp(took, 0.0f, 0.25f) - interval) * 0.2f;
+  if (p.frameGeneration && interval > 0.012f) {
+    Context* c = nullptr;
+    {
+      Lock l(g_lock);
+      if (g_state == kRunning && ctx().objects == g_scene && drawBetween(ctx())) c = &ctx();
+    }
+    if (c) {
+      swap();
+      // The game's own frame follows in the middle of the time until the next one.
+      std::this_thread::sleep_until(now + std::chrono::duration_cast<Clock::duration>(std::chrono::duration<float>(std::min(interval, 0.1f) * 0.5f)));
+      Lock l(g_lock);
+      drawKept(*c);
+      ++g_framesBetween;
+    }
+  }
+  const EGLBoolean ok = swap();
+  if (last) {
+    wait(last, GL_SYNC_FLUSH_COMMANDS_BIT, 100000000);
+    remove(last);
+    last = nullptr;
+  }
+  if (p.lowLatency && fence && wait && remove) last = fence(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+  return ok;
+}
+EGLBoolean hook_eglSwapBuffers(EGLDisplay d, EGLSurface s) { { Lock l(g_lock); endFrame(); } return pacedSwap([&] { return next_eglSwapBuffers(d, s); }); }
+EGLBoolean hook_eglSwapBuffersWithDamageKHR(EGLDisplay d, EGLSurface s, const EGLint* r, EGLint n) { { Lock l(g_lock); endFrame(); } return pacedSwap([&] { return g_state == kRunning ? next_eglSwapBuffersWithDamageKHR(d, s, nullptr, 0) : next_eglSwapBuffersWithDamageKHR(d, s, r, n); }); }
 
 void hook_glBindBuffer(GLenum t, GLuint b) { next_glBindBuffer(t, b); Lock l(g_lock); Context& c = ctx(); if (t == GL_ELEMENT_ARRAY_BUFFER) c.vaos[c.vao].elements = b; else c.bound[t] = b; }
 void hook_glBindBufferBase(GLenum t, GLuint i, GLuint b) { next_glBindBufferBase(t, i, b); Lock l(g_lock); Context& c = ctx(); c.bound[t] = b; if (t == GL_UNIFORM_BUFFER) c.uniformBuffers[i] = { GLintptr(b), 0, 0 }; }
@@ -2582,12 +2845,13 @@ std::string rpm_menu::report() {
 }
 #ifndef __ANDROID__
 extern "C" __attribute__((visibility("default"))) const char* remix_test_report() { static std::string text; text = reportText(); return text.c_str(); } // for preload.cpp
+extern "C" __attribute__((visibility("default"))) void remix_test_set(const char* key, const char* value) { Lock l(g_lock); g_remix.SetConfigVariable(key, value); }
 #endif
 
 extern "C" {
 // Android's GLES layer interface (Android 10 and later). The loader calls Initialize once, then GetProcAddress for each entry point.
 remixapi_ErrorCode REMIXAPI_CALL remixapi_mobile_MenuTouch(uint32_t action, float x, float y) {
-  if (action > 3 || !(x >= -1 && x <= 2) || !(y >= -1 && y <= 2)) return REMIXAPI_ERROR_CODE_INVALID_ARGUMENTS;
+  if ((action & 255) > 3 || action >> 8 > 31 || !(x >= -1 && x <= 2) || !(y >= -1 && y <= 2)) return REMIXAPI_ERROR_CODE_INVALID_ARGUMENTS;
   rpm_menu::touch(int(action), x, y); return REMIXAPI_ERROR_CODE_SUCCESS;
 }
 void AndroidGLESLayer_Initialize(void* layer, void* (*next)(void*, const char*)) { g_resolve = next; g_resolveUser = layer; logf("Remix Plus Mobile layer loaded"); rpm::watchVulkan(); }

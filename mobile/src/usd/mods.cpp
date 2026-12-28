@@ -1,5 +1,7 @@
 #include "mods.h"
+#include "../runtime/background.h"
 #include "usd_layer.h"
+#include "../../../src/lssusd/curve_utils.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
@@ -51,6 +53,159 @@ bool hashIn(const std::string& name, const char* prefix, uint64_t& hash) {
   char* end; hash = std::strtoull(name.c_str() + n, &end, 16); return !*end;
 }
 
+// The ParticleSystemAPI of a prim, with the defaults of src/usd-plugins/RemixParticleSystem. Returns null when the prim has none.
+std::shared_ptr<const ParticlePreset> particles(const Prim& prim) {
+  const std::string start = "primvars:particle:";
+  const auto first = prim.attributes.lower_bound(start);
+  if (first == prim.attributes.end() || first->first.compare(0, start.size(), start)) {
+    return nullptr;
+  }
+  auto out = std::make_shared<ParticlePreset>();
+  ParticlePreset& p = *out;
+  auto get = [&](const std::string& name) { return prim.attribute(start + name); };
+  auto numbers = [&](const std::string& name) {
+    std::vector<float> list;
+    if (const Value* v = get(name)) {
+      for (size_t i = 0; i < v->numbers(); ++i) {
+        list.push_back(float(v->number(i)));
+      }
+    }
+    return list;
+  };
+  auto number = [&](const char* name, float otherwise) { const Value* v = get(name); return v && v->numbers() ? float(v->number()) : otherwise; };
+  auto on = [&](const char* name) { return number(name, 0) != 0; };
+  auto choice = [&](const char* name, std::initializer_list<const char*> names) {
+    const Value* v = get(name);
+    int k = 0;
+    for (const char* n : names) {
+      ++k;
+      if (v && v->text() == n) {
+        return k;
+      }
+    }
+    return 0;
+  };
+  auto types = [&](const std::string& name) {
+    std::vector<CurveUtils::TangentType> list;
+    if (const Value* v = get(name)) {
+      for (const std::string& s : v->strings) {
+        list.push_back(CurveUtils::parseTangentType(s.c_str()));
+      }
+    }
+    return list;
+  };
+  // One curve over the life. Returns whether there is one.
+  auto curve = [&](const std::string& name, std::vector<float>& to, float otherwise) {
+    CurveUtils::FloatCurveData c;
+    c.times = numbers(name + ":times");
+    c.values = numbers(name + ":values");
+    c.inTangentTypes = types(name + ":inTangentTypes");
+    c.outTangentTypes = types(name + ":outTangentTypes");
+    c.inTangentValues = numbers(name + ":inTangentValues");
+    c.outTangentValues = numbers(name + ":outTangentValues");
+    c.inTangentTimes = numbers(name + ":inTangentTimes");
+    c.outTangentTimes = numbers(name + ":outTangentTimes");
+    return CurveUtils::bakeFloatCurve(c, to, CurveUtils::kDefaultAnimationResolution, otherwise);
+  };
+  // Several curves side by side, or else the plain values at birth and at the end.
+  auto lists = [&](const std::string& name, std::initializer_list<const char*> parts, const char* birth, const char* end, float atBirth, float atEnd, auto& to) {
+    constexpr size_t n = std::tuple_size_v<std::remove_reference_t<decltype(to[0])>>;
+    std::vector<float> channels[n];
+    bool any = false;
+    size_t k = 0;
+    for (const char* part : parts) {
+      any |= curve(name + part, channels[k++], atBirth);
+    }
+    if (any) {
+      to.resize(channels[0].size());
+      for (size_t i = 0; i < to.size(); ++i) {
+        for (size_t c = 0; c < n; ++c) {
+          to[i][c] = channels[c][i];
+        }
+      }
+      return;
+    }
+    to.resize(2);
+    const std::vector<float> plain[2] = { numbers(birth), numbers(end) };
+    for (size_t i = 0; i < 2; ++i) {
+      for (size_t c = 0; c < n; ++c) {
+        to[i][c] = c < plain[i].size() ? plain[i][c] : i ? atEnd : atBirth;
+      }
+    }
+  };
+  auto colors = [&](const std::string& name, const char* birth, const char* end, std::vector<std::array<float, 4>>& to) {
+    struct Color { float x, y, z, w; };
+    CurveUtils::ColorGradientDataT<Color> g;
+    g.times = numbers(name + ":times");
+    const std::vector<float> flat = numbers(name + ":values");
+    for (size_t i = 0; i + 3 < flat.size(); i += 4) {
+      g.values.push_back({ flat[i], flat[i + 1], flat[i + 2], flat[i + 3] });
+    }
+    std::vector<Color> baked;
+    if (CurveUtils::bakeColorGradient(g, baked)) {
+      for (const Color& c : baked) {
+        to.push_back({ c.x, c.y, c.z, c.w });
+      }
+      return;
+    }
+    const std::vector<float> plain[2] = { numbers(birth), numbers(end) };
+    for (size_t i = 0; i < 2; ++i) {
+      to.push_back({ 1, 1, 1, i ? 0.0f : 1.0f });
+      for (size_t c = 0; plain[i].size() == 4 && c < 4; ++c) {
+        to[i][c] = plain[i][c];
+      }
+    }
+  };
+  auto spins = [&](const char* name, const char* birth, const char* end, std::vector<float>& to) {
+    if (!curve(name, to, 0)) {
+      to = { number(birth, 0), number(end, 0) };
+    }
+  };
+  colors("minColor", "minSpawnColor", "minTargetColor", p.minColor);
+  colors("maxColor", "maxSpawnColor", "maxTargetColor", p.maxColor);
+  lists("minSize", { ":x", ":y" }, "minSpawnSize", "minTargetSize", 10, 0, p.minSize);
+  lists("maxSize", { ":x", ":y" }, "maxSpawnSize", "maxTargetSize", 10, 0, p.maxSize);
+  spins("minRotationSpeed", "minSpawnRotationSpeed", "minTargetRotationSpeed", p.minSpin);
+  spins("maxRotationSpeed", "maxSpawnRotationSpeed", "maxTargetRotationSpeed", p.maxSpin);
+  const float fastest = number("maxSpeed", -1);                        // of older mods, for all three directions
+  lists("maxVelocity", { ":x", ":y", ":z" }, "", "", fastest, fastest, p.maxVelocity);
+  p.most = int(std::clamp(number("maxNumParticles", 10000), 0.0f, 100000.0f));
+  p.perSecond = number("spawnRatePerSecond", 0);
+  p.burstSeconds = number("spawnBurstDuration", 0);
+  p.minLife = number("minTimeToLive", 1);
+  p.maxLife = number("maxTimeToLive", 1);
+  p.hideEmitter = on("hideEmitter");
+  p.spawnTexcoords = on("useSpawnTexcoords");
+  p.fromMotion = number("initialVelocityFromMotion", 0);
+  p.fromNormal = number("initialVelocityFromNormal", 0);
+  p.coneDegrees = number("initialVelocityConeAngleDegrees", 0);
+  p.rotationDegrees = number("initialRotationDeviationDegrees", 0);
+  p.gravity = number("gravityForce", 0);
+  p.restricted[0] = on("restrictVelocityX");
+  p.restricted[1] = on("restrictVelocityY");
+  p.restricted[2] = on("restrictVelocityZ");
+  p.turbulent = on("useTurbulence");
+  p.turbulenceForce = number("turbulenceForce", 5);
+  p.turbulenceFrequency = number("turbulenceFrequency", 0.05f);
+  p.collides = on("enableCollisionDetection");
+  p.restitution = number("collisionRestitution", 0.5f);
+  p.thickness = number("collisionThickness", 5);
+  p.collision = choice("collisionMode", { "Stop", "Kill" });
+  p.aligned = on("alignParticlesToVelocity");
+  p.trail = on("enableMotionTrail");
+  p.trailLength = number("motionTrailMultiplier", 1);
+  p.billboard = choice("billboardType", { "FaceCamera_UpAxisLocked", "FaceCamera_Position", "FaceWorldUp" });
+  p.sheetMode = choice("spriteSheetMode", { "OverrideMaterial_Lifetime", "OverrideMaterial_Random" });
+  p.flip = choice("randomFlipAxis", { "Horizontal", "Vertical", "Both" });
+  if (const auto to = numbers("attractorPosition"); to.size() == 3) {
+    std::copy(to.begin(), to.end(), p.attractor);
+  }
+  p.attractorForce = number("attractorForce", 0);
+  p.attractorRadius = number("attractorRadius", 0);
+  p.drag = number("dragCoefficient", 0);
+  return out;
+}
+
 struct Reader {
   Found& out; const Stage* stage = nullptr; std::map<std::string, int> known;
 
@@ -58,7 +213,9 @@ struct Reader {
     auto k = known.find(path); if (k != known.end()) { return k->second; } int& slot = known[path] = -1;
     const Prim* p = stage->find(path); if (!p) { return -1; }
     const Prim* shader = p->child("Shader"); if (!shader) { for (auto& c : p->children) { if (c->type == "Shader" || c->attribute("inputs:diffuse_texture") || c->attribute("info:mdl:sourceAsset")) { shader = c.get(); break; } } }
-    if (!shader) { return -1; }
+    const auto rising = particles(*p);
+    if (!shader && !rising) { return -1; }
+    if (!shader) { Material m; m.particles = rising; m.keepsLook = true; out.all.push_back(std::move(m)); return slot = int(out.all.size()) - 1; }
     Material m; auto file = [&](const char* n) { const Value* v = shader->attribute(std::string("inputs:") + n); return v ? v->text() : std::string(); };
     auto number = [&](const char* n, float& to) { const Value* v = shader->attribute(std::string("inputs:") + n); if (v && v->numbers()) { to = float(v->number()); return true; } return false; };
     auto on = [&](const char* n, bool d) { const Value* v = shader->attribute(std::string("inputs:") + n); return v && v->numbers() ? v->number() != 0 : d; };
@@ -68,6 +225,16 @@ struct Reader {
     if (const Value* v = shader->attribute("inputs:emissive_color_constant"); v && v->numbers() >= 3) { for (size_t i = 0; i < 3; ++i) { m.glowColor[i] = float(v->number(i)); } }
     number("emissive_intensity", m.glowStrength); m.emits = on("enable_emission", false); m.ignore = on("ignore_material", false); m.ownAlpha = !on("use_legacy_alpha_state", true); m.blend = on("blend_enabled", false);
     float f = 7; number("alpha_test_type", f); m.alphaTest = int(f); f = 0; number("alpha_test_reference_value", f); m.alphaReference = int(f);
+    m.particles = rising;
+    if (rising && rising->sheetMode != ParticlePreset::FromMaterial) {
+      float rows = 1, columns = 1;
+      number("sprite_sheet_rows", rows);
+      number("sprite_sheet_cols", columns);
+      auto own = std::make_shared<ParticlePreset>(*rising);
+      own->sheetRows = std::clamp(int(rows), 1, 255);
+      own->sheetColumns = std::clamp(int(columns), 1, 255);
+      m.particles = own;
+    }
     out.all.push_back(std::move(m)); return slot = int(out.all.size()) - 1;
   }
   int boundMaterial(const Prim& p, int inherited) { auto r = p.relationships.find("material:binding"); return r == p.relationships.end() || r->second.empty() ? inherited : std::max(material(r->second[0]), -1); }
@@ -86,7 +253,7 @@ struct Reader {
       if (const Value* index = p.attribute(name + ":indices"); index && i < index->ints.size()) { i = size_t(index->ints[i]); }
       return i < n ? &v->floats[i * size_t(width)] : nullptr;
     };
-    Mesh whole; whole.material = mat; whole.doubleSided = side && side->number() != 0; std::vector<std::pair<uint32_t, uint32_t>> faces; faces.reserve(counts->ints.size()); size_t corner = 0; std::unordered_map<std::string, uint32_t> same;
+    Mesh whole; whole.material = mat; whole.doubleSided = side && side->number() != 0; whole.particles = particles(p); std::vector<std::pair<uint32_t, uint32_t>> faces; faces.reserve(counts->ints.size()); size_t corner = 0; std::unordered_map<std::string, uint32_t> same;
     for (size_t f = 0; f < counts->ints.size(); ++f) {
       const size_t n = size_t(std::max<int64_t>(counts->ints[f], 0)); if (n > cornerCount - corner) { break; } std::vector<uint32_t> face; const uint32_t first = uint32_t(whole.indices.size());
       for (size_t c = corner; c < corner + n; ++c) {
@@ -103,7 +270,7 @@ struct Reader {
     bool parts = false;
     for (auto& c : p.children) {
       if (c->type != "GeomSubset" || !c->active) { continue; } const Value* list = c->attribute("indices"); if (!list) { continue; }
-      Mesh part; part.material = boundMaterial(*c, mat); part.doubleSided = whole.doubleSided; std::unordered_map<uint32_t, uint32_t> moved; parts = true;
+      Mesh part; part.material = boundMaterial(*c, mat); part.doubleSided = whole.doubleSided; part.particles = whole.particles; std::unordered_map<uint32_t, uint32_t> moved; parts = true;
       for (int64_t f : list->ints) { if (f < 0 || size_t(f) >= faces.size()) { continue; } for (uint32_t i = faces[size_t(f)].first; i < faces[size_t(f)].first + faces[size_t(f)].second; ++i) { auto [it, fresh] = moved.try_emplace(whole.indices[i], uint32_t(part.vertices.size())); if (fresh) { part.vertices.push_back(whole.vertices[whole.indices[i]]); } part.indices.push_back(it->second); } }
       if (!part.indices.empty()) { to.meshes.push_back(std::move(part)); }
     }
@@ -137,7 +304,7 @@ struct Reader {
         Replacement r; if (!c->active) { r.keepOriginal = false; out.meshes[hash] = r; continue; }
         const Prim* own = c->child("mesh"); if (const Value* v = c->attribute("preserveOriginalDrawCall")) { r.keepOriginal = v->number() != 0; } else if (c->referencesReplaced) { r.keepOriginal = false; } else if (own && own->activeKnown) { r.keepOriginal = own->active; }
         for (const std::string& gone : c->removed) { if (gone.find(c->name) != std::string::npos) { r.keepOriginal = false; } }
-        walk(*c, Matrix(), -1, r, true, 0); if (!r.keepOriginal || !r.meshes.empty() || !r.lights.empty()) { out.meshes[hash] = std::move(r); }
+        r.particles = particles(*c); walk(*c, Matrix(), -1, r, true, 0); if (r.particles || !r.keepOriginal || !r.meshes.empty() || !r.lights.empty()) { out.meshes[hash] = std::move(r); }
       }
     }
     for (size_t i = 0; i < s.problems().size() && i < 20; ++i) { out.problems.push_back(s.problems()[i]); }
@@ -147,38 +314,104 @@ struct Reader {
 
 } // namespace
 
-void Mods::stop() { m_stop = true; m_wake.notify_all(); if (m_thread.joinable()) { m_thread.join(); } m_stop = false; m_loading = false; }
-
-void Mods::load(std::vector<std::string> folders, uint32_t maxPicture) {
-  stop(); { std::lock_guard<std::mutex> l(m_lock); m_found.reset(); m_pictures.clear(); m_wanted.clear(); } m_maxPicture = maxPicture; m_loading = true;
-  m_thread = std::thread([this, folders] { run(folders); });
+void Mods::stop() {
+  if (m_work) {
+    m_work->stop = true;
+    m_work->wake.notify_all();
+    m_work.reset();
+  }
 }
 
-void Mods::run(std::vector<std::string> folders) {
-  auto found = std::make_shared<Found>();
+void Mods::load(std::vector<std::string> folders, uint32_t maxPicture) {
+  stop();
+  m_work = std::make_shared<Work>();
+  m_work->maxPicture = maxPicture;
+  std::thread([work = m_work, folders = std::move(folders)] {
+    runInBackground();
+    work->run(folders);
+  }).detach();
+}
+
+void Mods::Work::run(const std::vector<std::string>& folders) {
+  auto all = std::make_shared<Found>();
   for (const std::string& f : folders) {
-    std::vector<std::string> mods; if (DIR* d = opendir(f.c_str())) { while (dirent* e = readdir(d)) { if (e->d_name[0] != '.') { mods.push_back(e->d_name); } } closedir(d); } std::sort(mods.begin(), mods.end());
+    std::vector<std::string> mods;
+    if (DIR* d = opendir(f.c_str())) {
+      while (dirent* e = readdir(d)) { if (e->d_name[0] != '.') { mods.push_back(e->d_name); } }
+      closedir(d);
+    }
+    std::sort(mods.begin(), mods.end());
     for (const std::string& m : mods) {
       for (const char* name : { "mod.usda", "mod.usd", "mod.usdc" }) {
-        const std::string file = f + "/" + m + "/" + name; struct stat st; if (stat(file.c_str(), &st) || m_stop) { continue; }
-        Stage s; std::string error; if (s.open(file, error)) { ++found->mods; found->names.push_back(m); Reader{ *found }.read(s, file); } else { found->problems.push_back(m + ": " + error); } break;
+        const std::string file = f + "/" + m + "/" + name;
+        struct stat st;
+        if (stop || stat(file.c_str(), &st)) { continue; }
+        Stage s;
+        std::string error;
+        if (s.open(file, error)) {
+          ++all->mods;
+          all->names.push_back(m);
+          Reader{ *all }.read(s, file);
+        } else {
+          all->problems.push_back(m + ": " + error);
+        }
+        break;
       }
     }
   }
-  { std::lock_guard<std::mutex> l(m_lock); m_found = found; } m_loading = false;
-  std::unique_lock<std::mutex> l(m_lock);
-  while (!m_stop) {
-    if (m_wanted.empty()) { m_wake.wait(l); continue; }
-    const std::string file = m_wanted.front(); m_wanted.erase(m_wanted.begin()); l.unlock();
-    auto image = std::make_shared<Image>(); std::string error; const bool ok = readImage(file, m_maxPicture, *image, error); l.lock();
-    if (ok) { m_pictures[file].image = image; } else { m_pictures[file].failed = true; }
+  std::unique_lock<std::mutex> l(lock);
+  found = all;
+  loading = false;
+  constexpr size_t kMostWaiting = 48u << 20;                              // a phone closes a game that takes too much memory
+  while (!stop) {
+    if (wanted.empty() || bytes > kMostWaiting) {
+      wake.wait(l);
+      continue;
+    }
+    const std::string file = wanted.front();
+    wanted.erase(wanted.begin());
+    l.unlock();
+    auto image = std::make_shared<Image>();
+    std::string error;
+    const bool ok = readImage(file, maxPicture, *image, error);
+    l.lock();
+    if (ok) {
+      bytes += image->rgba.size();
+      pictures[file].image = image;
+    } else {
+      pictures[file].failed = true;
+    }
   }
 }
 
 std::shared_ptr<Image> Mods::picture(const std::string& file, bool& failed) {
-  std::lock_guard<std::mutex> l(m_lock); auto it = m_pictures.find(file); failed = false;
-  if (it == m_pictures.end()) { m_pictures[file]; m_wanted.push_back(file); m_wake.notify_all(); return nullptr; }
-  failed = it->second.failed; return it->second.image;
+  failed = false;
+  if (!m_work) {
+    return nullptr;
+  }
+  std::lock_guard<std::mutex> l(m_work->lock);
+  const auto it = m_work->pictures.find(file);
+  if (it == m_work->pictures.end()) {
+    m_work->pictures[file];
+    m_work->wanted.push_back(file);
+    m_work->wake.notify_all();
+    return nullptr;
+  }
+  failed = it->second.failed;
+  return it->second.image;
+}
+
+void Mods::forget(const std::string& file) {
+  if (!m_work) {
+    return;
+  }
+  std::lock_guard<std::mutex> l(m_work->lock);
+  const auto it = m_work->pictures.find(file);
+  if (it != m_work->pictures.end()) {
+    m_work->bytes -= it->second.image ? it->second.image->rgba.size() : 0;
+    m_work->pictures.erase(it);
+    m_work->wake.notify_all();
+  }
 }
 
 } // namespace rpm::usd

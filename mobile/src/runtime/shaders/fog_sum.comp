@@ -1,0 +1,32 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#include "common.glsl"
+#include "fog.glsl"
+#ifdef SCREEN_BUFFER                                                      // the grid is a real image
+#undef imageLoad
+#undef imageStore
+#endif
+// Adds the cells up from the camera outwards: the light that reaches it from the fog up to the end of each slice, and what comes through from behind.
+// The last slice holds the light and the density of the farthest cell, for what lies beyond the grid.
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(set = 1, binding = 0, rgba16f) uniform readonly image3D cells;
+layout(set = 1, binding = 2, rgba16f) uniform writeonly image3D outFog;
+
+void main() {
+  ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+  if (any(greaterThanEqual(p, FOG_CELLS.xy))) return;
+  float perDepth = length(viewRay((vec2(p) + 0.5) / vec2(FOG_CELLS.xy))), through = 1.0, from = 0.0;
+  vec3 sum = vec3(0.0);
+  vec4 cell = vec4(0.0);
+  for (int k = 0; k < FOG_CELLS.z; ++k) {
+    float to = fogDepth(float(k + 1));
+    cell = imageLoad(cells, ivec3(p, k));
+    cell.rgb *= F.fogScatter.rgb;
+    float left = exp(-fogThickness() * cell.a * (to - from) * perDepth);
+    sum += through * (1.0 - left) * cell.rgb;
+    through *= left;
+    from = to;
+    imageStore(outFog, ivec3(p, k), vec4(sum, through));
+  }
+  imageStore(outFog, ivec3(p, FOG_CELLS.z), cell);
+}

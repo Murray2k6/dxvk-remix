@@ -4,6 +4,7 @@
 #extension GL_EXT_ray_query : require
 #endif
 #include "common.glsl"
+#include "fog.glsl"
 #ifdef TAGGED_SURFACES
 // Only this version of the shader knows water, terrain layers and hidden repetition. It is built when the first such texture is marked.
 #include "rtx/utility/hex_tiling.h"
@@ -20,7 +21,15 @@ const uint RAY_NONE = gl_RayFlagsNoneEXT, RAY_FIRST_HIT = gl_RayFlagsTerminateOn
 const uint RAY_TRIANGLE = gl_RayQueryCandidateIntersectionTriangleEXT, RAY_NOTHING = gl_RayQueryCommittedIntersectionNoneEXT;
 #define HIT_SURFACE(q, committed) (rayQueryGetIntersectionInstanceCustomIndexEXT(q, committed) + rayQueryGetIntersectionGeometryIndexEXT(q, committed))
 #endif
-#ifdef DETAIL_PASS
+#ifdef FOG_PASS
+// This pass lights the fog.
+#ifdef SCREEN_BUFFER                                                      // the grid is a real image
+#undef imageLoad
+#undef imageStore
+#endif
+layout(set = 1, binding = 0, rgba16f) uniform writeonly image3D outCells;       // light that a cell scatters towards the eye, and its density
+layout(set = 1, binding = 1) uniform texture3D oldCells;
+#elif defined(DETAIL_PASS) || defined(DEBUG_PASS)
 // This pass draws the surfaces once more for every pixel of the screen, and takes their light from the traced picture.
 layout(constant_id = 0) const int FROM_PONG = 0;
 layout(set = 0, binding = 5, std430) buffer Output { uint pixels[]; };
@@ -29,6 +38,7 @@ layout(set = 0, binding = 5, std430) buffer Output { uint pixels[]; };
 #define inBase LAYER_BASE
 #define inNormal LAYER_NORMAL
 #define inMotion LAYER_MOTION
+#define inLight LAYER_LIGHT
 #define ping LAYER_PING
 #define pong LAYER_PONG
 #else
@@ -42,6 +52,10 @@ layout(set = 0, binding = 15, rgba16f) uniform readonly image2D pong;
 vec3 tracedColor(ivec2 q);
 #define COLOR_AT tracedColor
 #include "finish.glsl"
+#ifdef DEBUG_PASS
+#include "debug_view.glsl"
+uint unordered = 0u;                                   // additive surfaces in front of the first solid one
+#endif
 #elif defined(SCREEN_BUFFER)
 #define outLight LAYER_LIGHT
 #define outAlbedo LAYER_ALBEDO
@@ -61,6 +75,7 @@ layout(set = 0, binding = 17) uniform texture2D textures[];
 #endif
 layout(set = 0, binding = 18) uniform texture2D skyEnvironment;                // the Numos sky in every direction, octahedral
 layout(set = 0, binding = 19) uniform texture2D skyCloudShadow;                // red: the sun, green: the moon
+layout(set = 0, binding = 20) uniform texture3D fogVolume;                     // see fog_sum.comp
 
 // 32 bytes: position, packed normal, texcoord, color, pad
 #ifdef SOFT_RT
@@ -73,7 +88,8 @@ layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer Ind
 struct Hit {
   vec3 pos, prevPos, geoNormal, normal, albedo, emission;
   float t, roughness, metallic, alpha;
-  bool water, sharp;
+  float gloss;                        // reflects this much from the front when it is no metal
+  bool water, sharp, inHand;
   uint material;
 #ifdef TAGGED_SURFACES
   vec2 uv;                            // for screens
@@ -110,12 +126,19 @@ vec4 sampleTexture(uint tex, uint samp, vec2 uv, float lod) {
   return textureLod(sampler2D(textures[nonuniformEXT(tex)], samplers[nonuniformEXT(samp)]), uv, max(0.0, lod + 0.5 * log2(size.x * size.y)));
 }
 #endif
+#ifdef DEBUG_PASS
+#ifdef SOFT_RT
+vec2 sizeOfTexture(uint tex) { uint wh = scene[F.soft.z + tex * 4u + 1u]; return vec2(wh & 0xffffu, wh >> 16u); }
+#else
+vec2 sizeOfTexture(uint tex) { return vec2(textureSize(textures[nonuniformEXT(tex)], 0)); }
+#endif
+#endif
 // Reads one of the material's textures. With rtx.hexTilingTextures, each cell of a grid of hexagons shows it from another place, see hex_tiling.h.
 vec4 sampleMaterial(Material m, uint tex, vec2 uv, float lod) {
   uint samp = samplerOf(m);
 #ifdef TAGGED_SURFACES
   if ((m.flags & MAT_HEX_TILING) == 0u) return sampleTexture(tex, samp, uv, lod);
-  HexTilingGrid grid = hexTilingCreateGrid(uv, m.hexCells, 16.0); vec4 sum = vec4(0.0); float total = 0.0;
+  HexTilingGrid grid = hexTilingCreateGrid(uv, m.hexCells, F.matter.w); vec4 sum = vec4(0.0); float total = 0.0;
   for (uint corner = 0u; corner < 3u; ++corner) {
     float w = grid.weights[corner]; if (w < 0.01) continue;
     HexTilingCell cell = hexTilingCorner(grid, corner);
@@ -132,7 +155,7 @@ vec4 sampleMaterial(Material m, uint tex, vec2 uv, float lod) {
 vec3 ripple(Material m, vec3 n, vec2 uv, float lod) {
   const vec4 kWaves[5] = vec4[5](vec4(2, 1, 0.035, 1.1), vec4(-1, 3, 0.03, 1.7), vec4(4, -3, 0.022, 2.3), vec4(5, 6, 0.016, 3.1), vec4(-7, 4, 0.012, 3.7));
   vec2 slope = vec2(0.0);
-  for (int i = 0; i < 5; ++i) slope += normalize(kWaves[i].xy) * kWaves[i].z * cos(2.0 * PI * dot(kWaves[i].xy, uv) + kWaves[i].w * m.seconds) * clamp(1.0 - exp2(lod) * length(kWaves[i].xy) * 1.5, 0.0, 1.0);
+  for (int i = 0; i < 5; ++i) slope += normalize(kWaves[i].xy) * kWaves[i].z * F.waves.y * cos(2.0 * PI * F.waves.w * dot(kWaves[i].xy, uv) + kWaves[i].w * F.waves.z * m.seconds) * clamp(1.0 - exp2(lod) * length(kWaves[i].xy) * 1.5, 0.0, 1.0);
   vec3 t, b; basis(n, t, b); return normalize(n + t * slope.x + b * slope.y);
 }
 #endif
@@ -193,6 +216,15 @@ bool occluded(vec3 o, vec3 d, float tmax) {
   return rayQueryGetIntersectionTypeEXT(q, true) != RAY_NOTHING;
 }
 
+// How much a glow texture emits where it has this color: only its bright parts, and if asked for, more the brighter and the warmer they are.
+float glowOf(vec3 c) {
+  c = pow(max(c, vec3(0.0)), vec3(1.0 / 2.2));
+  float peak = max(c.r, max(c.g, c.b));
+  float share = clamp((peak - F.lamps.x) / max(F.lamps.y, 1e-3), 0.0, 1.0) * F.lamps.z;
+  if (F.lamps.w > 0.0) share *= pow(peak, F.lamps.w);
+  return share * mix(1.0, clamp(2.0 * (c.r - c.b) / max(peak, 1e-3), 0.0, 1.0), F.lampsMore.x);
+}
+
 // Fills in the hit from the geometry and the material.
 void describe(uint s, uint prim, vec2 bary, mat4x3 toWorld, mat4x3 toObject, float t, vec3 d, float coneWidth, out Hit h) {
   h.t = t;
@@ -208,6 +240,9 @@ void describe(uint s, uint prim, vec2 bary, mat4x3 toWorld, mat4x3 toObject, flo
   vec3 ng = cross(e1, e2);
   float area2 = length(ng);
   ng = area2 > 0.0 ? ng / area2 : -d;
+#ifdef DEBUG_PASS
+  seen.front = dot(ng, d) <= 0.0;
+#endif
   if (dot(ng, d) > 0.0) ng = -ng;
   vec3 no = unpackSnorm4x8(a.normal).xyz * w.x + unpackSnorm4x8(b.normal).xyz * w.y + unpackSnorm4x8(c.normal).xyz * w.z;
   vec3 ns = ng;
@@ -229,19 +264,53 @@ void describe(uint s, uint prim, vec2 bary, mat4x3 toWorld, mat4x3 toObject, flo
     vec2 t1 = vec2(dot(m.uvRow0.xy, d1), dot(m.uvRow1.xy, d1)), t2 = vec2(dot(m.uvRow0.xy, d2), dot(m.uvRow1.xy, d2)); float way = t1.x * t2.y - t1.y * t2.x < 0.0 ? -1.0 : 1.0;
     vec3 tangent = way * (e1 * t2.y - e2 * t1.y), along = way * (e2 * t1.x - e1 * t2.x); tangent -= ns * dot(ns, tangent); tangent = normalize(tangent + ns * 1e-20);
     vec3 other = cross(ns, tangent); if (dot(other, along) < 0.0) other = -other;
-    vec2 o = sampleMaterial(m, m.texNormal, uv, lod).rg * 2.0 - 1.0; o = vec2(o.x + o.y, o.x - o.y) * 0.5; vec3 n = normalize(vec3(o, 1.0 - abs(o.x) - abs(o.y)));
+    vec2 o = sampleMaterial(m, m.texNormal, uv, lod).rg * 2.0 - 1.0; o = vec2(o.x + o.y, o.x - o.y) * 0.5; vec3 n = normalize(vec3(o * F.matter.z, 1.0 - abs(o.x) - abs(o.y)));
     vec3 bent = normalize(tangent * n.x + other * n.y + ns * n.z); if (dot(bent, d) > -0.02) bent = normalize(bent - d * (dot(bent, d) + 0.02));
     h.normal = dot(bent, ng) > 0.0 ? bent : ns;
   }
 
-  h.water = (m.flags & MAT_WATER) != 0u; h.sharp = (m.flags & MAT_SHARP) != 0u;
+  h.water = (m.flags & MAT_WATER) != 0u; h.sharp = (m.flags & MAT_SHARP) != 0u; h.inHand = (m.flags & MAT_VIEW_MODEL) != 0u;
+  h.gloss = 0.04 * F.matter.x;
 #ifdef TAGGED_SURFACES
   if (h.water) h.normal = ripple(m, h.normal, uv, lod);
 #endif
 
   vec4 v = unpackUnorm4x8(a.color) * w.x + unpackUnorm4x8(b.color) * w.y + unpackUnorm4x8(c.color) * w.z;
+#ifdef TAGGED_SURFACES
+  // The iris of an eye lies behind a clear lens, so it shifts with the way it is looked at. Its texture has the iris in the middle.
+  float white = 1.0;
+  if ((m.flags & MAT_EYE) != 0u && uvArea > 0.0) {
+    vec2 t1 = vec2(dot(m.uvRow0.xy, d1), dot(m.uvRow1.xy, d1)), t2 = vec2(dot(m.uvRow0.xy, d2), dot(m.uvRow1.xy, d2)), out_ = uv - floor(uv) - 0.5;
+    float det = t1.x * t2.y - t1.y * t2.x, dome = 1.0 - smoothstep(0.0, F.eyes.x, length(out_));
+    vec3 perU = (e1 * t2.y - e2 * t1.y) / det, perV = (e2 * t1.x - e1 * t2.x) / det, side = d - ns * dot(d, ns);
+    vec2 slide = vec2(dot(side, perU) / max(length(perU), 1e-20), dot(side, perV) / max(length(perV), 1e-20)) / max(-dot(d, ns), 0.3);
+    uv += slide * F.eyes.y * dome;
+    white = mix(F.eyes.z, 1.0, 1.0 - smoothstep(F.eyes.x, F.eyes.x * 1.25, length(out_)));
+  }
+#endif
   vec4 base = (m.flags & MAT_SCREEN) != 0u ? vec4(0.1, 0.1, 0.1, 1.0) : baseColor(m, uv, packUnorm4x8(v), lod);
   h.material = surf.material;
+#ifdef DEBUG_PASS
+  seen.bary = bary;
+  seen.uv = uv;
+  seen.triangle = prim;
+  seen.surface = s;
+  seen.vertexNormal = ns;
+  seen.vertexColor = v.bgra;
+  seen.raw = base.rgb;
+  seen.area = area2 * 0.5;
+  seen.cone = coneWidth * h.t * 0.5;
+  {
+    vec2 t1 = vec2(dot(m.uvRow0.xy, d1), dot(m.uvRow1.xy, d1)), t2 = vec2(dot(m.uvRow0.xy, d2), dot(m.uvRow1.xy, d2));
+    float det = t1.x * t2.y - t1.y * t2.x;
+    vec3 perU = (e1 * t2.y - e2 * t1.y) / (abs(det) > 1e-20 ? det : 1e-20), perV = (e2 * t1.x - e1 * t2.x) / (abs(det) > 1e-20 ? det : 1e-20);
+    seen.tangent = normalize(perU + ns * 1e-20);
+    seen.bitangent = normalize(perV + ns * 1e-20);
+    vec3 right = F.camToWorld[0].xyz * coneWidth * h.t, up = F.camToWorld[1].xyz * coneWidth * h.t;
+    seen.perPixelU = vec2(dot(right, perU) / max(dot(perU, perU), 1e-20), dot(right, perV) / max(dot(perV, perV), 1e-20));
+    seen.perPixelV = vec2(dot(up, perU) / max(dot(perU, perU), 1e-20), dot(up, perV) / max(dot(perV, perV), 1e-20));
+  }
+#endif
 #ifdef TAGGED_SURFACES
   h.uv = uv;
 #endif
@@ -249,11 +318,32 @@ void describe(uint s, uint prim, vec2 bary, mat4x3 toWorld, mat4x3 toObject, flo
   h.roughness = clamp(m.texRoughness != NO_TEXTURE ? sampleMaterial(m, m.texRoughness, uv, lod).r : m.roughness, 0.05, 1.0);
   h.metallic = m.texMetallic != NO_TEXTURE ? sampleMaterial(m, m.texMetallic, uv, lod).r : m.metallic;
   h.roughness = clamp(h.roughness * F.surface.x + F.surface.y, 0.05, 1.0); h.metallic = clamp(h.metallic * F.surface.z + F.surface.w, 0.0, 1.0); h.albedo = clamp(h.albedo * F.surface2.x + F.surface2.y, vec3(0.0), vec3(0.95));
+#ifdef TAGGED_SURFACES
+  // Without maps of its own, a texture says something about its surface: bright gray is smooth, and dark and colorful is rough. Steps in its brightness
+  // become bumps. Only what the eye sees gets the bumps.
+  if (F.lampsMore.z > 0.0 && m.texAlbedo != NO_TEXTURE && m.texRoughness == NO_TEXTURE && (m.flags & (MAT_UNLIT | MAT_SCREEN | MAT_PARTICLE | MAT_WATER)) == 0u) {
+    float high = max(base.r, max(base.g, base.b)), low = min(base.r, min(base.g, base.b)), gray = high > 0.0 ? low / high : 1.0;
+    h.roughness = clamp(mix(h.roughness, 0.85 - 0.6 * sqrt(clamp(luminance(base.rgb), 0.0, 1.0)) * gray, F.lampsMore.z), 0.05, 1.0);
+    if (m.texNormal == NO_TEXTURE && coneWidth < 0.01 && uvArea > 0.0) {
+      vec2 t1 = vec2(dot(m.uvRow0.xy, d1), dot(m.uvRow1.xy, d1)), t2 = vec2(dot(m.uvRow0.xy, d2), dot(m.uvRow1.xy, d2));
+      float way = t1.x * t2.y - t1.y * t2.x < 0.0 ? -1.0 : 1.0, reach = max(exp2(lod), 1.0 / 512.0);
+      vec3 tangent = way * (e1 * t2.y - e2 * t1.y), along = way * (e2 * t1.x - e1 * t2.x);
+      float here = luminance(sampleMaterial(m, m.texAlbedo, uv, lod).rgb);
+      vec2 slope = vec2(luminance(sampleMaterial(m, m.texAlbedo, uv + vec2(reach, 0.0), lod).rgb), luminance(sampleMaterial(m, m.texAlbedo, uv + vec2(0.0, reach), lod).rgb)) - here;
+      vec3 bent = normalize(ns - (normalize(tangent + ns * 1e-20) * slope.x + normalize(along + ns * 1e-20) * slope.y) * 1.5 * F.lampsMore.z);
+      if (dot(bent, d) > -0.02) bent = normalize(bent - d * (dot(bent, d) + 0.02));
+      if (dot(bent, ng) > 0.0) h.normal = bent;
+    }
+  }
+#endif
+#ifdef TAGGED_SURFACES
+  if ((m.flags & MAT_EYE) != 0u) { h.albedo *= white; h.roughness = 0.05; h.metallic = 0.0; h.gloss = F.eyes.w; }
+#endif
   if ((F.modes.x & MODE_WHITE) != 0u) { h.albedo = vec3(0.7); h.metallic = 0.0; h.roughness = 1.0; }
   h.emission = m.emissive.rgb * m.emissive.w * F.params.w;
   if (m.texEmissive != NO_TEXTURE) h.emission = toLinear(sampleMaterial(m, m.texEmissive, uv, lod).rgb) * m.emissive.w * F.params.w;
   if ((m.flags & MAT_SCREEN) != 0u) h.emission = vec3(0.0);   // its numbers are the camera
-  if ((m.flags & MAT_GLOW) != 0u) h.emission += h.albedo * smoothstep(0.25, 0.7, max(h.albedo.r, max(h.albedo.g, h.albedo.b))) * 4.0 * F.params.w;
+  if ((m.flags & MAT_GLOW) != 0u) h.emission += h.albedo * glowOf(h.albedo) * 4.0 * F.params.w;
   if ((m.flags & MAT_UNLIT) != 0u) { h.emission = h.albedo / max(F.params.x, 1e-6); h.albedo = vec3(0.0); h.metallic = 0.0; h.roughness = 1.0; }
 }
 
@@ -261,11 +351,15 @@ bool traceSurface(vec3 o, vec3 d, uint mask, uint rayFlags, float coneWidth, out
   if (!isRay(o, d)) return false;
   rayQueryEXT q;
   rayQueryInitializeEXT(q, tlas, rayFlags, mask, o, 0.0, d, 1e30);
-  while (rayQueryProceedEXT(q))
+  while (rayQueryProceedEXT(q)) {
+#ifdef DEBUG_PASS
+    ++interactions;
+#endif
     if (rayQueryGetIntersectionTypeEXT(q, false) == RAY_TRIANGLE &&
         alphaPass(HIT_SURFACE(q, false),
                   rayQueryGetIntersectionPrimitiveIndexEXT(q, false), rayQueryGetIntersectionBarycentricsEXT(q, false)))
       rayQueryConfirmIntersectionEXT(q);
+  }
   if (rayQueryGetIntersectionTypeEXT(q, true) == RAY_NOTHING) return false;
   describe(HIT_SURFACE(q, true), rayQueryGetIntersectionPrimitiveIndexEXT(q, true), rayQueryGetIntersectionBarycentricsEXT(q, true),
            rayQueryGetIntersectionObjectToWorldEXT(q, true), rayQueryGetIntersectionWorldToObjectEXT(q, true), rayQueryGetIntersectionTEXT(q, true), d, coneWidth, h);
@@ -310,6 +404,7 @@ const int LAYERS = 6;
 struct Layer { float t; vec4 color; vec3 normal, emission; uint flags; };   // the material's number lies above the 16 bits of its flags
 Layer layers[LAYERS];
 int layerCount = 0;
+vec3 eyeWay = vec3(0.0);                 // where the camera ray goes
 
 bool traceCamera(vec3 o, vec3 d, float coneWidth, out Hit h) {
   if (!isRay(o, d)) return false;
@@ -317,6 +412,9 @@ bool traceCamera(vec3 o, vec3 d, float coneWidth, out Hit h) {
   rayQueryInitializeEXT(q, tlas, RAY_CULL_BACK, MASK_EYE, o, 0.0, d, F.surface2.z > 0.0 ? F.surface2.z : 1e30);
   while (rayQueryProceedEXT(q)) {
     if (rayQueryGetIntersectionTypeEXT(q, false) != RAY_TRIANGLE) continue;
+#ifdef DEBUG_PASS
+    ++interactions;
+#endif
     uint s = HIT_SURFACE(q, false), prim = rayQueryGetIntersectionPrimitiveIndexEXT(q, false);
     vec2 bary = rayQueryGetIntersectionBarycentricsEXT(q, false);
     if ((materialAt(surfaceMaterial(s)).flags & MAT_ALPHA_MASK) != ALPHA_BLEND) { if (alphaPass(s, prim, bary)) rayQueryConfirmIntersectionEXT(q); continue; }
@@ -342,7 +440,7 @@ bool traceCamera(vec3 o, vec3 d, float coneWidth, out Hit h) {
       ng = ripple(m, dot(ng, d) > 0.0 ? -ng : ng, uv, 0.5 * log2(max(uvArea, 1e-12) / area2) + log2(max(coneWidth * t / max(abs(dot(ng, d)), 0.1), 1e-12)));
     }
 #endif
-    layers[at] = Layer(t, color, ng, m.emissive.rgb * m.emissive.w * F.params.w, m.flags | surfaceMaterial(s) << 16);
+    layers[at] = Layer(t, color, ng, m.emissive.rgb * m.emissive.w * F.params.w, (m.flags & 0xffffu) | surfaceMaterial(s) << 16);
   }
   if (rayQueryGetIntersectionTypeEXT(q, true) == RAY_NOTHING) return false;
   describe(HIT_SURFACE(q, true), rayQueryGetIntersectionPrimitiveIndexEXT(q, true), rayQueryGetIntersectionBarycentricsEXT(q, true),
@@ -373,10 +471,14 @@ vec3 shade(Hit h, vec3 v, vec3 l) {
   vec3 hv = normalize(v + l);
   float nh = max(dot(h.normal, hv), 0.0), vh = max(dot(v, hv), 0.0);
   float a = h.roughness * h.roughness, a2 = a * a, dd = nh * nh * (a2 - 1.0) + 1.0;
-  vec3 f0 = mix(vec3(0.04), h.albedo, h.metallic);
-  vec3 f = f0 + (1.0 - f0) * schlick(vh);
+  vec3 f0 = mix(vec3(h.gloss), h.albedo, h.metallic), f90 = vec3(mix(F.matter.y, 1.0, h.metallic));
+  vec3 f = f0 + (f90 - f0) * schlick(vh);
   vec3 spec = f * (a2 / (PI * dd * dd)) * ggxG1(nl, a2) * ggxG1(nv, a2) / (4.0 * nl * nv);
+#ifdef DEBUG_PASS
+  return ((lobes & 1u) != 0u ? h.albedo * (1.0 - h.metallic) * (1.0 - f) / PI : vec3(0.0)) * nl + ((lobes & 2u) != 0u ? spec : vec3(0.0)) * nl;
+#else
   return (h.albedo * (1.0 - h.metallic) * (1.0 - f) / PI + spec) * nl;
+#endif
 }
 
 vec3 offsetOrigin(Hit h) {
@@ -421,22 +523,30 @@ vec3 localLight(Hit h, vec3 v, vec3 o) {
   if (L.shapeDir.w > -1.0) {                         // cone: L.dir.w is the softness
     float c = -dot(l, L.shapeDir.xyz);
     weight *= smoothstep(L.shapeDir.w, min(1.0, L.shapeDir.w + max(L.dir.w, 1e-4)), c);
+    if (L.radianceType.w < 0.5 && L.xAxis.w > 0.0) weight *= pow(max(c, 0.0), L.xAxis.w);   // focus
     if (weight <= 0.0) return vec3(0.0);
   }
   vec3 f = shade(h, v, l);
   if (f == vec3(0.0) || occluded(o, l, dist * 0.999)) return vec3(0.0);
+#ifdef DEBUG_PASS
+  lightDistance = dist;
+#endif
   return f * L.radianceType.rgb * weight * float(n);
 }
 
 // Continues the path. Returns false when it ends.
 bool scatter(Hit h, vec3 v, out vec3 l, inout vec3 throughput) {
-  vec3 f0 = mix(vec3(0.04), h.albedo, h.metallic);
+  vec3 f0 = mix(vec3(h.gloss), h.albedo, h.metallic), f90 = vec3(mix(F.matter.y, 1.0, h.metallic));
   float nv = max(dot(h.normal, v), 1e-3);
-  vec3 fv = f0 + (1.0 - f0) * schlick(nv);
+  vec3 fv = f0 + (f90 - f0) * schlick(nv);
   float wd = luminance(h.albedo) * (1.0 - h.metallic), ws = luminance(fv);
   float ps = clamp(ws / max(wd + ws, 1e-4), 0.1, h.metallic > 0.99 ? 1.0 : 0.9);
   vec3 t, b; basis(h.normal, t, b);
   float pick = rnd(); vec2 r = rnd2();
+#ifdef DEBUG_PASS
+  mirrored = pick < ps;
+  lobeShare = ps;
+#endif
   if (pick < ps) {                                   // GGX visible normals
     float a = h.roughness * h.roughness;
     vec3 ve = normalize(vec3(a * dot(v, t), a * dot(v, b), nv));
@@ -450,7 +560,7 @@ bool scatter(Hit h, vec3 v, out vec3 l, inout vec3 throughput) {
     l = reflect(-v, hv);
     float nl = dot(h.normal, l);
     if (nl <= 0.0 || dot(h.geoNormal, l) <= 0.0) return false;
-    throughput *= (f0 + (1.0 - f0) * schlick(dot(v, hv))) * ggxG1(nl, a * a) / ps;
+    throughput *= (f0 + (f90 - f0) * schlick(dot(v, hv))) * ggxG1(nl, a * a) / ps;
   } else {
     float rr = sqrt(r.x);
     l = normalize(t * rr * cos(2.0 * PI * r.y) + b * rr * sin(2.0 * PI * r.y) + h.normal * sqrt(max(0.0, 1.0 - r.x)));
@@ -458,12 +568,6 @@ bool scatter(Hit h, vec3 v, out vec3 l, inout vec3 throughput) {
     throughput *= h.albedo * (1.0 - h.metallic) * (1.0 - fv) / (1.0 - ps);
   }
   return true;
-}
-
-// The direction through a point of the picture, from 0 to 1. Row 0 is the top. clip = view * projection with clip.w = camera.x * view.z.
-vec3 viewRay(vec2 at) {
-  vec2 ndc = at * vec2(2.0, -2.0) + vec2(-1.0, 1.0); float vz = F.camera.x;
-  return vec3((ndc.x - F.projXY.z * vz) / F.projXY.x, (ndc.y - F.projXY.w * vz) / F.projXY.y, vz);
 }
 
 #ifdef TAGGED_SURFACES
@@ -485,26 +589,89 @@ vec3 screenView(Material m, vec2 uv) {
 }
 #endif
 
+#ifdef TAGGED_SURFACES
+// The light from the fog between the eye and a distance, and the share of the light from there that comes through.
+vec4 fogUpTo(vec3 o, vec3 d, float t, bool endless) {
+  vec3 v = vec3(dot(d, F.camToWorld[0].xyz), dot(d, F.camToWorld[1].xyz), dot(d, F.camToWorld[2].xyz)), way = v * (F.camera.x / v.z);
+  vec2 at = vec2(way.x * F.projXY.x + F.projXY.z * F.camera.x, way.y * F.projXY.y + F.projXY.w * F.camera.x) * vec2(0.5, -0.5) + 0.5;
+  float perT = max(abs(v.z), 1e-4), depth = min(t * perT, F.fogReach.x), slice = fogSlice(depth), slices = float(FOG_CELLS.z + 1);
+  vec4 fog = textureLod(sampler3D(fogVolume, samplers[3]), vec3(at, (max(slice, 1.0) - 0.5) / slices), 0.0);
+  if (slice < 1.0) fog = mix(vec4(0.0, 0.0, 0.0, 1.0), fog, slice);
+  float rest = endless ? 0.0 : t - F.fogReach.x / perT;
+  if (rest > 0.0) {                                    // beyond the grid it goes on like the farthest cell
+    if (F.fogReach.z > 0.0) {
+      float up = dot(d, F.worldUp.xyz) * F.fogNoiseMore.w, room = F.fogReach.z - dot(o + d * (t - rest), F.worldUp.xyz) * F.fogNoiseMore.w;
+      if (up > 1e-5) rest = min(rest, max(room, 0.0) / up);
+    }
+    vec4 far = textureLod(sampler3D(fogVolume, samplers[3]), vec3(at, (slices - 0.5) / slices), 0.0);
+    float left = exp(-fogThickness() * far.a * rest);
+    fog.rgb += fog.a * (1.0 - left) * far.rgb;
+    fog.a *= left;
+  }
+  return fog;
+}
+#endif
+
+#ifdef TAGGED_SURFACES
+// The meters of water above a point: below the water that the eye looks through, or below the surface that the settings give while the eye is under it.
+float waterOver(vec3 p) {
+  if (!(F.water.y > 0.0)) return 0.0;
+  float high = dot(p, F.worldUp.xyz), top = -1e30;
+  if (dot(F.camToWorld[3].xyz, F.worldUp.xyz) < F.water.x) top = F.water.x;
+  for (int i = 0; i < layerCount; ++i) if ((layers[i].flags & MAT_WATER) != 0u) top = max(top, dot(F.camToWorld[3].xyz + eyeWay * layers[i].t, F.worldUp.xyz));
+  return max(top - high, 0.0) * F.water.y;
+}
+// The pattern of light on the ground of shallow water, as in the desktop's integrator_direct.slangh.
+float caustics(vec3 p) {
+  vec2 at = (F.worldUp.z > 0.5 ? p.xy : p.xz) * F.water.y * F.murk.w;
+  float t = F.waves.x, sum = 0.0;
+  for (int octave = 0; octave < 2; ++octave) {
+    float k = float(octave);
+    vec2 a = at * (octave == 0 ? 1.0 : 2.1) + vec2(sin(t * (0.7 + 0.3 * k)), cos(t * (0.6 + 0.2 * k))) + k * 3.7;
+    float v = abs(sin(a.x * 1.7 + t) + sin(a.y * 1.3 - t * 0.8)) + abs(sin((a.x + a.y) * 1.1 + t * 1.3) + sin((a.x - a.y) * 0.9 - t));
+    sum += pow(clamp(1.0 - v * 0.25, 0.0, 1.0), 5.0) * (octave == 0 ? 0.7 : 0.5);
+  }
+  return sum;
+}
+#endif
+
 // Everything in front of the first solid surface goes into base. Through tells how much of what lies behind it is seen.
 bool look(vec3 o, vec3 d, float cone, out Hit h, out vec3 base, out float through) {
-  base = vec3(0.0); through = 1.0;
+  base = vec3(0.0); through = 1.0; eyeWay = d;
   bool hit = traceCamera(o, d, cone, h);
+  float clear_ = 1.0;                                  // what the fog in front of a layer lets through
+#ifdef TAGGED_SURFACES
+  bool foggy = F.fogReach.x > 0.0;
+  vec3 before = vec3(0.0);
+#endif
   for (int i = 0; i < layerCount; ++i) {
     if (hit && layers[i].t >= h.t) break;
 #ifdef TAGGED_SURFACES
     if (hit && (layers[i].flags & MAT_GROUND) != 0u && layers[i].t > h.t * 0.98) continue;   // see below
 #endif
     vec3 at = o + d * layers[i].t; vec4 c = layers[i].color;
+    if (hit && (layers[i].flags & MAT_PARTICLE) != 0u && F.lampsMore.y > 0.0) c.a *= clamp((h.t - layers[i].t) / (h.t * F.lampsMore.y), 0.0, 1.0);
 #ifdef TAGGED_SURFACES
-    if ((layers[i].flags & MAT_WATER) != 0u) { float share; vec3 mirror = waterMirror(at, layers[i].normal, d, layers[i].t, share); base += through * share * mirror; through *= 1.0 - share; }
+    if (foggy) { vec4 fog = fogUpTo(o, d, layers[i].t, false); base += through * (fog.rgb - before); before = fog.rgb; clear_ = fog.a; }
+    if ((layers[i].flags & MAT_WATER) != 0u) { float share; vec3 mirror = waterMirror(at, layers[i].normal, d, layers[i].t, share); base += through * clear_ * share * mirror; through *= 1.0 - share; }
 #endif
-    base += through * c.a * (min(c.rgb, vec3(0.95)) * layerLight(at, layers[i].normal, layers[i].t) + layers[i].emission); through *= 1.0 - c.a;
+    base += through * clear_ * c.a * (min(c.rgb, vec3(0.95)) * layerLight(at, layers[i].normal, layers[i].t) + layers[i].emission); through *= 1.0 - c.a;
   }
 #ifdef TAGGED_SURFACES
+  if (foggy) { vec4 fog = fogUpTo(o, d, hit ? h.t : 1e30, !hit); base += through * (fog.rgb - before); through *= fog.a; }
   // Layers of a terrain are paint on the ground, so they get the ground's light. The nearest one was painted last.
   if (hit) for (int i = layerCount - 1; i >= 0; --i) if ((layers[i].flags & MAT_GROUND) != 0u && layers[i].t < h.t && layers[i].t > h.t * 0.98) h.albedo = mix(h.albedo, min(layers[i].color.rgb, vec3(0.95)), layers[i].color.a);
   if (hit) { Material m = materialAt(h.material); if ((m.flags & MAT_SCREEN) != 0u) { base += through * screenView(m, h.uv); h.albedo = vec3(0.0); } }
   if (hit && h.water) { float share; vec3 mirror = waterMirror(h.pos, h.normal, d, h.t, share); base += through * share * mirror; through *= 1.0 - share; }
+#endif
+
+#ifdef TAGGED_SURFACES
+  float under = hit ? waterOver(h.pos) : 0.0;
+  if (under > 0.0) {
+    vec3 left = exp(-under * F.murk.rgb);
+    h.albedo *= left;
+    h.emission *= left;
+  }
 #endif
 
   if ((F.counts.w & FLAG_HAS_ADDITIVE) != 0u && isRay(o, d)) {      // additive glows and particles in front of the surface
@@ -515,12 +682,74 @@ bool look(vec3 o, vec3 d, float cone, out Hit h, out vec3 base, out float throug
       vec4 c = candidateColor(HIT_SURFACE(q, false),
                               rayQueryGetIntersectionPrimitiveIndexEXT(q, false), rayQueryGetIntersectionBarycentricsEXT(q, false), -8.0, m);
       base += c.rgb * c.a * F.params.w;
+#ifdef DEBUG_PASS
+      ++unordered;
+#endif
     }
   }
   return hit;
 }
 
-#ifdef DETAIL_PASS
+#ifdef FOG_PASS
+// The light of a sphere, a rectangle or a disk at a place in the air, as if it all came from the middle.
+vec3 lampInFog(Light L, vec3 p, vec3 d) {
+  vec3 to = L.posRadius.xyz - p;
+  float square = max(dot(to, to), 1e-12), distance_ = sqrt(square), weight;
+  vec3 l = to / distance_;
+  if (L.radianceType.w < 0.5) {
+    if (distance_ <= L.posRadius.w) return vec3(0.0);
+    weight = PI * L.posRadius.w * L.posRadius.w / square * (1.0 + L.yAxis.w);
+  } else {
+    weight = max(-dot(l, L.dir.xyz), 0.0) * (L.radianceType.w < 1.5 ? 4.0 : PI) * L.xAxis.w * L.yAxis.w / square;
+  }
+  if (L.shapeDir.w > -1.0) weight *= smoothstep(L.shapeDir.w, min(1.0, L.shapeDir.w + max(L.dir.w, 1e-4)), -dot(l, L.shapeDir.xyz));
+  if (weight <= 0.0 || occluded(p, l, distance_ - (L.radianceType.w < 0.5 ? L.posRadius.w : 0.0))) return vec3(0.0);
+  float g = F.fogMedium.w, k = 1.0 + g * g - 2.0 * g * dot(l, d);
+  return L.radianceType.rgb * weight * (1.0 - g * g) / (4.0 * PI * k * sqrt(k));
+}
+
+vec3 cellPlace(vec3 cell) { return F.camToWorld[3].xyz + mat3(F.camToWorld) * viewRay(cell.xy / vec2(FOG_CELLS.xy)) * fogDepth(cell.z); }
+
+void main() {
+  ivec3 c = ivec3(gl_GlobalInvocationID.xyz) + ivec3(0, 0, int(piece.firstRow));
+  if (any(greaterThanEqual(c, FOG_CELLS))) return;
+  seedRng(uvec2(c.x + c.z * FOG_CELLS.x, c.y), F.counts.z);
+  // What this place had in the last frame. Half of the cells rest in each frame, and only keep it.
+  vec4 old = vec4(0.0), clip = F.prevViewProj * vec4(cellPlace(vec3(c) + 0.5), 1.0);
+  float share = F.fogReach.w;
+  if (share < 1.0) {
+    vec2 at = clip.xy / clip.w * vec2(0.5, -0.5) + 0.5;
+    float slice = fogSlice(clip.w) / float(FOG_CELLS.z);
+    if (clip.w > 0.0 && all(lessThan(abs(at - 0.5), vec2(0.55))) && slice < 1.0) {
+      old = textureLod(sampler3D(oldCells, samplers[3]), vec3(at, clamp(slice, 0.5 / float(FOG_CELLS.z), 1.0 - 0.5 / float(FOG_CELLS.z))), 0.0);
+      if (((c.x + c.y + c.z + int(F.counts.z)) & 1) == 1) { imageStore(outCells, c, old); return; }
+    } else share = 1.0;
+  }
+  vec3 p = cellPlace(vec3(c) + vec3(rnd(), rnd(), rnd())), d = normalize(p - F.camToWorld[3].xyz), sum = vec3(0.0);
+  float density = fogDensity(p), g = F.fogMedium.w;
+  if (density > 0.0) {
+    for (uint i = 0u; i < min(F.counts.y, 2u); ++i) {
+      Light L = lightAt(F.counts.x + i);
+      vec3 l = -L.dir.xyz;
+      if (occluded(p, l, 1e30)) continue;
+      float k = 1.0 + g * g - 2.0 * g * dot(l, d);
+      sum += L.radianceType.rgb * PI * (1.0 + L.yAxis.w) * (1.0 - g * g) / (4.0 * PI * k * sqrt(k)) * cloudShadow(p, L.shapeDir.x) * (L.shapeDir.x > 0.5 ? F.fogScatter.w : 1.0);
+    }
+    if (F.counts.x > 0u) sum += float(F.counts.x) * lampInFog(lightAt(min(uint(rnd() * float(F.counts.x)), F.counts.x - 1u)), p, d);
+    float z = rnd() * 2.0 - 1.0, turn = rnd() * 2.0 * PI, r = sqrt(max(1.0 - z * z, 0.0));
+    vec3 around = vec3(r * cos(turn), r * sin(turn), z);
+    if (!occluded(p, around, 1e30)) sum += sky(around);
+    sum = min(sum, vec3(4.0 * F.glow.w));
+    if (any(isnan(sum))) sum = vec3(0.0);
+  }
+  imageStore(outCells, c, mix(old, vec4(sum, density), share));
+}
+#elif defined(DEBUG_PASS)
+#ifndef SOFT_RT
+#include "light_cache.glsl"
+#endif
+#include "debug_pass.glsl"
+#elif defined(DETAIL_PASS)
 vec3 tracedLight(ivec2 q) { return FROM_PONG != 0 ? imageLoad(pong, q).rgb : imageLoad(ping, q).rgb; }
 vec3 tracedColor(ivec2 q) { vec3 a = imageLoad(inAlbedo, q).rgb, base = imageLoad(inBase, q).rgb; return (F.counts.w & FLAG_NUMOS) != 0u ? base : tracedLight(q) * a * a + base; }
 
@@ -535,8 +764,8 @@ void main() {
   ivec2 p = ivec2(gl_GlobalInvocationID.xy) + ivec2(0, int(piece.firstRow)), size = ivec2(F.detail.xy), last = ivec2(F.size.xy) - 1;
   if (any(greaterThanEqual(p, size))) return;
   seedRng(uvec2(p), F.counts.z);
-  vec2 at = (vec2(p) + 0.5) / vec2(size); vec3 viewDir = viewRay(at), o = F.camToWorld[3].xyz, d = normalize(mat3(F.camToWorld) * viewDir);
-  Hit h; vec3 base; float through; bool hit = look(o, d, 2.0 * F.camera.y * float(F.size.y) / float(size.y), h, base, through), numos = (F.counts.w & FLAG_NUMOS) != 0u;
+  vec2 at = (vec2(p) + 0.5 - F.jitter.xy) / vec2(size); vec3 viewDir = viewRay(at), o = F.camToWorld[3].xyz, d = normalize(mat3(F.camToWorld) * viewDir);
+  Hit h; vec3 base; float through; bool hit = look(o, d, 2.0 * F.camera.y * float(F.size.y) / float(max(size.y, int(max(F.large.y, F.large.w)))), h, base, through), numos = (F.counts.w & FLAG_NUMOS) != 0u;
 
   vec2 low = at * vec2(F.size.xy) - 0.5; ivec2 corner = ivec2(floor(low)); vec2 f = low - vec2(corner);
   vec3 demod = hit ? max(h.albedo, vec3(0.02)) * through : vec3(0.0), sum = vec3(0.0), any_ = vec3(0.0); float weight = 0.0, anyWeight = 0.0;
@@ -562,13 +791,19 @@ void main() {
   if (!hit) { if (!numos || !found) c = base + sky(d) * through; }
   else if (!numos) c = (found ? c : skyAmbient()) * demod + base + h.emission * through;
   else if (!found) c = skyAmbient() * demod + base + h.emission * through;
-  c = motionBlur(min(c, vec3(1000.0)), clamp(ivec2(at * vec2(F.size.xy)), ivec2(0), last), float(size.y) / float(F.size.y));
+  ivec2 q = clamp(ivec2(at * vec2(F.size.xy)), ivec2(0), last);
+  float finer = float(size.y) / float(F.size.y);
+  c = motionBlur(depthOfField(min(c, vec3(1000.0)), q, finer), q, finer);
   vec2 middle = at * 2.0 - 1.0;
   if (F.lens.x > 0.0) { ivec2 here = clamp(ivec2(at * vec2(F.size.xy)), ivec2(0), last); vec4 bent = lensSpread(middle); c.r = max(c.r + tracedColor(clamp(ivec2(bent.xy), ivec2(0), last)).r - tracedColor(here).r, 0.0); c.b = max(c.b + tracedColor(clamp(ivec2(bent.zw), ivec2(0), last)).b - tracedColor(here).b, 0.0); }
   pixels[F.detail.z + uint(p.y * size.x + p.x)] = packUnorm4x8(vec4(clamp(finish(c, middle, p), 0.0, 1.0), 1.0));
 }
 #else
 layout(set = 0, binding = 5, std430) buffer Output { uint pixels[]; };
+#if defined(TAGGED_SURFACES) && !defined(SOFT_RT)
+#define LIGHT_CACHE
+#include "light_cache.glsl"
+#endif
 
 // Tells the wrapper which material the eye sees at a pixel, plus one. The nearest see-through layer counts unless it is almost invisible there.
 void answerPick(ivec2 p, bool hit, Hit h) {
@@ -583,11 +818,20 @@ void main() {
   if (any(greaterThanEqual(p, ivec2(F.size.xy)))) return;
   seedRng(uvec2(p), F.counts.z);
 
-  vec3 viewDir = viewRay((vec2(p) + 0.5 - F.jitter.xy) / vec2(F.size.xy)), o = F.camToWorld[3].xyz, d = normalize(mat3(F.camToWorld) * viewDir);
-  float viewLen = length(viewDir), cone = 2.0 * F.camera.y * F.jitter.z;
+  bool alone = F.detail.x == 0u;                       // otherwise the pass for full detail has the jitter and the small textures
+  vec2 jitter = alone ? F.jitter.xy : vec2(0.0);
+  vec3 viewDir = viewRay((vec2(p) + 0.5 - jitter) / vec2(F.size.xy)), o = F.camToWorld[3].xyz, d = normalize(mat3(F.camToWorld) * viewDir);
+  float viewLen = length(viewDir), cone = 2.0 * F.camera.y * (alone ? F.jitter.z : 1.0);
   Hit h; vec3 base; float through;
   bool hit = look(o, d, cone, h, base, through);
   answerPick(p, hit, h);
+  if (F.pick.w != 0u && all(equal(p & 3, ivec2(2))) && all(lessThan(p >> 2, ivec2(F.size.xy) >> 2))) {   // particles bounce off this
+    uint at = F.pick.w + uint((p.y >> 2) * (int(F.size.x) >> 2) + (p.x >> 2)) * 3u;
+    pixels[at] = packSnorm4x8(vec4(h.geoNormal, 0.0));
+    pixels[at + 1u] = floatBitsToUint(hit ? h.t / viewLen : 0.0);
+    vec4 was = F.prevViewProj * vec4(hit ? h.prevPos : o + d * 1e5, 1.0);   // as a share of the picture. Without a place in the last frame, it is -1.
+    pixels[at + 2u] = packSnorm2x16(was.w > 0.0 ? was.xy / was.w * vec2(0.5, -0.5) + 0.5 - (vec2(p) + 0.5 - jitter) / vec2(F.size.xy) : vec2(-1.0));
+  }
   if (!hit) {
     // The Numos sky goes in after the noise filter, with its clouds and its haze. It needs to know how much of it is seen.
     bool later = (F.counts.w & FLAG_NUMOS) != 0u;
@@ -600,15 +844,24 @@ void main() {
   base += h.emission * through;
   vec3 demod = max(h.albedo, vec3(0.02));
   vec3 total = vec3(0.0);
+  float sun = 1.0;                                     // what reaches the ground of the water
+#ifdef TAGGED_SURFACES
+  if (waterOver(h.pos) > 0.0) sun = F.water.w + F.water.z * caustics(h.pos);
+#endif
   for (uint s = 0u; s < F.size.w; ++s) {
     Hit cur = h; vec3 rayDir = d, throughput = vec3(1.0), sum = vec3(0.0);
+    uint most = F.size.z;
+#ifdef LIGHT_CACHE
+    uint learns = kNoCell;                             // the cell that gets the rest of this path
+    vec3 learnedFrom = vec3(0.0), learnedShare = vec3(1.0);
+#endif
     for (uint bounce = 0u; ; ++bounce) {
       vec3 v = -rayDir, org = offsetOrigin(cur);
       vec3 direct = (F.modes.x & MODE_DIRECT) != 0u ? distantLight(cur, v, org) + localLight(cur, v, org) : vec3(0.0);
-      sum += bounce == 0u ? direct : min(throughput * direct, vec3(F.glow.w));
+      sum += bounce == 0u ? direct * sun : min(throughput * direct, vec3(F.glow.w));
       if ((F.modes.x & MODE_INDIRECT) == 0u) break;
       vec3 l;
-      if (bounce >= F.size.z) {                        // no bounces at all: one ray asks for the sky, so shade is not black
+      if (bounce >= most) {                        // no bounces at all: one ray asks for the sky, so shade is not black
         if (F.size.z == 0u && scatter(cur, v, l, throughput)) sum += min(throughput * (occluded(org, l, 1e30) ? 0.15 * skyAmbient() : sky(l)), vec3(F.glow.w));
         break;
       }
@@ -617,7 +870,33 @@ void main() {
       if (!traceSurface(org, l, MASK_WORLD, RAY_NONE, 0.05, cur)) { sum += min(throughput * sky(l), vec3(F.glow.w)); break; }
       sum += min(throughput * cur.emission, vec3(F.glow.w));
       rayDir = l;
+#ifdef LIGHT_CACHE
+      if (F.cache.x > 0.0 && cur.metallic < 0.5 && !cur.water) {
+        // Reading beside the point hides the borders of the cells. Close to the start of the ray, a cell is too coarse.
+        float size = cacheCellSize(cur.pos);
+        vec3 side, other; basis(cur.geoNormal, side, other);
+        vec2 r = rnd2() - 0.5;
+        vec3 known;
+        bool rests = learns != kNoCell || rnd() > 0.25;
+        if (rests && cur.t > 2.0 * size && cacheRead(cur.pos + (side * r.x + other * r.y) * size, cur.geoNormal, known)) {
+          sum += min(throughput * cur.albedo * known, vec3(F.glow.w));
+          break;
+        }
+        if (learns == kNoCell) {
+          learns = cacheCell(cur.pos, cur.geoNormal, true);
+          learnedFrom = sum;
+          learnedShare = max(throughput * max(cur.albedo, vec3(0.02)), vec3(1e-3));
+          ++most;                                      // the light of the next surface comes from the cache too, so it has seen many bounces
+        }
+      }
+#endif
     }
+#ifdef LIGHT_CACHE
+    if (learns != kNoCell) {
+      vec3 light = (sum - learnedFrom) / learnedShare;
+      if (!any(isnan(light)) && !any(isinf(light))) cacheAdd(learns, max(light, vec3(0.0)));
+    }
+#endif
     total += sum;
   }
   total /= float(max(F.size.w, 1u));
@@ -625,11 +904,11 @@ void main() {
 
   vec4 prevClip = F.prevViewProj * vec4(h.prevPos, 1.0);
   vec2 motion = vec2(1e4);
-  if (prevClip.w > 0.0) motion = (prevClip.xy / prevClip.w * vec2(0.5, -0.5) + 0.5) * vec2(F.size.xy) - (vec2(p) + 0.5 - F.jitter.xy);
+  if (prevClip.w > 0.0) motion = (prevClip.xy / prevClip.w * vec2(0.5, -0.5) + 0.5) * vec2(F.size.xy) - (vec2(p) + 0.5 - jitter);
   imageStore(outLight, p, vec4(min(total / demod, vec3(1000.0)), 1.0));
   imageStore(outAlbedo, p, vec4(sqrt(demod * through), 1.0));
   imageStore(outBase, p, vec4(min(base, vec3(1000.0)), 1.0));
   imageStore(outNormal, p, vec4(h.normal, h.t / viewLen));
-  imageStore(outMotion, p, vec4(clamp(motion, vec2(-1e4), vec2(1e4)), prevClip.w, h.sharp ? 1.0 : 0.0));
+  imageStore(outMotion, p, vec4(clamp(motion, vec2(-1e4), vec2(1e4)), prevClip.w, h.inHand ? 2.0 : h.sharp ? 1.0 : 0.0));
 }
 #endif

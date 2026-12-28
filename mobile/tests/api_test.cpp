@@ -126,6 +126,13 @@ int main(int argc, char** argv) {
   squeezed.transform.matrix[0][0] = squeezed.transform.matrix[1][1] = 1; CHECK(R.DrawInstance(&squeezed) == REMIXAPI_ERROR_CODE_SUCCESS); f = frame(1); remixapi_mobile_GetStats(&st); CHECK(st.instances == 5);
   R.DestroyMesh(badMesh); CHECK(f.pixels != nullptr);
 
+  // An emitter that hides itself: its particles take its place.
+  remixapi_InstanceInfoParticleSystemEXT rising{}; rising.sType = REMIXAPI_STRUCT_TYPE_INSTANCE_INFO_PARTICLE_SYSTEM_EXT; rising.maxNumParticles = 200; rising.spawnRatePerSecond = 200; rising.minTimeToLive = rising.maxTimeToLive = 5; rising.hideEmitter = 1;
+  remixapi_Float2D large[2] = { { 20, 20 }, { 20, 20 } }; rising.minSize = rising.maxSize = { large, 2 };
+  remixapi_InstanceInfo emitter{}; emitter.sType = REMIXAPI_STRUCT_TYPE_INSTANCE_INFO; emitter.pNext = &rising; emitter.mesh = cube; for (int k = 0; k < 3; ++k) emitter.transform.matrix[k][k] = 1;
+  remixapi_mobile_GetStats(&st); const uint32_t others = st.instances - 1; CHECK(R.DrawInstance(&emitter) == REMIXAPI_ERROR_CODE_SUCCESS); f = frame(1); remixapi_mobile_GetStats(&st); CHECK(st.instances == others + 1);
+  f = frame(1); remixapi_mobile_GetStats(&st); CHECK(st.instances == others + 1);   // they outlive the emitter
+
   // Struct discovery.
   uint32_t rev = 9; R.QueryStructSupport(REMIXAPI_FUNCTION_CREATE_MATERIAL, REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_PORTAL_EXT, &rev); CHECK(rev == 0);
   remixapi_MaterialInfoPortalEXT portal{}; portal.sType = REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_PORTAL_EXT; remixapi_MaterialInfo pm{}; pm.sType = REMIXAPI_STRUCT_TYPE_MATERIAL_INFO; pm.pNext = &portal; pm.hash = 55; remixapi_MaterialHandle ph{}; R.CreateMaterial(&pm, &ph);

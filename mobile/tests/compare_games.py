@@ -26,6 +26,8 @@ GAMES = {
     'old-gpu':      dict(scene='unity', env=dict(REMIX_MOBILE_SOFT='2'), about='a phone that also has few storage images'),
 }
 FRAMES = 12
+# A light of its own, so that a change of the usual one does not look like a change of every game.
+LIGHT = 'rtx.fallbackLightDirection = -0.2, -1, 0.4\nrtx.fallbackLightRadiance = 1.6, 1.8, 2\nmobile.skyZenith = 0.20, 0.35, 0.65\nmobile.skyHorizon = 0.55, 0.62, 0.70\n'
 CHANGED_PIXELS = 0.1    # percent of the picture that may differ
 SLOWER, SLOWER_MS = 1.5, 3    # a machine that others share is not exact, so both have to be exceeded
 
@@ -36,7 +38,7 @@ def run(build, demo, name, out, tools):
     os.makedirs(out, exist_ok=True)
     conf, picture, trace = (os.path.join(out, f) for f in ('remix_mobile.conf', 'picture.ppm', 'game.tracy'))
     with open(conf, 'w') as f:
-        f.write('rtx.resolutionScale = 0.5\nmobile.syncPresent = True\n' + ('mobile.profiler = True\n' if tools else '') + game.get('conf', ''))
+        f.write('rtx.resolutionScale = 0.5\nmobile.syncPresent = True\n' + LIGHT + ('mobile.profiler = True\n' if tools else '') + game.get('conf', ''))
     for old in (picture, trace):
         if os.path.exists(old):
             os.remove(old)

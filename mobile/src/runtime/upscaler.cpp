@@ -1,5 +1,7 @@
 #include "upscaler.h"
 
+#include "shader_build.h"
+
 #include <cmath>
 #include <cstring>
 #include <vector>
@@ -131,7 +133,10 @@ Upscaler::~Upscaler() {
 
 void Upscaler::build() {
   bool ok = true;
+  VkPhysicalDeviceProperties props;
+  vkGetPhysicalDeviceProperties(m_phys, &props);
   auto make = [&](const uint32_t* code, size_t size, int32_t constant, VkPipeline& out) {
+    shader_build::Compile turn;
     VkShaderModuleCreateInfo mi{ VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, nullptr, 0, size, code };
     VkShaderModule module;
     if (!ok || vkCreateShaderModule(m_dev, &mi, nullptr, &module) != VK_SUCCESS) {
@@ -143,7 +148,7 @@ void Upscaler::build() {
     VkComputePipelineCreateInfo pi{ VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO };
     pi.stage = { VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_COMPUTE_BIT, module, "main", constant >= 0 ? &spec : nullptr };
     pi.layout = m_layout;
-    ok = vkCreateComputePipelines(m_dev, VK_NULL_HANDLE, 1, &pi, nullptr, &out) == VK_SUCCESS;
+    ok = vkCreateComputePipelines(m_dev, shader_build::cache(m_dev, props), 1, &pi, nullptr, &out) == VK_SUCCESS;
     vkDestroyShaderModule(m_dev, module, nullptr);
   };
   for (int32_t i = 0; i < 2; ++i) {
@@ -153,6 +158,9 @@ void Upscaler::build() {
   make(kUpscaleSpv, sizeof(kUpscaleSpv), -1, m_upscale);
   m_soft ? make(kOutputSoftSpv, sizeof(kOutputSoftSpv), -1, m_output) : make(kOutputSpv, sizeof(kOutputSpv), -1, m_output);
   logf(ok ? "Snapdragon GSR 2 is ready" : "the shaders of Snapdragon GSR 2 were not built");
+  if (ok) {
+    shader_build::saveCache(m_dev, props);
+  }
   m_state = ok ? 2 : 3;
 }
 
@@ -162,6 +170,7 @@ bool Upscaler::ready(bool wait) {
   }
   if (!m_state) {
     m_state = 1;
+    shader_build::queue(5);
     m_thread = std::thread([this] { build(); });
   }
   if (wait && m_thread.joinable()) {

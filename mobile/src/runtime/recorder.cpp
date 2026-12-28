@@ -19,7 +19,7 @@ void logf(const char* fmt, ...) __attribute__((format(printf, 1, 2)));
 namespace rpm::recorder {
 namespace {
 
-constexpr uint32_t kMagic = 0x52504d33;
+constexpr uint32_t kMagic = 0x52504d34;
 constexpr int64_t kStuckMs = 3000;
 
 struct Record {
@@ -32,6 +32,7 @@ struct Record {
   char version[16];
   char stage[64];
   char frame[160];
+  char gpu[800];             // the step the GPU was in, and what its driver said
 };
 
 Record g_own{};              // used without a file
@@ -40,6 +41,9 @@ std::string g_last;
 int g_freezes = 0;
 bool g_resets = false;
 std::atomic<int64_t> g_since{ 0 };   // when the frame went to the GPU, or 0
+
+std::mutex g_askLock;
+std::function<std::string()> g_ask;
 
 int64_t milliseconds() {
   return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
@@ -52,6 +56,12 @@ void watch() {
     const int64_t since = g_since;
     const int64_t busy = since ? milliseconds() - since : 0;
     g_now->busyMs = busy;
+    if (busy > 1000) {
+      std::lock_guard<std::mutex> l(g_askLock);
+      if (g_ask) {
+        std::snprintf(g_now->gpu, sizeof(g_now->gpu), "%s", g_ask().c_str());
+      }
+    }
     if (busy > 1000 && g_now != &g_own) {
       msync(g_now, sizeof(Record), MS_SYNC);                          // a phone that is switched off by force forgets what is not on its storage
     }
@@ -59,8 +69,8 @@ void watch() {
 }
 
 std::string describe(const Record& r) {
-  char text[400];
-  std::snprintf(text, sizeof(text), "wrapper %.15s, %.63s; %.159s; %s for %.1f s; %d resets", r.version, r.stage, r.frame, r.busy ? "on the GPU" : "idle", double(r.busyMs) / 1000, r.resets);
+  char text[1300];
+  std::snprintf(text, sizeof(text), "wrapper %.15s, %.63s; %.159s; %s for %.1f s; %d resets%s%.799s", r.version, r.stage, r.frame, r.busy ? "on the GPU" : "idle", double(r.busyMs) / 1000, r.resets, r.gpu[0] ? "; " : "", r.gpu);
   return text;
 }
 
@@ -120,9 +130,15 @@ void finished() {
   g_now->busyMs = 0;
 }
 
-void gaveUp(bool stuck) {
+void askGpu(std::function<std::string()> where) {
+  std::lock_guard<std::mutex> l(g_askLock);
+  g_ask = std::move(where);
+}
+
+void gaveUp(bool stuck, const std::string& details) {
   ++g_now->resets;
   g_now->stuck = stuck;
+  std::snprintf(g_now->gpu, sizeof(g_now->gpu), "%s", details.c_str());
 }
 
 void steady() {
