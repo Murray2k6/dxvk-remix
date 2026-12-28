@@ -574,7 +574,7 @@ void cameraViewTab() {
   }
   note("Tap the picture twice to bring it back. The game's own buttons stay.");
   toggleRow("rtx.antiCulling.enableWithFreeCamera", "Keep objects the game culls");
-  note("This acts on textures with the Anti-Culling tag, as without the free camera.");
+  note("Needs Anti-Culling on the Quality page, or textures with the Anti-Culling tag.");
 }
 
 void cameraPage() {

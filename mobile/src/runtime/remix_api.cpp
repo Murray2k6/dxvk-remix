@@ -91,6 +91,9 @@ struct Options {
   float cacheGrid = 50;
   int cacheFrames = 8, cacheForgets = 32, cacheFewest = 2;
   bool cullWithFreeCamera = true, hideViewModel = true;
+  bool keepObjects = false;
+  float keepFov = 1;
+  int keepMost = 10000;
   bool guideThirds = false, guideCenter = false, guideSafeArea = false;   // the menu draws these
   int guideFrameShape = 0;
   bool enableRaytracing = true, zUp = false, ignoreBakedVertexColor = false, syncPresent = false, profiler = false, fullDetail = true, premultipliedAlpha = false;
@@ -168,7 +171,7 @@ struct State {
   struct Culled { DrawnInstance instance; uint64_t seen; };
   struct GameLight { float place[4], color[3], falloff[3]; };
   std::vector<GameLight> gameLights; std::unordered_map<uint64_t, std::array<float, 12>> screens;   // what the wrapper found in the game's shaders and its other pictures
-  std::unordered_map<uint64_t, Culled> culled;                         // with rtx.antiCulling.antiCullingTextures
+  std::unordered_map<uint64_t, Culled> culled;                         // with rtx.antiCulling.*
   struct { int stage = 0; float x = 0, y = 0; uint64_t frame = 0; std::vector<uint64_t> names, flashing; std::chrono::steady_clock::time_point since; } pick;   // stage: 1 asked for, 2 on the GPU, 3 answered
   uint32_t jitterStep = 0;
   // One particle system for each material and preset. Its mesh is made anew for every frame.
@@ -375,7 +378,8 @@ template <typename F> bool withOption(const std::string& key, F&& fn) {
   RPM_OPT("rtx.freeCam.showPathInWorld", camera.showPath) RPM_OPT("rtx.freeCam.folder", camera.folder) RPM_OPT("rtx.freeCam.hideViewModel", hideViewModel)
   RPM_OPT("rtx.freeCam.guideThirds", guideThirds) RPM_OPT("rtx.freeCam.guideCenter", guideCenter) RPM_OPT("rtx.freeCam.guideSafeArea", guideSafeArea) RPM_OPT("rtx.freeCam.guideFrameShape", guideFrameShape)
   RPM_OPT("rtx.shakeCamera", camera.shake) RPM_OPT("rtx.cameraAnimationMode", camera.shakeMode) RPM_OPT("rtx.cameraAnimationAmplitude", camera.shakeAmplitude) RPM_OPT("rtx.cameraShakePeriod", camera.shakePeriod)
-  RPM_OPT("rtx.antiCulling.enableWithFreeCamera", cullWithFreeCamera)
+  RPM_OPT("rtx.antiCulling.enableWithFreeCamera", cullWithFreeCamera) RPM_OPT("rtx.antiCulling.object.enable", keepObjects)
+  RPM_OPT("rtx.antiCulling.object.fovScale", keepFov) RPM_OPT("rtx.antiCulling.object.numObjectsToKeep", keepMost)
   RPM_OPT("rtx.debugView.debugViewIdx", debugView) RPM_OPT("rtx.opaqueMaterial.albedoScale", albedoScale) RPM_OPT("rtx.opaqueMaterial.albedoBias", albedoBias)
   RPM_OPT("rtx.opaqueMaterial.roughnessScale", roughnessScale) RPM_OPT("rtx.opaqueMaterial.roughnessBias", roughnessBias) RPM_OPT("rtx.opaqueMaterial.metallicScale", metallicScale) RPM_OPT("rtx.opaqueMaterial.metallicBias", metallicBias)
   RPM_OPT("mobile.exposure", exposure) RPM_OPT("mobile.skyZenith", skyZenith) RPM_OPT("mobile.skyHorizon", skyHorizon)
@@ -1125,15 +1129,35 @@ bool isInView(const DrawnInstance& d, const float* viewProj) {
   return std::none_of(std::begin(beyond), std::end(beyond), [](int n) { return n == 8; });
 }
 
-// Objects with a marked texture stay when the game leaves them out because they are not in view. They still cast shadows and show in mirrors.
-// One that is in view and not drawn is really gone.
-void keepCulled(const float* viewProj) {
-  const auto it = g.textureSets.find("rtx.antiCulling.antiCullingTextures"); if (it == g.textureSets.end() || it->second.empty()) { g.culled.clear(); return; }
+// Objects stay when the game leaves them out because they are not in view: all of them, or those with a marked texture.
+// They still cast shadows and show in mirrors. One that is in view and not drawn is really gone.
+void keepCulled(const float* gameViewProj) {
+  const auto it = g.textureSets.find("rtx.antiCulling.antiCullingTextures");
+  const bool marked = it != g.textureSets.end() && !it->second.empty();
+  if (!marked && !g.opt.keepObjects) {
+    g.culled.clear();
+    return;
+  }
+  float viewProj[16];
+  std::memcpy(viewProj, gameViewProj, sizeof(viewProj));
+  if (g.opt.keepObjects && g.opt.keepFov > 0) {
+    // Half the height of the picture at a distance of one is 1 / proj[1][1], and the angle is what gets the scale.
+    const float half = std::atan(1 / std::max(std::fabs(g.proj[1][1]), 1e-3f));
+    const float narrower = std::tan(half) / std::tan(std::clamp(half * g.opt.keepFov, 0.01f, 1.55f));
+    for (int k = 0; k < 4; ++k) {
+      viewProj[k * 4] *= narrower;
+      viewProj[k * 4 + 1] *= narrower;
+    }
+  }
+  const size_t most = size_t(std::clamp(g.opt.keepMost, 0, 100000));
   if (g.cameraCut) g.culled.clear();
   for (const DrawnInstance& d : g.drawn) {
-    const auto* m = firstMaterial(d); if (!m || !it->second.count(m->albedoTex) || d.mesh->posed) continue;
+    const auto* m = firstMaterial(d); if (!m || d.mesh->posed || d.particle || (d.category & (REMIXAPI_INSTANCE_CATEGORY_BIT_SKY | REMIXAPI_INSTANCE_CATEGORY_BIT_VIEW_MODEL))) continue;
+    if (!g.opt.keepObjects && !it->second.count(m->albedoTex)) {
+      continue;
+    }
     int32_t place[12]; for (int i = 0; i < 12; ++i) place[i] = int32_t(std::lround(std::clamp(double(d.transform[i / 4][i % 4]) * 64, -2e9, 2e9)));
-    const uint64_t name = XXH3_64bits_withSeed(place, sizeof(place), d.mesh->hash); if (g.culled.size() < 10000 || g.culled.count(name)) g.culled[name] = { d, g.frame };
+    const uint64_t name = XXH3_64bits_withSeed(place, sizeof(place), d.mesh->hash); if (g.culled.size() < most || g.culled.count(name)) g.culled[name] = { d, g.frame };
   }
   for (auto kept = g.culled.begin(); kept != g.culled.end();) {
     DrawnInstance& d = kept->second.instance; if (kept->second.seen == g.frame) { ++kept; continue; }

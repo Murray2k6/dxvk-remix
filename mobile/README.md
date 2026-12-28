@@ -10,7 +10,7 @@ Path tracing for Android games through the Remix Plus API. It lives in this fold
 
 ![The same program without and with the wrapper](docs/compare.png)
 
-Status: 0.9.1, a test build. A game on a phone with a Snapdragon 8 Gen 3 and a PSP game in PPSSPP have run with ray tracing, and both pictures had errors that later versions address. The fixes have not been confirmed on a phone. The wrapper was tested on Linux, where Mesa drew the games and a software Vulkan driver traced them, through the same layer entry points Android calls.
+Status: 0.9.3, a test build. A game on a phone with a Snapdragon 8 Gen 3 and a PSP game in PPSSPP have run with ray tracing, and both pictures had errors that later versions address. The fixes have not been confirmed on a phone. The wrapper was tested on Linux, where Mesa drew the games and a software Vulkan driver traced them, through the same layer entry points Android calls.
 
 ## What it needs
 
@@ -31,7 +31,7 @@ Change only games you are allowed to change, and keep changed copies away from o
    `adb shell pm grant remixplus.mobile.app android.permission.WRITE_SECURE_SETTINGS`
    Xiaomi phones also need "USB debugging (Security settings)". On a rooted phone the app can do this step itself.
 3. Tap a game under "Can get Remix Plus", read what will happen, and install. For a game that is not installed, tap **Choose an APK or XAPK** and pick its APK, an .xapk, .apks or .apkm bundle, or the APK together with its splits. Data files (OBB) inside an .xapk are put in place. The same checks apply.
-4. Start the game from the app with **Play with Remix Plus**.
+4. Start the game from its own icon, or from the app with **Play with Remix Plus**. Android switches Remix Plus on for one app at a time, so the game first hands over to the app for about a second. Copies from before 0.9.3 need **Update this game** for that, and games without any Java code only start from the app.
 5. If nothing changes, come back to the app and tap the game. It says what happened in the last run, and **Copy report** puts the details on the clipboard for a bug report.
 
 The app's **How to use** tab has these steps too, with help for the PC step, the menu, mods and common problems.

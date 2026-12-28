@@ -28,7 +28,7 @@ While it flies and the menu is closed, the picture belongs to the camera:
 
 ## Not on mobile
 
-Gamepads, screenshots in full resolution, and camera sequences of the older kind. What the game leaves out because its own camera does not see it is missing in the picture. `rtx.antiCulling.antiCullingTextures` keeps what you mark.
+Gamepads, screenshots in full resolution, and camera sequences of the older kind. What the game leaves out because its own camera does not see it is missing in the picture. **Anti-Culling** on the Quality page (`rtx.antiCulling.object.enable`) keeps what the game has drawn before, and `rtx.antiCulling.antiCullingTextures` only what you mark. Neither can show a place that the game has not drawn yet.
 
 ## How it works
 

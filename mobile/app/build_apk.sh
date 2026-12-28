@@ -23,6 +23,8 @@ for abi in arm64-v8a armeabi-v7a; do
   cp "$libraries/$abi/libRemixPlusMobile.so" "$t/apk/lib/$abi/"
 done
 cp -r assets "$t/assets"
+# The part that goes into every game, see starter/. It has to run in a game for an older Android, too.
+./build_starter.sh "$jar" "$t/assets/starter.dex"
 cat ../../ThirdPartyLicenses.txt ../../LICENSE-MIT > "$t/assets/licenses.txt"
 aapt package -f -M AndroidManifest.xml -S res -A "$t/assets" -I "$jar" -F "$t/raw.apk" "$t/apk"
 zipalign -f 4 "$t/raw.apk" "$t/aligned.apk"

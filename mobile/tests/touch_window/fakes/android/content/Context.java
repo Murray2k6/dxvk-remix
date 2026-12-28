@@ -1,1 +1,1 @@
-package android.content; public class Context { public static final String WINDOW_SERVICE = "window"; public Object getSystemService(String n) { return android.view.FakeWindows.get(); } }
+package android.content; public class Context { public static final String WINDOW_SERVICE = "window"; public Context getApplicationContext() { return this; } public ClassLoader getClassLoader() { return Context.class.getClassLoader(); } public Object getSystemService(String n) { return android.view.FakeWindows.get(); } }

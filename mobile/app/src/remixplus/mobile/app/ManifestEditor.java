@@ -17,7 +17,7 @@ import java.util.Set;
 public final class ManifestEditor {
   static final String FLAG = "com.android.graphics.injectLayers.enable";
   private static final int STRINGS = 0x0001, RESOURCE_MAP = 0x0180, START = 0x0102, END = 0x0103, NAMESPACE_START = 0x0100, NAMESPACE_END = 0x0101, TEXT = 0x0104;
-  private static final int ATTR_NAME = 0x01010003, ATTR_VALUE = 0x01010024, TYPE_STRING = 3, TYPE_BOOLEAN = 0x12;
+  private static final int ATTR_NAME = 0x01010003, ATTR_HAS_CODE = 0x0101000c, ATTR_EXPORTED = 0x01010010, ATTR_AUTHORITIES = 0x01010018, ATTR_VALUE = 0x01010024, TYPE_STRING = 3, TYPE_BOOLEAN = 0x12;
   private static final String ANDROID = "http://schemas.android.com/apk/res/android";
 
   private final List<String> strings = new ArrayList<>();
@@ -26,22 +26,41 @@ public final class ManifestEditor {
 
   private ManifestEditor() { }
 
-  public static byte[] allowLayers(byte[] manifest) throws IOException {
+  /** The starter is the name of a ContentProvider that comes with the wrapper, or null. */
+  public static byte[] allowLayers(byte[] manifest, String starter) throws IOException {
     ManifestEditor m = new ManifestEditor();
     m.read(manifest);
     m.addFlag();
+    m.addProvider(starter);
     return m.write();
   }
 
-  /** Gives the app another ID. Split APKs need the same change, without the flag. */
-  public static byte[] rename(byte[] manifest, AppRenamer to, boolean allowLayers) throws IOException {
+  /** Gives the app another ID. Split APKs need the same change, without the flag and the starter. */
+  public static byte[] rename(byte[] manifest, AppRenamer to, boolean allowLayers, String starter) throws IOException {
     ManifestEditor m = new ManifestEditor();
     m.read(manifest);
     m.rename(to);
     if (allowLayers) {
       m.addFlag();
+      m.addProvider(starter);
     }
     return m.write();
+  }
+
+  /** Android loads no Java classes at all for an app that says it has none. */
+  public static boolean hasCode(byte[] manifest) throws IOException {
+    ManifestEditor m = new ManifestEditor();
+    m.read(manifest);
+    ByteBuffer b = wrap(m.nodes.get(m.insideApplication() - 1));
+    int first = 16 + (b.getShort(24) & 0xffff);
+    for (int k = 0; k < (b.getShort(28) & 0xffff); k++) {
+      int a = first + k * (b.getShort(26) & 0xffff);
+      int name = b.getInt(a + 4);
+      if (name < m.resources.size() && m.resources.get(name) == ATTR_HAS_CODE) {
+        return b.getInt(a + 16) != 0;
+      }
+    }
+    return true;
   }
 
   private interface Attributes {
@@ -285,16 +304,7 @@ public final class ManifestEditor {
     int android = text(ANDROID);
     int element = text("meta-data");
     int flag = text(FLAG);
-    int at = -1;
-    for (int i = 0; i < nodes.size() && at < 0; i++) {
-      ByteBuffer b = wrap(nodes.get(i));
-      if (b.getShort(0) == START && "application".equals(strings.get(b.getInt(20)))) {
-        at = i + 1;
-      }
-    }
-    if (at < 0) {
-      throw new IOException("the manifest has no application");
-    }
+    int at = insideApplication();
     removeOld(name, flag);
     int line = wrap(nodes.get(at - 1)).getInt(8);
 
@@ -303,6 +313,53 @@ public final class ManifestEditor {
     start.putInt(-1).putInt(element).putShort((short) 20).putShort((short) 20).putShort((short) 2).putShort((short) 0).putShort((short) 0).putShort((short) 0);
     start.putInt(android).putInt(name).putInt(flag).putShort((short) 8).put((byte) 0).put((byte) TYPE_STRING).putInt(flag);
     start.putInt(android).putInt(value).putInt(-1).putShort((short) 8).put((byte) 0).put((byte) TYPE_BOOLEAN).putInt(-1);
+    ByteBuffer end = ByteBuffer.allocate(24).order(ByteOrder.LITTLE_ENDIAN);
+    end.putShort((short) END).putShort((short) 16).putInt(24).putInt(line).putInt(-1).putInt(-1).putInt(element);
+    nodes.add(at, start.array());
+    nodes.add(at + 1, end.array());
+  }
+
+  /** The place after the start of the application element. */
+  private int insideApplication() throws IOException {
+    for (int i = 0; i < nodes.size(); i++) {
+      ByteBuffer b = wrap(nodes.get(i));
+      if (b.getShort(0) == START && "application".equals(strings.get(b.getInt(20)))) {
+        return i + 1;
+      }
+    }
+    throw new IOException("the manifest has no application");
+  }
+
+  private void addProvider(String className) throws IOException {
+    if (className == null) {
+      return;
+    }
+    final String[] app = new String[1];
+    attributes(new Attributes() {
+      @Override public String change(String element, String name, String value, boolean text) {
+        if (element.equals("manifest") && name.equals("package")) {
+          app[0] = value;
+        }
+        return null;
+      }
+    });
+    // Android finds attributes faster in the order of their resource ids, and relies on it.
+    int name = attribute(ATTR_NAME, "name");
+    int exported = attribute(ATTR_EXPORTED, "exported");
+    int authorities = attribute(ATTR_AUTHORITIES, "authorities");
+    int android = text(ANDROID);
+    int element = text("provider");
+    int type = text(className);
+    int authority = text(app[0] + ".remixplus.start");
+    int at = insideApplication();
+    int line = wrap(nodes.get(at - 1)).getInt(8);
+
+    ByteBuffer start = ByteBuffer.allocate(36 + 3 * 20).order(ByteOrder.LITTLE_ENDIAN);
+    start.putShort((short) START).putShort((short) 16).putInt(start.capacity()).putInt(line).putInt(-1);
+    start.putInt(-1).putInt(element).putShort((short) 20).putShort((short) 20).putShort((short) 3).putShort((short) 0).putShort((short) 0).putShort((short) 0);
+    start.putInt(android).putInt(name).putInt(type).putShort((short) 8).put((byte) 0).put((byte) TYPE_STRING).putInt(type);
+    start.putInt(android).putInt(exported).putInt(-1).putShort((short) 8).put((byte) 0).put((byte) TYPE_BOOLEAN).putInt(0);
+    start.putInt(android).putInt(authorities).putInt(authority).putShort((short) 8).put((byte) 0).put((byte) TYPE_STRING).putInt(authority);
     ByteBuffer end = ByteBuffer.allocate(24).order(ByteOrder.LITTLE_ENDIAN);
     end.putShort((short) END).putShort((short) 16).putInt(24).putInt(line).putInt(-1).putInt(-1).putInt(element);
     nodes.add(at, start.array());

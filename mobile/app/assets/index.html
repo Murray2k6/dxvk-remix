@@ -222,7 +222,7 @@ function guide() {
       'In the menu, open *Quality* and pick *Fast*. Then lower the resolution.',
       'Phones without ray tracing hardware stay slow. *See which devices work* on the Games tab opens the list.')),
     topic('wrong', 'The game looks the same or wrong', list('ul',
-      'Start the game from this app, not from the home screen.',
+      'Tap *Update this game* if it is there. Copies from before 0.9.3 only run with Remix Plus when they are started from this app.',
       'After playing, tap the game on the Games tab. It says what happened in the last run.',
       'Games that draw only with Vulkan are new. Expect missing characters and other faults in them.',
       'In PPSSPP, set *Settings*, *Graphics*, *Backend* to *OpenGL*, then restart it.',
@@ -302,7 +302,7 @@ function openGame(p, update) {
         : el('p.dim', 'This copy has an older Remix Plus inside. It cannot be updated, because its original is not stored in this app.', { style: 'margin-top:14px' }));
     }
     if (!blocked && g.engine === 'Unity') out.push(el('p.dim', 'The game is asked to use OpenGL, which the wrapper needs.', { style: 'margin-top:14px' }));
-    if (!blocked) out.push(el('p.dim', 'Start it from here. Started from the home screen, it may run without Remix Plus.', { style: 'margin-top:14px' }));
+    if (!blocked) out.push(el('p.dim', g.starts ? 'Start it from here or from the home screen.' : g.old ? 'Start it from here. Started from the home screen, this older copy runs without Remix Plus.' : 'Start it from here. Started from the home screen, this game runs without Remix Plus.', { style: 'margin-top:14px' }));
     if (!blocked && !state.canTurnOn) out.push(el('p.bad', 'Do the setup step on a PC first.', { style: 'margin-top:8px' }));
     if (!blocked) out.push(buttons(button('Play with Remix Plus', () => act('play', p, g.engine), !g.old || !g.original, !state.canTurnOn || waiting())));
     if (g.needsData) out.push(box(el('h2', 'Data files are missing'), el('p.dim.small', state.reachesData ? 'This game keeps large files next to its APK (OBB). The copy needs its own.' : 'This game keeps large files next to its APK (OBB). Android opens their folder after a restart of this app: close it, open it again, and come back here.'), buttons(button('Copy data files', () => { close(); act('copyData', p); }, true, waiting() || !state.reachesData))));

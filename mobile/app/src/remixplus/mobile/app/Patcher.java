@@ -23,14 +23,17 @@ public final class Patcher {
     void at(int percent);
   }
 
+  /** The class in the starter's code that Android has to create, see starter/. */
+  static final String STARTER = "remixplus.start.Starter";
+
   private Patcher() { }
 
-  public static List<File> patch(List<File> apks, File folder, byte[] library, PrivateKey key, X509Certificate certificate, Progress progress) throws Exception {
-    return patch(apks, folder, library, key, certificate, null, progress);
+  public static List<File> patch(List<File> apks, File folder, byte[] library, byte[] starter, PrivateKey key, X509Certificate certificate, Progress progress) throws Exception {
+    return patch(apks, folder, library, starter, key, certificate, null, progress);
   }
 
   /** With a renamer, the result is an app of its own that Android installs next to the original. */
-  public static List<File> patch(List<File> apks, File folder, byte[] library, PrivateKey key, X509Certificate certificate, AppRenamer rename, Progress progress) throws Exception {
+  public static List<File> patch(List<File> apks, File folder, byte[] library, byte[] starter, PrivateKey key, X509Certificate certificate, AppRenamer rename, Progress progress) throws Exception {
     GameFiles game = GameFiles.read(apks);
     if (game.abi == null) {
       throw new IOException("This game has no ARM version.");
@@ -50,14 +53,24 @@ public final class Patcher {
     for (int i = 0; i < apks.size(); i++) {
       File apk = apks.get(i);
       Map<String, byte[]> files = new HashMap<>();
+      byte[] manifest = readFile(apk, "AndroidManifest.xml");
+      String provider = null;
+      if (i == 0 && has(apk, "classes.dex") && ManifestEditor.hasCode(manifest)) {
+        int n = 2;                                        // Android reads classes.dex, classes2.dex and so on until one is missing
+        while (has(apk, "classes" + n + ".dex")) {
+          n++;
+        }
+        files.put("classes" + n + ".dex", starter);
+        files.put(GameFiles.STARTS, new byte[] { '1' });
+        provider = STARTER;
+      }
       if (rename != null) {
-        byte[] manifest = readFile(apk, "AndroidManifest.xml");
-        files.put("AndroidManifest.xml", ManifestEditor.rename(manifest, rename, i == 0));
+        files.put("AndroidManifest.xml", ManifestEditor.rename(manifest, rename, i == 0, provider));
         if (has(apk, "resources.arsc")) {
           files.put("resources.arsc", AppRenamer.resources(readFile(apk, "resources.arsc"), ManifestEditor.packageName(manifest), rename.newPackage));
         }
       } else if (i == 0) {
-        files.put("AndroidManifest.xml", ManifestEditor.allowLayers(readFile(apk, "AndroidManifest.xml")));
+        files.put("AndroidManifest.xml", ManifestEditor.allowLayers(manifest, provider));
       }
       if (i == game.libraryApk) {
         files.put("lib/" + game.abi + "/" + GameFiles.LIBRARY, library);

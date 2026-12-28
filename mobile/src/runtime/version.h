@@ -1,5 +1,5 @@
 #pragma once
 
 namespace rpm {
-constexpr const char kWrapperVersion[] = "0.9.2";
+constexpr const char kWrapperVersion[] = "0.9.3";
 }

@@ -28,6 +28,16 @@ Entry format:
 - Docs: [RemixApi.md](RemixApi.md)   (only if a public doc covers it)
 ```
 
+## 2026-12-28
+
+### Remix Plus Mobile 0.9.3: games start with Remix Plus from the home screen, and objects behind the camera stay
+A player saw no path tracing in games started from their own icons, and missing meshes and textures in RetroArch. Android loads the wrapper for one app at a time, and only the installer app can choose it. The other two were a missing part of the desktop's anti-culling and a list that only knew what had been on the screen.
+- A patched game that starts from the home screen hands over to the installer app, which switches the wrapper on and starts the game again. Existing copies need an update in the app. Games without Java code still only start from the app. The report of a game whose first screen is not the one that draws, such as older versions of RetroArch, now arrives.
+- Objects that the game stops drawing outside of the view can stay in the scene, for shadows, reflections and the free camera.
+- The Textures page lists every picture of a block sheet, also those that nothing has shown yet, says how many textures there are, and keeps them when the player looks away. A block game in RetroArch went from 17 to 69 entries.
+- Options: added `rtx.antiCulling.object.enable` (default off, on in the settings file of the Craft core), `rtx.antiCulling.object.fovScale` and `rtx.antiCulling.object.numObjectsToKeep` on mobile, with the desktop's names and defaults. No preset sets them, because they decide what is in the scene and not how well it is drawn.
+- Docs: [FreeCamera.md](../mobile/docs/FreeCamera.md)
+
 ## 2026-12-27
 
 ### Remix Plus Mobile 0.9.2: fixes for the free camera and the shader wait screen

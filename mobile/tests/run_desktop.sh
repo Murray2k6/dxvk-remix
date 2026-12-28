@@ -276,7 +276,7 @@ category() { name=$1; scene=$2; shift 2; { cat "$out/translated.conf"; printf "$
 for scene in lightmap terrain ball culled light cutout tiles; do category $scene-off $scene "mobile.logDraws = True"; done
 category screen-off screen "mobile.logDraws = True"; picture=$(sed -n 's/.*picture \(0x[0-9A-F]*\).*/\1/p' "$out/category-screen-off.txt" | head -1)
 category lightmap-on lightmap "rtx.lightmapTextures = 0xB26CD8B10634FD22"; category terrain-on terrain "rtx.terrainTextures = 0x65222DF635D6AFE0"; category ball-on ball "rtx.smoothNormalsTextures = $gold"
-category culled-on culled "rtx.antiCulling.antiCullingTextures = $gold"; category cutout-on cutout "rtx.opacityMicromapIgnoreTextures = 0x93C733C13C0896CF"; category screen-on screen "rtx.raytracedRenderTargetTextures = $picture"
+category culled-on culled "rtx.antiCulling.antiCullingTextures = $gold"; category culled-all culled "rtx.antiCulling.object.enable = True"; category cutout-on cutout "rtx.opacityMicromapIgnoreTextures = 0x93C733C13C0896CF"; category screen-on screen "rtx.raytracedRenderTargetTextures = $picture"
 category light-on light "mobile.gameLights = True"; category light-ignored light "mobile.gameLights = True" "rtx.ignoreLights = $gold, 0x8CFFAB42C5B72798"
 blur="rtx.postfx.enable = True
 rtx.postfx.enableVignette = False
@@ -296,6 +296,7 @@ need(not red(box(read('lightmap-off'), 200, 300, 400, 350)) and red(box(read('li
 t = read('terrain-on'); left, right = box(t, 60, 290, 200, 340), box(t, 420, 290, 580, 340); need(left[1] > 1.3 * left[0] and red(right), 'terrain')
 a, b = read('ball-off'), read('ball-on'); need(far(a, b, 250, 120, 390, 260) > 3 and far(a, b, 420, 260, 600, 350) < 2, 'smooth normals')
 a, b = read('culled-off'), read('culled-on'); need(max(sum(box(a, x, y, x + 8, y + 8)) - sum(box(b, x, y, x + 8, y + 8)) for x in range(100, 540, 8) for y in range(230, 352, 8)) > 60, 'anti-culling')
+need(max(abs(x - y) for x, y in zip(read('culled-all'), b)) < 3, 'anti-culling of all objects')
 need(far(read('cutout-off'), read('cutout-on'), 0, 0, 600, 360) < 0.5, 'cutouts in parts')
 a, b, c = read('light-off'), read('light-on'), read('light-ignored'); need(far(a, b, 300, 230, 600, 340) > 15 and far(a, c, 0, 0, 600, 360) < 1, 'lights of the game')
 a, b = read('screen-off'), read('screen-on'); need(far(a, b, 340, 130, 470, 260) > 15 and far(b, b, 0, 0, 1, 1) == 0 and red(box(b, 440, 225, 470, 255)), 'screen')

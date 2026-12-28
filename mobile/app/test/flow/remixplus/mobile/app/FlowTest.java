@@ -35,7 +35,7 @@ public class FlowTest {
   public static void main(String[] a) throws Exception {
     File t = new File(a[0]);
     Context.files = new File(t, "files"); Context.files.mkdirs(); Keys.file = new File(t, "k.p12");
-    PatcherSamples.zip(new File(Context.files, "self.apk"), "lib/arm64-v8a/libRemixPlusMobile.so=arm64 library", "lib/armeabi-v7a/libRemixPlusMobile.so=arm library");
+    PatcherSamples.zip(new File(Context.files, "self.apk"), "lib/arm64-v8a/libRemixPlusMobile.so=arm64 library", "lib/armeabi-v7a/libRemixPlusMobile.so=arm library", "assets/starter.dex=starter");
     File base = new File(t, "base.apk"), split = new File(t, "split.apk");
     pm.put("com.maze", "Maze", 0, 0, base, split);
     pm.put("com.arena", "Arena", 0, 0, PatcherSamples.zip(new File(t, "f1.zip"), "lib/arm64-v8a/libunity.so", "lib/arm64-v8a/libtersafe2.so"));
@@ -93,13 +93,21 @@ public class FlowTest {
     Settings.allowed = true; app.play("com.maze", true); Thread.sleep(700); settle();
     check(opened().equals("launch com.maze") && "-force-gles".equals(screen.opened.get(screen.opened.size() - 1).extras.get("unity")) && "com.maze".equals(Settings.values.get("gpu_debug_app")) && "libRemixPlusMobile.so".equals(Settings.values.get("gpu_debug_layers_gles")) && "VK_LAYER_remixplus_mobile".equals(Settings.values.get("gpu_debug_layers")) && "1".equals(Settings.values.get("enable_gpu_debug_layers")), "starts with the wrapper turned on for this game");
 
+    android.app.Activity door = new android.app.Activity(); Settings.values.put("gpu_debug_app", "com.other");
+    app.startFromHome(door, "com.maze"); Thread.sleep(300); settle(); Thread.sleep(700); settle();
+    check(door.finished && door.opened.size() == 1 && door.opened.get(0).action.equals("launch com.maze") && "com.maze".equals(Settings.values.get("gpu_debug_app")) && "-force-gles".equals(door.opened.get(0).extras.get("unity")) && door.opened.get(0).extras.get("remixplus.started") != null, "a start from the home screen switches the wrapper over to that game");
+    Settings.allowed = false; door = new android.app.Activity(); app.startFromHome(door, "com.maze"); Thread.sleep(300); settle(); Thread.sleep(700); settle();
+    check(door.finished && door.opened.size() == 1 && android.widget.Toast.shown.contains("setup"), "without the permission the game still starts, and says why it looks the same"); Settings.allowed = true;
+    door = new android.app.Activity(); android.app.Activity none = new android.app.Activity(); app.startFromHome(door, "com.untagged"); app.startFromHome(none, null); Thread.sleep(300); settle(); Thread.sleep(700); settle();
+    check(door.finished && door.opened.isEmpty() && none.finished && none.opened.isEmpty() && "com.maze".equals(Settings.values.get("gpu_debug_app")), "other apps cannot use it to start something that has no wrapper");
+
     android.content.Intent start = screen.opened.get(screen.opened.size() - 1).extras.get("remixplus.report") instanceof android.app.PendingIntent ? ((android.app.PendingIntent) screen.opened.get(screen.opened.size() - 1).extras.get("remixplus.report")).intent : null;
     check(start != null && game("com.maze").getString("report").isEmpty() && game("com.maze").getLong("played") > 0, "the game gets a way to report back");
     new ReportReceiver().onReceive(new Context(), start.putExtra("report", "traced\nframes: 9")); settle();
     check(game("com.maze").getString("report").startsWith("traced") && app.reportFor("com.maze").contains("Test Phone, Android 14") && app.reportFor("com.maze").contains("frames: 9"), "the report shows up with the game and can be copied");
 
     check(!game("com.maze").getBoolean("old"), "a copy with this app's wrapper is current");
-    PatcherSamples.zip(new File(Context.files, "self.apk"), "lib/arm64-v8a/libRemixPlusMobile.so=newer arm64 library", "lib/armeabi-v7a/libRemixPlusMobile.so=newer arm library");
+    PatcherSamples.zip(new File(Context.files, "self.apk"), "assets/starter.dex=starter", "lib/arm64-v8a/libRemixPlusMobile.so=newer arm64 library", "lib/armeabi-v7a/libRemixPlusMobile.so=newer arm library");
     check(game("com.maze").getBoolean("old"), "an older wrapper is noticed");
     app.update("com.maze", "Maze"); settle(); s = pm.installer.last; int uninstalls = 0; for (android.content.Intent i : screen.opened) { uninstalls += "uninstall".equals(i.action) ? 1 : 0; }
     check(pm.all.containsKey("com.maze") && s.files.size() == 2 && !state().isNull("task"), "an update is installed over the game");
@@ -147,7 +155,7 @@ public class FlowTest {
     check(status("com.maze").equals("ready") && status("com.maze.remixplus").equals("installed") && game("com.maze.remixplus").getBoolean("copy") && game("com.maze").getBoolean("hasCopy"), "both are there");
     File copied = new File(obb, "com.maze.remixplus/main.7.com.maze.remixplus.obb");
     check(copied.length() == 300000 && new File(obb, "com.maze.remixplus/sub/x").length() == 1 && new File(own, "main.7.com.maze.obb").length() == 300000 && !game("com.maze.remixplus").getBoolean("needsData"), "its data files are copied under the new name: " + state().getString("message"));
-    PatcherSamples.zip(new File(Context.files, "self.apk"), "lib/arm64-v8a/libRemixPlusMobile.so=newest arm64 library", "lib/armeabi-v7a/libRemixPlusMobile.so=newest arm library");
+    PatcherSamples.zip(new File(Context.files, "self.apk"), "assets/starter.dex=starter", "lib/arm64-v8a/libRemixPlusMobile.so=newest arm64 library", "lib/armeabi-v7a/libRemixPlusMobile.so=newest arm library");
     app.update("com.maze.remixplus", "Maze Remix"); settle(); check(pm.installer.last.name.equals("com.maze.remixplus") && ManifestEditor.packageName(Patcher.readFile(new File(app(), "patched/com.maze.remixplus/base.apk"), "AndroidManifest.xml")).equals("com.maze.remixplus"), "an update keeps the copy's ID"); app.cancel(); check(new File(app(), "originals/com.maze.remixplus/base.apk").isFile(), "and the stored original");
     app.remove("com.maze", "Maze"); settle(); check(state().isNull("task"), "only copies can be removed this way");
     app.remove("com.maze.remixplus", "Maze Remix"); settle(); check(opened().equals("uninstall"), "removing the copy asks first"); app.uninstallAnswered(); settle(); check(!state().isNull("task"), "saying no keeps it"); app.cancel(); check(new File(app(), "originals/com.maze.remixplus/base.apk").isFile() && state().isNull("task"), "with everything it needs");

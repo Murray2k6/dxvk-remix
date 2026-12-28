@@ -111,6 +111,11 @@ public final class RemixTouch implements Runnable, View.OnTouchListener {
     if (game == null) return;
     if (report == null && rounds < 1200 && rounds % 4 == 0) {
       try { report = findReport(game); } catch (RuntimeException ignored) { }   // extras this process cannot read
+      if (report == null) {                               // the first screen got it, which was gone before the game drew
+        try {
+          report = (PendingIntent) Class.forName("remixplus.start.Starter", true, game.getContext().getApplicationContext().getClassLoader()).getField("report").get(null);
+        } catch (Exception ignored) { }                   // a copy without the starter
+      }
     }
     measure();
     if (pictureW <= 0 || pictureH <= 0 || !nativeRegion(region)) { detach(); return; }

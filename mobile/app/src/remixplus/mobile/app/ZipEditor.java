@@ -136,7 +136,7 @@ final class ZipEditor implements Closeable {
         e.crc = (int) crc.getValue();
         e.size = data.length;
         e.time = 0x00210000;                              // 1 January 1980, as Android's own tools write
-        if (!f.getKey().endsWith(".so") && !f.getKey().endsWith(".arsc")) { // Android reads these two straight from the APK
+        if (!f.getKey().endsWith(".so") && !f.getKey().endsWith(".arsc") && !f.getKey().endsWith(".dex")) { // Android can read these straight from the APK
           e.method = 8;
           data = deflate(data);
         }

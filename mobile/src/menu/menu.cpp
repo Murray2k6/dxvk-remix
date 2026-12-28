@@ -402,6 +402,7 @@ void qualityPage() {
   }
   gameMaterialSection();
   modelSection();
+  cullingSection();
   pacingSection();
   if (section("View distance")) {
     const bool on = number("rtx.viewDistance.distanceMode") > 0; if (toggle("Leave out what is far away", on)) set("rtx.viewDistance.distanceMode", on ? 0 : 1);
@@ -510,6 +511,9 @@ void texturePage() {
     if (i.tapped) g_picked = t.hash;
     if (n % columns == 0) ImGui::SetCursorPosY(ImGui::GetCursorPosY() + space);
   } };
+  if (list.begin() != around) {
+    note(format("%d textures of the game", int(around - list.begin())));
+  }
   tiles(list.begin(), around);
   if (list.begin() == around) note("Nothing of the game yet. A core that only hands over finished pictures has no textures to mark.");
   if (around != list.end()) {

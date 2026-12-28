@@ -26,7 +26,9 @@ public final class Scenario {
     check(c.x == 80 + 2128 && c.y == 432 && c.w == 112 && c.h == 216, "covers the tab on the game's surface: " + c.x + "," + c.y + " " + c.w + "x" + c.h); check(c.exclusion != null && c.exclusion.get(0).right == 112, "keeps the back swipe away");
     float[] d = lastDisplay(); check(near(d[0], 2.5f / 1080) && near(d[1], 80f / 2240), "reports density and cutout");
     c.listener.onTouch(c, new MotionEvent(0, 0, 80 + 1120, 540)); float[] t = lastTouch(); check(t[0] == 0 && near(t[1], 0.5f) && near(t[2], 0.5f), "touch down in picture coordinates");
-    c.listener.onTouch(c, new MotionEvent(5, 1, 0, 0)); check(lastTouch()[3] == t[3], "a second finger is not a new touch"); c.listener.onTouch(c, new MotionEvent(6, 0, 0, 0)); check(lastTouch()[0] == 3, "first finger lifted under a second: cancel");
+    c.listener.onTouch(c, new MotionEvent(5, 1, 80 + 1120, 540, 80 + 560, 270)); t = lastTouch(); check(t[0] == 256 && near(t[1], 0.25f) && near(t[2], 0.25f), "a second finger has an id and a place of its own");
+    final float before = t[3]; c.listener.onTouch(c, new MotionEvent(2, 0, 80 + 1120, 540, 80 + 560, 810)); t = lastTouch(); check(t[3] == before + 2 && t[0] == (2 | 256) && near(t[2], 0.75f), "both fingers move");
+    c.listener.onTouch(c, new MotionEvent(6, 1, 80 + 1120, 540, 80 + 560, 810)); check(lastTouch()[0] == (1 | 256), "the second finger is lifted");
     region(true, 0.6f, 0, 1, 1); Handler.round(); check(catcher() == c && c.w == 896 && c.h == 1080 && c.x == 80 + 1344, "grows to the open menu");
     windows.views.remove(popup); region(false, 0, 0, 0, 0); Handler.round(); check(catcher() == null, "goes away when the menu is switched off");
     region(true, 0, 0.4f, 0.05f, 0.6f); Handler.round(); check(catcher() != null && catcher().x == 80, "tab on the left");

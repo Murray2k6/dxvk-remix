@@ -17,7 +17,7 @@ The four main tags are World, UI (`rtx.uiTextures`), Sky (`rtx.skyBoxTextures`) 
 | Decal | `rtx.decalTextures` | Lies on the surface behind it. |
 | Terrain | `rtx.terrainTextures` | Blended layers of the ground are painted onto the layer below. All of the terrain has the roughness and the metal of `rtx.terrainBaker.material.properties`. |
 | Water | `rtx.animatedWaterTextures` | Gets waves, and mirrors the scene. |
-| Anti-Culling | `rtx.antiCulling.antiCullingTextures` | Objects that the game stops drawing outside of the view stay in the scene, so that their shadows and reflections stay. |
+| Anti-Culling | `rtx.antiCulling.antiCullingTextures` | Objects that the game stops drawing outside of the view stay in the scene, so that their shadows and reflections stay. `rtx.antiCulling.object.enable` does this for all objects. |
 | Motion Blur Mask-Out | `rtx.postfx.motionBlurMaskOutTextures` | Stays sharp. Needs `rtx.postfx.enable` and `rtx.postfx.enableMotionBlur`. |
 | Opacity Micromap Ignore | `rtx.opacityMicromapIgnoreTextures` | See below. |
 | Raytraced Render Target | `rtx.raytracedRenderTargetTextures` | A picture that the game draws of its scene from another camera, such as a mirror or a monitor, is ray traced from that camera. |

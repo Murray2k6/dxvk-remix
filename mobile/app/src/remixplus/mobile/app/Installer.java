@@ -142,7 +142,7 @@ final class Installer {
       copyAll(source, originals, bytes, progress);
       byte[] library = library(GameFiles.read(source).wrapperAbi);
       Keys keys = new Keys();
-      List<File> made = Patcher.patch(source, patched, library, keys.key, keys.certificate, copy ? new AppRenamer(packageName, name) : null, new Patcher.Progress() {
+      List<File> made = Patcher.patch(source, patched, library, starter(), keys.key, keys.certificate, copy ? new AppRenamer(packageName, name) : null, new Patcher.Progress() {
         @Override public void at(int percent) {
           progress.at(20 + percent * 80 / 100);
         }
@@ -169,7 +169,7 @@ final class Installer {
     delete(patched);
     Keys keys = new Keys();
     try {
-      Patcher.patch(source, patched, library(GameFiles.read(source).wrapperAbi), keys.key, keys.certificate, AppRenamer.isCopy(packageName) ? new AppRenamer(packageName, name) : null, progress);
+      Patcher.patch(source, patched, library(GameFiles.read(source).wrapperAbi), starter(), keys.key, keys.certificate, AppRenamer.isCopy(packageName) ? new AppRenamer(packageName, name) : null, progress);
     } catch (Exception e) {
       delete(patched);
       throw e;
@@ -300,6 +300,10 @@ final class Installer {
       delete(originals(p));
     }
     setTask(null);
+  }
+
+  private byte[] starter() throws IOException {
+    return Patcher.readFile(new File(context.getApplicationInfo().sourceDir), "assets/starter.dex");
   }
 
   private byte[] library(String abi) throws IOException {

@@ -16,6 +16,8 @@ public final class GameFiles {
   public static final String LIBRARY = "libRemixPlusMobile.so";
   /** Android's Vulkan loader only looks at libraries whose names start like this. */
   public static final String VULKAN_LIBRARY = "libVkLayer_RemixPlus.so";
+  /** Marks a patched game that can be started from the home screen. */
+  public static final String STARTS = "assets/remixplus.start";
   public static final String VULKAN_LAYER = "VK_LAYER_remixplus_mobile";
 
   /** Empty when no known engine was found. */
@@ -28,6 +30,8 @@ public final class GameFiles {
   public String wrapperAbi;
   public boolean hasWrapper;
   public boolean hasLibraries;
+  /** Hands over to Remix Plus Mobile when it is started from the home screen. */
+  public boolean starts;
   /** Tells one build of the wrapper from another. */
   public long wrapperCrc;
   /** Runs games made for another system, and draws them with a Vulkan driver of its own. */
@@ -52,6 +56,7 @@ public final class GameFiles {
           ZipEntry entry = e.nextElement();
           String lower = entry.getName().toLowerCase(Locale.ROOT);
           g.emulator |= EMULATOR.matcher(lower.substring(lower.lastIndexOf('/') + 1)).matches() && !lower.startsWith("res/") && !lower.matches(".*\\.(png|jpe?g|webp|json|xml|txt|ogg|mp3|wav)");
+          g.starts |= entry.getName().equals(STARTS);
           String[] parts = entry.getName().split("/");
           if (parts.length != 3 || !parts[0].equals("lib") || !parts[2].endsWith(".so")) {
             continue;

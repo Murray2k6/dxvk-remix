@@ -39,6 +39,11 @@ manifest m-copy 'android:sharedUserId="com.sample.shared"' '<activity android:na
 sed -i 's|<uses-sdk|<permission android:name="com.sample.game.permission.C2D"/><permission android:name="org.lib.PERMISSION"/><uses-permission android:name="com.sample.game.permission.C2D"/><uses-permission android:name="android.permission.INTERNET"/><uses-sdk|' "$t/m-copy/AndroidManifest.xml"
 manifest m-split 'split="config.arm64_v8a"' ''
 manifest m-pairip '' '<activity android:name="com.pairip.licensecheck.LicenseActivity"/>'
+manifest m-code '' '<activity android:name=".Main"/>'
+sed -i 's| android:hasCode="false"||' "$t/m-code/AndroidManifest.xml"
+cp -r "$t/libs" "$t/code"; echo first > "$t/code/classes.dex"; echo second > "$t/code/classes2.dex"
+./build_starter.sh "$jar" "$t/starter.dex"
+sample code "$t/code"
 sample pairip "$t/none"; sample plain "$t/full"; sample base "$t/none"; sample copy "$t/none"; sample split "$t/libs"
 
 mkdir "$t/classes"
@@ -72,6 +77,14 @@ has() { echo "$d" | grep -qF "$1" || { echo "FAILED  the copy's manifest has no 
 for x in '"com.sample.game.remixplus"' '"com.sample.shared.remixplus"' '"com.sample.game.Main"' '"com.sample.game.Alias"' '"org.lib.Push"' '"com.sample.game.remixplus:push"' '"com.sample.game.remixplus.files;org.lib.files.remixplus"' '"com.sample.game.remixplus.permission.C2D"' '"org.lib.PERMISSION.remixplus"' '"android.permission.INTERNET"' '"com.sample.game.KEY"' '"Sample Remix"' 'injectLayers.enable'; do has "$x"; done
 [ "$(echo "$d" | grep -c '"com.sample.game.remixplus.permission.C2D"')" = 3 ] && echo "$b" | grep -q "package: name='com.sample.game.remixplus'" && echo "$b" | grep -q "application-label:'Sample Remix'" || { echo "FAILED  the copy"; exit 1; }
 aapt dump xmltree "$t/out4/split_1.apk" AndroidManifest.xml | grep -q 'package="com.sample.game.remixplus"' && aapt dump resources "$t/out4/base.apk" | grep -q 'name=com.sample.game.remixplus' && echo "ok      a copy next to the original has an ID, permissions and providers of its own"
+# The code that lets a game start from the home screen.
+for x in out6:com.sample.game out7:com.sample.game.remixplus; do
+  d=$(aapt dump xmltree "$t/${x%%:*}/base.apk" AndroidManifest.xml | grep -A4 'E: provider')
+  for y in '"remixplus.start.Starter"' "\"${x#*:}.remixplus.start\"" 'exported(0x01010010)=(type 0x12)0x0'; do echo "$d" | grep -qF "$y" || { echo "FAILED  the starter's provider has no $y: $d"; exit 1; }; done
+  aapt dump badging "$t/${x%%:*}/base.apk" > /dev/null; zipalign -c -p 4 "$t/${x%%:*}/base.apk"; apksigner verify --min-sdk-version 29 "$t/${x%%:*}/base.apk"
+done
+echo "ok      games get the starter with a name of its own"
+aapt dump xmltree "$t/out1/base.apk" AndroidManifest.xml | grep -q 'E: provider' && { echo "FAILED  a game without Java code got a provider that Android cannot create"; exit 1; }
 # The script that copies saves with root, in a made-up phone.
 mkdir -p "$t/bin" "$t/data/data/com.sample.game/shared_prefs" "$t/data/data/com.sample.game/cache" "$t/data/data/com.sample.game/files/com.sample.game dir" "$t/data/data/com.sample.game.remixplus/files" "$t/data/media/0/Android/data/com.sample.game/files"
 for x in am restorecon chown; do printf '#!/bin/sh\n' > "$t/bin/$x"; chmod +x "$t/bin/$x"; done
@@ -79,6 +92,6 @@ echo save > "$t/data/data/com.sample.game/shared_prefs/com.sample.game.v2.player
 # The whole app except its screen, with stand-in Android classes. JSON_JAR holds org.json, which Android has built in.
 json=${JSON_JAR:-/usr/share/java/com.android.json.jar}
 mkdir "$t/flow"
-javac -nowarn -cp "$json" -d "$t/flow" $(find test/flow -name '*.java') $(ls src/remixplus/mobile/app/*.java | grep -v 'MainActivity\|Keys')
+javac -nowarn -cp "$json" -d "$t/flow" $(find test/flow -name '*.java') $(ls src/remixplus/mobile/app/*.java | grep -v 'MainActivity\|StartActivity\|Keys')
 PATH="$t/bin:$PATH" java -cp "$t/flow:$json" remixplus.mobile.app.FlowTest "$t"
 echo "all app tests passed"

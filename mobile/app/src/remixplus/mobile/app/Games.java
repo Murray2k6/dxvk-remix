@@ -25,7 +25,7 @@ import java.util.List;
 /** Finds the installed games and decides what can be done with each. */
 final class Games {
   /** Raise this when the detection changes, so that stored results are made again. */
-  private static final int RULES = 3;
+  private static final int RULES = 4;
 
   /** These show games that run on another device. */
   private static final List<String> STREAMING = Arrays.asList("com.valvesoftware.steamlink", "com.limelight", "com.nvidia.geforcenow", "com.playstation.remoteplay");
@@ -133,7 +133,7 @@ final class Games {
         findings.put(new JSONObject().put("product", f.product).put("evidence", f.evidence));
       }
       if (own.hasWrapper) {
-        return g.put("status", "installed").put("wrapper", own.wrapperCrc);
+        return g.put("status", "installed").put("wrapper", own.wrapperCrc).put("starts", own.starts);
       }
       if (findings.length() > 0) {
         return g.put("status", "blocked");

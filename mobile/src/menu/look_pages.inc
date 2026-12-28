@@ -135,6 +135,19 @@ void modelSection() {
   endSection();
 }
 
+void cullingSection() {
+  if (!section("Anti-Culling")) {
+    return;
+  }
+  dim(!toggleRow("rtx.antiCulling.object.enable", "Keep objects outside of the view"));
+  note("A game stops drawing what its camera does not see. Such objects then cast no shadows, show in no mirror, and are missing with the free camera. This keeps them, which takes more memory.");
+  valueRow("rtx.antiCulling.object.fovScale", "Size of the game's view", "%.2f", 0.1f, 2, 0.01f);
+  note("Lower it when objects at the edge of the picture still disappear.");
+  valueRow("rtx.antiCulling.object.numObjectsToKeep", "Most objects to keep", "%.0f", 100, 50000, 100);
+  undim();
+  endSection();
+}
+
 void eyeRows() {
   valueRow("rtx.eye.irisRadius", "Size of the iris", "%.3f", 0.01f, 0.5f, 0.001f);
   valueRow("rtx.eye.irisDepth", "Depth of the iris", "%.3f", 0, 0.3f, 0.001f);

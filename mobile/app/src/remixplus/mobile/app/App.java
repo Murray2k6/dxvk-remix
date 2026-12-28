@@ -1,5 +1,6 @@
 package remixplus.mobile.app;
 
+import android.app.Activity;
 import android.app.ActivityManager;
 import android.app.PendingIntent;
 import android.content.ActivityNotFoundException;
@@ -11,6 +12,8 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
+import android.widget.Toast;
 
 import org.json.JSONArray;
 import org.json.JSONException;
@@ -580,8 +583,7 @@ final class App {
   }
 
   void play(String packageName, boolean unity) {
-    final Intent start = context.getPackageManager().getLaunchIntentForPackage(packageName);
-    if (start == null) {
+    if (context.getPackageManager().getLaunchIntentForPackage(packageName) == null) {
       say("This game cannot be started from here.", true);
       return;
     }
@@ -591,6 +593,45 @@ final class App {
       say("Android did not allow turning the wrapper on. Do the setup step first.", true);
       return;
     }
+    start(packageName, unity, screen);
+  }
+
+  /** A patched game was started from the home screen and has closed itself again. It has to come back in every case, if need be without the wrapper. */
+  void startFromHome(final Activity from, final String packageName) {
+    new Thread(new Runnable() {                           // reading a game for the first time takes a moment
+      @Override public void run() {
+        boolean ours = false;
+        boolean unity = false;
+        try {
+          PackageInfo p = packageName == null ? null : games.info(packageName);
+          JSONObject g = p == null ? null : games.read(p);
+          ours = g != null && g.optString("status").equals("installed") && context.getPackageManager().getLaunchIntentForPackage(packageName) != null;
+          unity = ours && g.optString("engine").equals("Unity");
+        } catch (JSONException e) {
+          // Not a game of this app.
+        }
+        final boolean known = ours;
+        final boolean isUnity = unity;
+        main.post(new Runnable() {
+          @Override public void run() {
+            if (!known) {
+              from.finish();
+              return;
+            }
+            try {
+              Phone.turnOnFor(context, packageName);
+            } catch (SecurityException e) {
+              Toast.makeText(context, "Without Remix Plus: the setup step in Remix Plus Mobile is missing.", Toast.LENGTH_LONG).show();
+            }
+            start(packageName, isUnity, from);
+          }
+        });
+      }
+    }).start();
+  }
+
+  private void start(String packageName, boolean unity, final Activity from) {
+    final Intent start = context.getPackageManager().getLaunchIntentForPackage(packageName);
     // A running copy would keep going without the wrapper, and new settings reach new processes a moment later.
     ((ActivityManager) context.getSystemService(Context.ACTIVITY_SERVICE)).killBackgroundProcesses(packageName);
     if (unity) {
@@ -601,8 +642,12 @@ final class App {
     reports.edit().remove(packageName).putLong("played:" + packageName, System.currentTimeMillis()).apply();
     main.postDelayed(new Runnable() {
       @Override public void run() {
-        if (screen != null) {
-          screen.startActivity(start);
+        if (from != null) {
+          start.putExtra("remixplus.started", SystemClock.elapsedRealtime());
+          from.startActivity(start);
+          if (from != screen) {
+            from.finish();
+          }
         }
       }
     }, 600);
