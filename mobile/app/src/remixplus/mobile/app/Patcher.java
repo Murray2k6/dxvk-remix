@@ -28,6 +28,7 @@ public final class Patcher {
 
   private Patcher() { }
 
+  /** The starter is the compiled code of starter/, or null for a game that is only started from the app. */
   public static List<File> patch(List<File> apks, File folder, byte[] library, byte[] starter, PrivateKey key, X509Certificate certificate, Progress progress) throws Exception {
     return patch(apks, folder, library, starter, key, certificate, null, progress);
   }
@@ -55,7 +56,7 @@ public final class Patcher {
       Map<String, byte[]> files = new HashMap<>();
       byte[] manifest = readFile(apk, "AndroidManifest.xml");
       String provider = null;
-      if (i == 0 && has(apk, "classes.dex") && ManifestEditor.hasCode(manifest)) {
+      if (i == 0 && starter != null && has(apk, "classes.dex") && ManifestEditor.hasCode(manifest)) {
         int n = 2;                                        // Android reads classes.dex, classes2.dex and so on until one is missing
         while (has(apk, "classes" + n + ".dex")) {
           n++;

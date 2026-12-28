@@ -130,6 +130,12 @@ jobs:
           & "$tools/apksigner.bat" verify --min-sdk-version 29 dist/patched/base.apk; if ($LASTEXITCODE) { throw 'The patched game is not signed.' }
           & "$tools/zipalign" -c -p 4 dist/patched/base.apk; if ($LASTEXITCODE) { throw 'The patched game is not aligned.' }
           if (-not ((& "$tools/aapt" list dist/patched/base.apk) -match 'libRemixPlusMobile.so')) { throw 'The library is missing.' }
+          # A game with Java code also gets the part that lets it start from the home screen.
+          New-Item -ItemType Directory "$t/code" | Out-Null; Copy-Item "$t/apk/lib" "$t/code/lib" -Recurse; 'code' | Set-Content "$t/code/classes.dex"
+          (Get-Content "$t/AndroidManifest.xml") -replace ' android:hasCode="false"', '' | Set-Content "$t/CodeManifest.xml"
+          & "$tools/aapt" package -f -M "$t/CodeManifest.xml" -I $jar -F "$t/code.apk" "$t/code"; if ($LASTEXITCODE) { throw 'aapt' }
+          ./tools/Patch-Apk.ps1 "$t/code.apk" -Key "$t/games.p12"
+          if (-not ((& "$tools/aapt" list dist/patched/base.apk) -match 'classes2.dex') -or ((& "$tools/aapt" dump xmltree dist/patched/base.apk AndroidManifest.xml) -join "`n") -notmatch 'remixplus.start.Starter') { throw 'The starter is missing.' }
           # An .xapk as a second app, with its data file.
           $x = "$t/xapk"; New-Item -ItemType Directory "$x/Android/obb/com.sample.game" | Out-Null; Copy-Item "$t/apk.apk" "$x/com.sample.game.apk"; 'data' | Set-Content "$x/Android/obb/com.sample.game/main.1.com.sample.game.obb"
           Compress-Archive "$x/*" "$t/game.zip"; Move-Item "$t/game.zip" "$t/game.xapk"

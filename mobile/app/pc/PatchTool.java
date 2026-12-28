@@ -67,7 +67,7 @@ public final class PatchTool {
         rename = new AppRenamer(name + AppRenamer.SUFFIX, copyName.trim().isEmpty() ? Character.toUpperCase(last.charAt(0)) + last.substring(1) + " Remix" : copyName);
       }
       String installed = rename == null ? name : rename.newPackage;
-      Patcher.patch(apks, output, library(new File(a[0]), game.wrapperAbi), (PrivateKey) store.getKey(alias, a[2].toCharArray()), (X509Certificate) store.getCertificate(alias), rename, new Patcher.Progress() {
+      Patcher.patch(apks, output, library(new File(a[0]), game.wrapperAbi), starter(new File(a[0])), (PrivateKey) store.getKey(alias, a[2].toCharArray()), (X509Certificate) store.getCertificate(alias), rename, new Patcher.Progress() {
         @Override public void at(int percent) { }
       });
       File[] data = new File(work, "obb").listFiles();
@@ -103,6 +103,18 @@ public final class PatchTool {
   private static byte[] manifest(File apk) throws Exception {
     try (ZipFile zip = new ZipFile(apk)) {
       return zip.getInputStream(zip.getEntry("AndroidManifest.xml")).readAllBytes();
+    }
+  }
+
+  /** The code that lets a game start from the home screen. Only the app has it, and a game without it starts from the app. */
+  private static byte[] starter(File from) throws Exception {
+    File app = from.isDirectory() ? new File(from, "RemixPlusMobile.apk") : from;
+    if (!app.isFile()) {
+      return null;
+    }
+    try (ZipFile zip = new ZipFile(app)) {
+      ZipEntry e = zip.getEntry("assets/starter.dex");
+      return e == null ? null : zip.getInputStream(e).readAllBytes();
     }
   }
 

@@ -35,6 +35,12 @@ try {
     Copy-Item "$root/dist/$abi/libRemixPlusMobile.so" "$t/apk/lib/$abi/"
   }
   Copy-Item "$root/app/assets" "$t/assets" -Recurse
+  # The part that goes into every game. It has to run in a game for an older Android, too.
+  New-Item -ItemType Directory "$t/starter", "$t/starter-dex" | Out-Null
+  Run javac -nowarn -encoding UTF-8 -source 8 -target 8 -bootclasspath "$platform/android.jar" -d "$t/starter" "$root/app/starter/remixplus/start/Starter.java"
+  Run jar cf "$t/starter.jar" -C "$t/starter" .
+  Run "$tools/d8$bat" --release --min-api 21 --lib "$platform/android.jar" --output "$t/starter-dex" "$t/starter.jar"
+  Copy-Item "$t/starter-dex/classes.dex" "$t/assets/starter.dex"
   Get-Content "$root/../ThirdPartyLicenses.txt", "$root/../LICENSE-MIT" -Encoding UTF8 | Set-Content "$t/assets/licenses.txt" -Encoding UTF8
   Run "$tools/aapt" package -f -M "$root/app/AndroidManifest.xml" -S "$root/app/res" -A "$t/assets" -I "$platform/android.jar" -F "$t/raw.apk" "$t/apk"
   Run "$tools/zipalign" -f 4 "$t/raw.apk" "$t/aligned.apk"
