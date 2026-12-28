@@ -182,7 +182,8 @@ struct State {
   uint32_t outWidth = 1280, outHeight = 720;
   std::unordered_map<uint64_t, GpuLight> lastLights; float history = 255;
   // The shaders that are compiled ahead of the first frame that needs them.
-  struct { bool begun = false, running = false, compiling = false; uint32_t before = 0; std::chrono::steady_clock::time_point since; } prewarm;
+  // announced: how many frames have shown the wait screen before the first shader is compiled.
+  struct { int announced = 0; bool screen = false, begun = false, running = false, compiling = false; uint32_t before = 0; std::chrono::steady_clock::time_point since; } prewarm;
   size_t modBytes = 0; bool modMemoryFull = false;                      // of the textures of mods on the GPU
   FreeCamera camera;
   int shownDebug = 0;                                                  // the debug view of the last frame
@@ -1426,11 +1427,29 @@ void emitParticles(const usd::Found* found, const GpuFrame& f, const float* view
   drawDust(step, f);
 }
 
+// Some drivers let nothing else through while they compile, so the wait screen has to be on the display before that. A few frames may be
+// waiting for the display. With the shaders of the last run, there is nothing to wait for.
+bool announces() {
+  constexpr int kFrames = 4;
+  const Options& o = g.opt;
+  if (g.prewarm.begun || !g.renderer || !o.enableRaytracing || !o.prewarmShaders || !o.blockUntilPrewarmed || o.syncPresent || !o.asyncCompilation || g.prewarm.announced >= kFrames) {
+    return false;
+  }
+  if (!g.prewarm.announced && (shader_build::setCacheOptions(o.shaderCache), g.renderer->shadersKept())) {
+    g.prewarm.announced = kFrames;
+    return false;
+  }
+  return true;
+}
+
 // Compiles the shaders that the settings can use before a frame needs them, in the order of rtx_initializer.cpp on the desktop. After a change of a
 // setting or a tag, new ones are compiled in the background.
 void prewarmShaders() {
   const Options& o = g.opt;
   if (!g.renderer || !o.enableRaytracing || !o.prewarmShaders) {
+    return;
+  }
+  if (announces()) {
     return;
   }
   Renderer::Prewarm wish;
@@ -1464,7 +1483,7 @@ void prewarmShaders() {
 
 // Whether the game has to wait for its shaders behind the wait screen.
 bool waitsForShaders() {
-  return g.prewarm.running && g.prewarm.compiling && g.opt.blockUntilPrewarmed && std::chrono::steady_clock::now() - g.prewarm.since >= std::chrono::seconds(1);
+  return g.prewarm.running && g.opt.blockUntilPrewarmed && ((g.prewarm.screen && shader_build::counts().pending) || (g.prewarm.compiling && std::chrono::steady_clock::now() - g.prewarm.since >= std::chrono::seconds(1)));
 }
 
 std::string gradeFolder() {
@@ -1477,7 +1496,7 @@ remixapi_ErrorCode renderFrame() {
   ScopedCpuProfileZoneN("Trace the frame");
   const Options& o = g.opt;
   prewarmShaders();
-  if (waitsForShaders() || !g.renderer->ready(o.syncPresent || !o.asyncCompilation)) return OK;   // nothing to show until the shaders are built
+  if (announces() || waitsForShaders() || !g.renderer->ready(o.syncPresent || !o.asyncCompilation)) return OK;   // nothing to show until the shaders are built
   g.renderer->waitIdle();
   g.renderer->buildMeshes(uint32_t(std::max(o.blasTriangles, 1)));
   if (!g.haveCamera || !o.enableRaytracing) return OK;
@@ -2150,7 +2169,8 @@ bool canPresentWithin(uint32_t milliseconds) {
   }
   prewarmShaders();
   const bool wait = g.opt.syncPresent;
-  return !waitsForShaders() && g.renderer->ready(wait || !g.opt.asyncCompilation) && (wait || g.renderer->idleWithin(milliseconds));
+  prewarmShaders();
+  return !announces() && !waitsForShaders() && g.renderer->ready(wait || !g.opt.asyncCompilation) && (wait || g.renderer->idleWithin(milliseconds));
 }
 // Is called once for each frame of the game, also while it draws no scene.
 ShaderWait shaderWait() {
@@ -2158,6 +2178,12 @@ ShaderWait shaderWait() {
   int throttle = 0;
   {
     Lock l(g.lock);
+    if (announces()) {
+      ++g.prewarm.announced;
+      g.prewarm.screen = true;                                         // it stays until the shaders are ready
+      w.screen = true;
+      return w;
+    }
     prewarmShaders();
     const shader_build::Counts now = shader_build::counts();
     auto& p = g.prewarm;

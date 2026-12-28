@@ -184,6 +184,7 @@ public:
   // The shaders that the settings can need beside those of every frame.
   struct Prewarm { bool tagged = false, detail = false, fog = false, upscaler = false, superResolution = false; };
   void prewarm(const Prewarm& wish, bool wait);
+  bool shadersKept() const;                                             // the shaders of the last run are there, so the start is quick
   bool buildingFog() const { return m_fog && m_fog->building(); }
   bool buildingTagged() const { return m_taggedBuild != nullptr; }      // the shaders for marked surfaces are on their way
   uint32_t submittedDetail() const { return m_pending.detailWidth; }   // the width of that frame's picture in full detail, or of the one that GSR 2 makes, or 0

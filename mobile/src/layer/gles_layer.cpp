@@ -1522,6 +1522,10 @@ void submitScene(Context& c) {
   const float nearPlane = std::fabs(proj[14] / (proj[10] + proj[11])); float deepest = 0;
   for (const Record& r : g_records) if (r.front && !(r.hasViewProj && nearlyEqual(viewProj, r.viewProj))) deepest = std::max(deepest, std::fabs(r.clip[15]));
   const float closer = std::isfinite(nearPlane) && nearPlane > 0 && deepest > 2 * nearPlane ? 2 * nearPlane / deepest : 1.0f;
+  // Some games clear the depth after the sky, and all of the world comes after that. So hands are hands only when they are the smaller part of the scene.
+  uint64_t inFront = 0, behind = 0;
+  for (const Record& r : g_records) if (!r.sky) (r.front ? inFront : behind) += r.triangles;
+  const bool hasHands = inFront < behind;
   for (Record& r : g_records) {
     float world[16]; remixapi_MeshHandle mesh = nullptr; const bool sameCamera = r.hasViewProj && nearlyEqual(viewProj, r.viewProj);
     const bool hand = r.front && r.capture < 0 && handTransform(r, viewProj, view, proj, closer, world); // drawn over the scene, often with a field of view of its own
@@ -1563,7 +1567,7 @@ void submitScene(Context& c) {
     remixapi_InstanceInfoMaterialOverrideEXT material{}; material.sType = REMIXAPI_STRUCT_TYPE_INSTANCE_INFO_MATERIAL_OVERRIDE_EXT; if (!tiled) material.material = materialFor(r, texture ? texture : r.mark);
     remixapi_InstanceInfoBlendEXT blend{}; blend.sType = REMIXAPI_STRUCT_TYPE_INSTANCE_INFO_BLEND_EXT; blend.pNext = tiled ? nullptr : &material; blend.alphaTestEnabled = r.cutout && !r.blend; blend.alphaTestReferenceValue = uint32_t(std::clamp(std::lround(r.alphaRef * 255), 1l, 255l)); blend.alphaTestCompareOp = 6;
     blend.alphaBlendEnabled = r.blend; blend.srcColorBlendFactor = vkBlendFactor(r.src); blend.dstColorBlendFactor = vkBlendFactor(r.dst);
-    remixapi_InstanceInfo inst{}; inst.sType = REMIXAPI_STRUCT_TYPE_INSTANCE_INFO; inst.pNext = &blend; inst.mesh = mesh; inst.doubleSided = r.doubleSided; inst.categoryFlags = r.sky ? REMIXAPI_INSTANCE_CATEGORY_BIT_SKY : hand ? REMIXAPI_INSTANCE_CATEGORY_BIT_VIEW_MODEL : 0;
+    remixapi_InstanceInfo inst{}; inst.sType = REMIXAPI_STRUCT_TYPE_INSTANCE_INFO; inst.pNext = &blend; inst.mesh = mesh; inst.doubleSided = r.doubleSided; inst.categoryFlags = r.sky ? REMIXAPI_INSTANCE_CATEGORY_BIT_SKY : hand && hasHands ? REMIXAPI_INSTANCE_CATEGORY_BIT_VIEW_MODEL : 0;
     if (r.worldUi || (tiled && tiled->tiles.size() == 1 && g_config.uiTextures.count(texture))) inst.categoryFlags |= REMIXAPI_INSTANCE_CATEGORY_BIT_WORLD_UI;
     for (int row = 0; row < 3; ++row) for (int col = 0; col < 4; ++col) inst.transform.matrix[row][col] = world[col * 4 + row];
     if (g_remix.DrawInstance(&inst) == REMIXAPI_ERROR_CODE_SUCCESS) { ++g_stats.recorded; ++g_tracedNow; became(r, kTraced); }

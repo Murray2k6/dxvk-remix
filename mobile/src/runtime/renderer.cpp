@@ -531,6 +531,11 @@ void Renderer::prewarm(const Prewarm& wish, bool wait) {
   }
 }
 
+bool Renderer::shadersKept() const {
+  shader_build::cache(m_dev, m_props);
+  return shader_build::cacheWasKept();
+}
+
 bool Renderer::ready(bool wait) {
   if (m_pipelinesReady || m_lost) return true;
   if (!m_build) {

@@ -30,6 +30,11 @@ Entry format:
 
 ## 2026-12-27
 
+### Remix Plus Mobile 0.9.2: fixes for the free camera and the shader wait screen
+Both were found by running 0.9.1 with a RetroArch core on an Android emulator.
+- The free camera, `rtx.viewModel.enable` and the depth of field took the whole world for hands and weapons in games that clear the depth after their sky. The free camera then showed an empty sky. Hands are now only what is the smaller part of the scene.
+- The wait screen for the shaders did not show in cores that start late, and on drivers that let nothing else through while they compile. It is on the display before the first shader is compiled now.
+
 ### Remix Plus Mobile 0.9.1: exports and mods no longer freeze the game, and the Toolkit opens the exports
 An export copied and wrote the whole scene in one frame, and a mod created all of its meshes at once. A phone stood still for that long.
 - The export runs on a thread in the background, and the menu counts its files. The game's own mesh stays until its replacement is complete. A new load of the mods does not wait for the one before it.

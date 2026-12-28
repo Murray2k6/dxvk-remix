@@ -187,6 +187,18 @@ some, other, plain = [open(f'{sys.argv[1]}/core-{n}.ppm', 'rb').read() for n in 
 far = lambda a, b: sum(abs(x - y) for x, y in zip(a, b)) / len(a)
 print(f'cores: {far(some, plain):.1f} of 255 away with settings of its own, {far(other, plain):.2f} without'); sys.exit(not (far(some, plain) > 5 and far(other, plain) < 0.5))
 PY
+# The free camera shows the world of a game that clears the depth after its sky, and leaves out hands.
+echo "30 set rtx.camera.enableFreeCamera True" > "$out/fly.script"
+for fly in on off; do
+  if [ $fly = on ]; then export REMIX_TEST_SCRIPT="$out/fly.script"; fi
+  REMIX_MOBILE_CONF="$out/core.conf" LD_PRELOAD="$build/libRemixPlusMobilePreload.so" "$build/late_core" "$build/liblate_scene.so" 50 "$out/fly-$fly.ppm" 2> /dev/null; unset REMIX_TEST_SCRIPT
+done
+python3 - "$out" <<'PY'
+import sys
+a, b = (open(f'{sys.argv[1]}/fly-{n}.ppm', 'rb').read()[-640 * 360 * 3:] for n in ('on', 'off'))
+off = sum(abs(x - y) for x, y in zip(a[640 * 120 * 3:640 * 300 * 3], b[640 * 120 * 3:640 * 300 * 3])) / (640 * 180 * 3)
+print(f'free camera: {off:.1f} of 255 from the picture of the game\'s own camera at the start'); sys.exit(off > 12)
+PY
 # The menu saves to the file of the core.
 printf "rtx.resolutionScale = 0.5\nmobile.autoResolution = 0\nmobile.menuButton = right, 0.38\n" > "$out/cores/remix_mobile.conf"; cp "$out/cores/remix_mobile.conf" "$out/cores/before.conf"
 REMIX_DEMO_PACE=25 REMIX_DEMO_TOUCH="3 tap 0.985 0.4; 16 tap 0.57 0.48; 24 tap 0.85 0.91" REMIX_MOBILE_CONF="$out/cores/remix_mobile.conf" LD_PRELOAD="$build/libRemixPlusMobilePreload.so $out/cores/other_libretro_android.so" "$build/gles_demo" mvp 34 "$out/menu.ppm" > /dev/null 2>&1

@@ -656,6 +656,9 @@ void shaderScreen(const rpm::ShaderWait& w, float W, float H) {
   }
   y += high + dp(12);
   const int seconds = int(w.seconds);
+  if (!w.total) {
+    return;
+  }
   y = line(g_body, y, kText, format("%u of %u shaders (%d%%)   %d:%02d elapsed", w.done, w.total, int(share * 100), seconds / 60, seconds % 60)) + dp(6);
   line(g_body, y, kDim, "The largest shaders finish last, so the final few can take a while.");
 }
